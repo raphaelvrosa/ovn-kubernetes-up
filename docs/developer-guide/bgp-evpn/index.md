@@ -95,6 +95,7 @@ flowchart LR
 
 | Document | Contents |
 |---|---|
+| [00 — Orientation](00-orientation.md) | **start here if the feature is new to you**: the problem, five core ideas, why the design is shaped this way, a C4 reference architecture, the dataplane with packet walks, and a first-week guide |
 | [Glossary](glossary.md) | terms, object names, annotations |
 | [01 — Concepts](01-concepts.md) | VRFs, BGP, FRR and frr-k8s, the three advertisement shapes, EVPN, SVD, IRB, no-overlay, gateway modes |
 | [02 — Configuration and running modes](02-configuration-and-running-modes.md) | flags, config sections, validation, which controller runs where, deployment plumbing, kind |
@@ -124,7 +125,8 @@ flowchart LR
 
 | Goal | Read |
 |---|---|
-| Understand the feature from zero | glossary, 01, 02, then 03 to 06, then 17 |
+| Understand the feature from zero | 00, then glossary, 01, 02, then 03 to 06, then 17 |
+| Understand the dataplane: packet walks, VXLAN/VLAN/VNI, who creates what | 00 part 5, then 15, 16, 14 |
 | Review a cluster manager PR | 07 (or 08, 09, 10), 06, 20 |
 | Review a datapath PR | 11, then 12 to 16 as relevant, 20 |
 | Debug "the RA is Accepted but nothing is advertised" | 07 validation table, 06, 17 W1, feature doc troubleshooting |

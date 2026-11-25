@@ -63,7 +63,7 @@ flowchart TD
     I -- no --> K{IPv6 CIDR and referenced by an EVPN CUDN?}
     K -- yes --> L[Accepted=False EVPNIPv6NotSupported, event] --> Z
     K -- no --> M{every node has an IP entry for this VTEP?}
-    M -- no --> N[Accepted=False AllocationFailed, event; no retry] --> Z
+    M -- no --> N[Accepted=False AllocationFailed, event, no retry] --> Z
     M -- yes --> O[Accepted=True Allocated] --> Z
 ```
 

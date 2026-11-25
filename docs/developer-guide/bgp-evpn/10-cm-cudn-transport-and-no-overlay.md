@@ -159,19 +159,19 @@ sequenceDiagram
     participant NM as network manager (zones, nodes)
 
     U->>API: VTEP (Unmanaged)
-    VC->>API: finalizer; Accepted=False AllocationFailed (nodes not annotated yet)
+    VC->>API: finalizer — Accepted=False AllocationFailed (nodes not annotated yet)
     Note over API: ovnkube-node on each node annotates k8s.ovn.org/vteps
     VC->>API: Accepted=True Allocated
     U->>API: RouteAdvertisements selecting label evpn=enabled
     RC->>API: Accepted=False ConfigurationPending: no networks selected
-    U->>API: CUDN transport=EVPN, evpn.vtep=<vtep>, label evpn=enabled
+    U->>API: CUDN transport=EVPN, evpn.vtep=[vtep], label evpn=enabled
     CC->>CC: validateEVPN: VTEP accepted
     CC->>CC: allocate VIDs, reserve VNIs
     CC->>API: NAD per namespace with transport=evpn, evpn{...vid}
     CC->>API: TransportAccepted=False EVPNRouteAdvertisementsIsMissing or NotAccepted
     API-->>RC: NAD add -> ReconcileAll
     RC->>API: per-node FRRConfiguration with l2vpn evpn raw config, VTEP host routes
-    RC->>API: NAD annotation k8s.ovn.org/route-advertisements=["<ra>"]
+    RC->>API: NAD annotation k8s.ovn.org/route-advertisements=["ra-name"]
     RC->>API: RA Accepted=True
     API-->>CC: RA notifier (Accepted changed) -> ReconcileRouteAdvertisements
     CC->>API: TransportAccepted=True EVPNTransportAccepted

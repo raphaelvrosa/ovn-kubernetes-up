@@ -38,17 +38,17 @@ sequenceDiagram
     participant FK as frr-k8s
     U->>API: RouteAdvertisements default {DefaultNetwork, PodNetwork, nodeSelector {}, selector name=receive-all}
     API-->>RC: RA add (raNeedsUpdate: generation)
-    RC->>RC: getSelectedNADs -> EnsureDefaultNetworkNAD; nodes; templates
+    RC->>RC: getSelectedNADs -> EnsureDefaultNetworkNAD, nodes, templates
     RC->>RC: per node: prefixes = node-subnets annotation for "default"
     RC->>API: N x FRRConfiguration ovnk-generated-* (router asn, neighbors with toAdvertise=host subnet)
     RC->>API: NAD ovn-kubernetes/default annotation k8s.ovn.org/route-advertisements=["default"]
     RC->>API: RA status Accepted=True
-    API-->>FK: merge receive-all + generated, reload FRR; node advertises its /24
+    API-->>FK: merge receive-all + generated, reload FRR — node advertises its /24
     API-->>NM: NAD annotation change -> syncNetwork(default) -> setAdvertisements
     NM->>ZC: Reconcile: advertised flipped for local node -> node gateway re-sync
     ZC->>ZC: cluster subnet SNAT gets match ip4.dst == $node-ips (gateway.go:1115-1140)
-    NM->>ND: Reconcile: SetDefaultPodNetworkAdvertised(true); Gateway.Reconcile
-    ND->>ND: bridge flows priority 300/104 (bridgeflows.go:1143-1170); nftables masquerade only to @remote-node-ips (gateway_nftables.go:873-877)
+    NM->>ND: Reconcile: SetDefaultPodNetworkAdvertised(true) — Gateway.Reconcile
+    ND->>ND: bridge flows priority 300/104 (bridgeflows.go:1143-1170) — nftables masquerade only to @remote-node-ips (gateway_nftables.go:873-877)
 ```
 
 Result: external hosts reach pod IPs directly; pod egress keeps its pod IP.
@@ -106,7 +106,7 @@ sequenceDiagram
     participant ZC as ovnkube-controller
     participant FK as frr-k8s / FRR
     U->>API: VTEP evpn-vtep {cidrs: [100.64.0.0/24], mode: Unmanaged}
-    VN->>API: finalizer; Accepted=False AllocationFailed
+    VN->>API: finalizer — Accepted=False AllocationFailed
     EN->>EN: discoverUnmanagedVTEPIPs: node address in CIDR
     EN->>API: node annotation k8s.ovn.org/vteps={"evpn-vtep":{"ips":["100.64.0.1"]}}
     EN->>EN: ensure evbr-evpn-vtep, evx4-evpn-vtep (no mappings yet)
@@ -115,15 +115,15 @@ sequenceDiagram
     U->>API: RouteAdvertisements evpn {targetVRF: auto, selector evpn=enabled, template with default-VRF router}
     RC->>API: Accepted=False ConfigurationPending: no networks selected
     U->>API: CUDN blue {Layer2 primary, transport EVPN, evpn{vtep, macVRF vni 100, ipVRF vni 101}, label evpn=enabled}
-    CC->>CC: validateEVPN (flag, local gw, VTEP accepted); allocate VIDs 2,3; reserve VNIs
-    CC->>API: NAD with transport=evpn, evpn{...vid}; TransportAccepted=False ...IsMissing
+    CC->>CC: validateEVPN (flag, local gw, VTEP accepted) — allocate VIDs 2 and 3 — reserve VNIs
+    CC->>API: NAD with transport=evpn, evpn{...vid} — TransportAccepted=False ...IsMissing
     API-->>RC: NAD add -> ReconcileAll
     RC->>API: per node FRRConfiguration: default router + VTEP /32, vrf blue router (ASN inherited), raw l2vpn evpn + vrf blue vni 101
-    RC->>API: NAD annotation ["evpn"]; RA Accepted=True
+    RC->>API: NAD annotation ["evpn"] — RA Accepted=True
     API-->>CC: RA notifier -> TransportAccepted=True EVPNTransportAccepted
     API-->>FK: reload: advertise-all-vni, Type-3 for VNI 100, Type-5 for 10.0.10.0/24 in RT 65000:101
-    API-->>EN: NAD reconciler -> reconcile VTEP: VID/VNI mappings 2->100, 3->101; svl2-blue, svl3-blue in VRF blue; ovl2-blue on br-int iface-id macvrf-<switch>
-    API-->>ZC: NAD -> Layer2 controller: switch with macvrf port (addresses unknown), ARP/NS deny ACLs, mcast settings; no transit switch
+    API-->>EN: NAD reconciler -> reconcile VTEP: VID/VNI mappings 2->100, 3->101 — svl2-blue, svl3-blue in VRF blue — ovl2-blue on br-int iface-id macvrf-[switch]
+    API-->>ZC: NAD -> Layer2 controller: switch with macvrf port (addresses unknown), ARP/NS deny ACLs, mcast settings — no transit switch
     ZC->>ZC: node sync: SNAT conditional, isolation ACLs
 ```
 

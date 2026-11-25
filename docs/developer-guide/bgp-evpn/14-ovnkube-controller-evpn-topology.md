@@ -153,9 +153,9 @@ sequenceDiagram
     participant EN as EVPN node controller
     participant OVS as ovs-vswitchd
     participant OC as ovn-controller
-    ZC->>NB: LSP macvrf-<switch> addresses=[unknown]
-    EN->>OVS: port ovl2-<net> on br-int, external_ids:iface-id=macvrf-<switch>, evpn-vtep=<vtep>
-    EN->>EN: ip link set ovl2-<net> master evbr-<vtep>; bridge vlan add vid <macvrf vid> pvid untagged
+    ZC->>NB: LSP macvrf-[switch] addresses=unknown
+    EN->>OVS: port ovl2-[net] on br-int, external_ids:iface-id=macvrf-[switch], evpn-vtep=[vtep]
+    EN->>EN: ip link set ovl2-[net] master evbr-[vtep] — bridge vlan add vid [macvrf vid] pvid untagged
     OC->>OVS: bind LSP to the port (iface-id match)
 ```
 

@@ -66,6 +66,10 @@ terms are in [perf-scale/bgp-evpn/glossary.md](../../perf-scale/bgp-evpn/glossar
 | **Head-end replication** | Unicasting BUM traffic to each remote VTEP |
 | **MAC mobility** | EVPN sequence number mechanism letting a MAC move between VTEPs |
 | **Neighbor suppression** | Bridge answering ARP/ND from its neighbor table instead of flooding |
+| **FDB** | Forwarding database: a bridge's MAC address table, keyed on (MAC, VLAN) on a VLAN-aware bridge. An entry on a VXLAN port also carries `dst`, the remote VTEP to encapsulate toward. With `learning off`, it is written only by the EVPN pod controller (local pods) and by zebra (remote endpoints). [00 part 5.5](00-orientation.md#the-fdb-what-it-is-and-who-writes-it), [16](16-ovnkube-node-evpn-datapath.md#the-pod-controller-fdb-and-neighbor-entries) |
+| **`master static` / `nud permanent`** | Flags marking an FDB entry (`NTF_MASTER` + `NUD_NOARP`) and a neighbor entry (`NUD_PERMANENT`) as locally owned and never aged out; what makes zebra originate a Type-2 route for them |
+| **`extern_learn`** | Kernel flag on FDB and neighbor entries installed by zebra from received EVPN routes: use them for forwarding, but do **not** re-originate them |
+| **Router MAC (RMAC)** | The MAC of the L3 SVI `svl3-<net>`, assigned by the kernel and advertised as this node's next-hop MAC for the L3VNI; the inner destination MAC of routed (symmetric IRB) traffic |
 | **FRR, bgpd, zebra** | FRRouting suite; its BGP daemon; its kernel interface daemon |
 | **frr-k8s** | MetalLB's Kubernetes operator for FRR; owns `FRRConfiguration`, `FRRNodeState`, `BGPSessionState` |
 | **Provider network** | The external network the cluster peers with, as used in the feature docs |

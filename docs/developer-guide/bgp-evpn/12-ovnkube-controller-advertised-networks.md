@@ -61,7 +61,7 @@ sequenceDiagram
     NM->>BC: Reconcile(ctx, netInfo with new advertised maps)
     BC->>BC: wasAdvertised != isAdvertised for oc.nodeName?
     BC->>BC: ReconcileNetInfo (point of no return)
-    BC->>NR: setNodeFailed(node); nodeReconciler.ReconcileNetwork(node, network)
+    BC->>NR: setNodeFailed(node) — nodeReconciler.ReconcileNetwork(node, network)
     NR->>GW: node sync with syncGw: SyncGateway, SNAT, isolation ACLs
     BC->>BC: routeImportManager.ReconcileNetwork if Uplink changed
 ```
