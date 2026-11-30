@@ -1,0 +1,16 @@
+{
+  "query_id": "controller-resource-summary",
+  "category": "unified",
+  "severity": "info",
+  "auto_fix": false,
+  "description": "Dashboard view of what runtime resources each controller manages",
+  "cypher_file": "controller-resource-summary.cypher",
+  "validation_tier": 1,
+  "enabled": true,
+  "use_case": "Operational dashboard - see which controllers are active and what they manage",
+  "value_proposition": "Complete operational visibility across all 38 controllers in one query",
+  "references": {
+    "proposal_section": "3.1 - Operational Visibility",
+    "example": "Which controllers are active? What is each responsible for?"
+  }
+}

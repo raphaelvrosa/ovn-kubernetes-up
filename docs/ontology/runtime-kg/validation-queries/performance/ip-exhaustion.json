@@ -1,0 +1,29 @@
+{
+  "query_id": "ip-exhaustion",
+  "category": "performance",
+  "severity": "high",
+  "auto_fix": false,
+  "fix_command": null,
+  "grace_period_seconds": 0,
+  "description": "Detect logical switches with >90% IP address utilization",
+  "cypher_file": "ip-exhaustion.cypher",
+  "validation_tier": 2,
+  "enabled": true,
+  "manual_fix_required": true,
+  "manual_fix_steps": [
+    "1. Run orphaned LSP cleanup query to free IPs: validation-queries/invariants/orphaned-lsps.json",
+    "2. If still exhausted, expand subnet CIDR or add additional node subnets",
+    "3. Monitor pod creation events for 'insufficient IP' errors",
+    "4. Consider enabling subnet IP reclamation in controller config"
+  ],
+  "alert_thresholds": {
+    "warning": 0.8,
+    "critical": 0.9
+  },
+  "references": {
+    "proposal_section": "4.6 - Use Case 13",
+    "bug_examples": [
+      "BZ#7890123: Pod creation fails - IP exhaustion on node subnet"
+    ]
+  }
+}

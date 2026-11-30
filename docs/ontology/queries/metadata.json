@@ -1,0 +1,32 @@
+{
+  "queries": [
+    {
+      "id": "pod-connectivity",
+      "name": "Pod Connectivity Analysis",
+      "description": "Finds network paths between pods through logical switches",
+      "category": "connectivity",
+      "severity": "info",
+      "sparql_file": "sparql/pod_connectivity.sparql",
+      "cypher_file": "cypher/pod_connectivity.cypher"
+    },
+    {
+      "id": "orphaned-lsps",
+      "name": "Orphaned Logical Switch Ports",
+      "description": "Detects LSPs not mapped to any pod (resource leak)",
+      "category": "resource-leak",
+      "severity": "medium",
+      "sparql_file": "sparql/orphaned_lsps.sparql",
+      "cypher_file": "cypher/orphaned_lsps.cypher",
+      "auto_fix": true,
+      "fix_command": "ovn-nbctl lsp-del ${lsp_name}"
+    },
+    {
+      "id": "pod-to-node",
+      "name": "Pod to Node Mapping",
+      "description": "Shows which pods run on which nodes",
+      "category": "inventory",
+      "severity": "info",
+      "sparql_file": "sparql/pod_to_node_mapping.sparql"
+    }
+  ]
+}

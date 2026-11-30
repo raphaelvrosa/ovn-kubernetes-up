@@ -1,0 +1,28 @@
+@prefix ovnk: <http://ovn-kubernetes.io/ontology#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<http://ovn-kubernetes.io/runtime/extraction/sbdb> a ovnk:Extraction ;
+    ovnk:chassisCount 3 ;
+    ovnk:extractedAt "2026-07-01T09:15:34.065339"^^xsd:dateTime ;
+    ovnk:extractionType "live-ovn-sbdb" ;
+    ovnk:portBindingCount 0 .
+
+<http://ovn-kubernetes.io/runtime/ovn/chassis/54d00604-bd3c-4857-b9d0-614298eed2fd> a ovnk:Chassis ;
+    rdfs:label "54d00604-bd3c-4857-b9d0-614298eed2fd" ;
+    ovnk:encapsulation "geneve" ;
+    ovnk:hostname "ovn-control-plane" ;
+    ovnk:name "54d00604-bd3c-4857-b9d0-614298eed2fd" .
+
+<http://ovn-kubernetes.io/runtime/ovn/chassis/764202fe-d816-493f-968c-6cb2b34eb25d> a ovnk:Chassis ;
+    rdfs:label "764202fe-d816-493f-968c-6cb2b34eb25d" ;
+    ovnk:encapsulation "geneve" ;
+    ovnk:hostname "ovn-worker" ;
+    ovnk:name "764202fe-d816-493f-968c-6cb2b34eb25d" .
+
+<http://ovn-kubernetes.io/runtime/ovn/chassis/be9228ec-309f-4c6e-a7f7-8e273403f025> a ovnk:Chassis ;
+    rdfs:label "be9228ec-309f-4c6e-a7f7-8e273403f025" ;
+    ovnk:encapsulation "geneve" ;
+    ovnk:hostname "ovn-worker2" ;
+    ovnk:name "be9228ec-309f-4c6e-a7f7-8e273403f025" .
+

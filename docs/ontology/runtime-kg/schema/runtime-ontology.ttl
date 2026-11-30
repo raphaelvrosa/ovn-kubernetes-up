@@ -1,0 +1,558 @@
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix ovnk: <http://ovn-kubernetes.io/ontology#> .
+@prefix runtime: <http://ovn-kubernetes.io/runtime#> .
+
+# ============================================================================
+# OVN-Kubernetes Runtime Ontology
+# ============================================================================
+# Description: Ontology defining runtime instances (pods, services, LSPs, etc.)
+#              with bridge relationships to architectural ontology
+# Version: 1.0.0
+# Date: 2026-07-03
+# Purpose: Enable unified design-time ↔ run-time knowledge graph
+# ============================================================================
+
+<http://ovn-kubernetes.io/runtime>
+    a owl:Ontology ;
+    owl:imports <http://ovn-kubernetes.io/ontology> ;
+    owl:versionInfo "1.0.0" ;
+    dcterms:created "2026-07-03"^^xsd:date ;
+    rdfs:label "OVN-Kubernetes Runtime Ontology" ;
+    rdfs:comment "Defines runtime instance classes and bridge relationships to architectural entities" .
+
+# ============================================================================
+# Runtime Instance Classes
+# ============================================================================
+# These represent actual instances running in a cluster (pods, LSPs, ACLs)
+# They subclass architectural types to enable unified queries
+
+# --- Kubernetes Resources (Runtime Instances) ---
+
+runtime:Pod
+    a owl:Class ;
+    rdfs:subClassOf ovnk:Component ;
+    rdfs:label "Pod Instance" ;
+    rdfs:comment "Runtime instance of a Kubernetes pod in the cluster" ;
+    skos:example "default/nginx-abc123" .
+
+runtime:Service
+    a owl:Class ;
+    rdfs:subClassOf ovnk:Component ;
+    rdfs:label "Service Instance" ;
+    rdfs:comment "Runtime instance of a Kubernetes service" ;
+    skos:example "kube-system/kube-dns" .
+
+runtime:NetworkPolicy
+    a owl:Class ;
+    rdfs:subClassOf ovnk:NetworkCRD ;
+    rdfs:label "NetworkPolicy Instance" ;
+    rdfs:comment "Runtime instance of a NetworkPolicy resource" ;
+    skos:example "default/deny-all-ingress" .
+
+runtime:EgressIP
+    a owl:Class ;
+    rdfs:subClassOf ovnk:EgressCRD ;
+    rdfs:label "EgressIP Instance" ;
+    rdfs:comment "Runtime instance of an EgressIP CRD" ;
+    skos:example "default/egress-1" .
+
+runtime:Node
+    a owl:Class ;
+    rdfs:subClassOf ovnk:Component ;
+    rdfs:label "Node Instance" ;
+    rdfs:comment "Runtime instance of a Kubernetes node (worker or master)" ;
+    skos:example "ovn-worker" .
+
+# --- OVN NBDB Resources (Runtime Instances) ---
+
+runtime:LogicalSwitch
+    a owl:Class ;
+    rdfs:subClassOf ovnk:LogicalSwitch ;
+    rdfs:label "LogicalSwitch Instance" ;
+    rdfs:comment "Runtime instance of an OVN logical switch (pod network segment)" ;
+    skos:example "ovn_cluster_router" .
+
+runtime:LogicalSwitchPort
+    a owl:Class ;
+    rdfs:subClassOf ovnk:LogicalSwitchPort ;
+    rdfs:label "LogicalSwitchPort Instance" ;
+    rdfs:comment "Runtime instance of an OVN LSP (pod network interface)" ;
+    skos:example "default_nginx-abc123" .
+
+runtime:LogicalRouter
+    a owl:Class ;
+    rdfs:subClassOf ovnk:LogicalRouter ;
+    rdfs:label "LogicalRouter Instance" ;
+    rdfs:comment "Runtime instance of an OVN logical router" ;
+    skos:example "GR_ovn-worker" .
+
+runtime:LogicalRouterPort
+    a owl:Class ;
+    rdfs:subClassOf ovnk:LogicalRouterPort ;
+    rdfs:label "LogicalRouterPort Instance" ;
+    rdfs:comment "Runtime instance of an OVN logical router port" ;
+    skos:example "rtos-ovn-worker" .
+
+runtime:ACL
+    a owl:Class ;
+    rdfs:subClassOf ovnk:ACL ;
+    rdfs:label "ACL Instance" ;
+    rdfs:comment "Runtime instance of an OVN ACL (firewall rule)" ;
+    skos:example "NetworkPolicy ACL for default/deny-all" .
+
+runtime:NAT
+    a owl:Class ;
+    rdfs:subClassOf ovnk:NAT ;
+    rdfs:label "NAT Instance" ;
+    rdfs:comment "Runtime instance of an OVN NAT rule (SNAT/DNAT)" ;
+    skos:example "SNAT for egress traffic" .
+
+runtime:LoadBalancer
+    a owl:Class ;
+    rdfs:subClassOf ovnk:LoadBalancer ;
+    rdfs:label "LoadBalancer Instance" ;
+    rdfs:comment "Runtime instance of an OVN Load_Balancer (K8s Service backend)" ;
+    skos:example "Service_kube-system/kube-dns_TCP_cluster" .
+
+runtime:PortGroup
+    a owl:Class ;
+    rdfs:subClassOf ovnk:PortGroup ;
+    rdfs:label "PortGroup Instance" ;
+    rdfs:comment "Runtime instance of an OVN port group (ACL address set)" ;
+    skos:example "pg_default_deny-all" .
+
+# --- OVN SBDB Resources (Runtime Instances) ---
+
+runtime:Chassis
+    a owl:Class ;
+    rdfs:subClassOf ovnk:SBDBResource ;
+    rdfs:label "Chassis Instance" ;
+    rdfs:comment "Runtime instance of an OVN chassis (physical node)" ;
+    skos:example "8b52a3f0-8d4e-4c9b-9e3a-5f2c1d7b8a9c" .
+
+runtime:PortBinding
+    a owl:Class ;
+    rdfs:subClassOf ovnk:SBDBResource ;
+    rdfs:label "PortBinding Instance" ;
+    rdfs:comment "Runtime instance of an OVN port binding (LSP→Chassis mapping)" ;
+    skos:example "default_nginx-abc123 bound to ovn-worker" .
+
+runtime:DatapathBinding
+    a owl:Class ;
+    rdfs:subClassOf ovnk:SBDBResource ;
+    rdfs:label "DatapathBinding Instance" ;
+    rdfs:comment "Runtime instance of NBDB↔SBDB datapath linkage" ;
+    skos:example "Datapath for ovn_cluster_router" .
+
+runtime:Encap
+    a owl:Class ;
+    rdfs:subClassOf ovnk:SBDBResource ;
+    rdfs:label "Encap Instance" ;
+    rdfs:comment "Runtime instance of tunnel encapsulation endpoint (Geneve)" ;
+    skos:example "geneve://10.244.0.1:6081" .
+
+# ============================================================================
+# Runtime Instance Properties (Data Properties)
+# ============================================================================
+
+# --- Common Properties ---
+
+runtime:uuid
+    a owl:DatatypeProperty ;
+    rdfs:label "UUID" ;
+    rdfs:comment "Unique identifier for OVN resources" ;
+    rdfs:domain runtime:LogicalSwitchPort, runtime:ACL, runtime:NAT, runtime:LoadBalancer,
+                runtime:Chassis, runtime:PortBinding ;
+    rdfs:range xsd:string .
+
+runtime:name
+    a owl:DatatypeProperty ;
+    rdfs:label "Name" ;
+    rdfs:comment "Resource name" ;
+    rdfs:domain runtime:Pod, runtime:Service, runtime:NetworkPolicy, runtime:EgressIP,
+                runtime:LogicalSwitch, runtime:LogicalSwitchPort ;
+    rdfs:range xsd:string .
+
+runtime:namespace
+    a owl:DatatypeProperty ;
+    rdfs:label "Namespace" ;
+    rdfs:comment "Kubernetes namespace" ;
+    rdfs:domain runtime:Pod, runtime:Service, runtime:NetworkPolicy, runtime:EgressIP ;
+    rdfs:range xsd:string .
+
+runtime:discoveredOnNode
+    a owl:DatatypeProperty ;
+    rdfs:label "Discovered On Node" ;
+    rdfs:comment "Which node this resource was discovered on (for IC mode per-node NBDB/SBDB)" ;
+    rdfs:domain runtime:LogicalSwitchPort, runtime:ACL, runtime:NAT, runtime:LoadBalancer,
+                runtime:PortBinding, runtime:Chassis ;
+    rdfs:range xsd:string .
+
+# --- Pod-specific Properties ---
+
+runtime:phase
+    a owl:DatatypeProperty ;
+    rdfs:label "Pod Phase" ;
+    rdfs:comment "Pod lifecycle phase: Pending, Running, Succeeded, Failed, Unknown" ;
+    rdfs:domain runtime:Pod ;
+    rdfs:range xsd:string .
+
+runtime:podIP
+    a owl:DatatypeProperty ;
+    rdfs:label "Pod IP Address" ;
+    rdfs:comment "IP address assigned to pod" ;
+    rdfs:domain runtime:Pod ;
+    rdfs:range xsd:string .
+
+runtime:nodeName
+    a owl:DatatypeProperty ;
+    rdfs:label "Node Name" ;
+    rdfs:comment "Node where pod is scheduled" ;
+    rdfs:domain runtime:Pod ;
+    rdfs:range xsd:string .
+
+runtime:hostNetwork
+    a owl:DatatypeProperty ;
+    rdfs:label "Host Network" ;
+    rdfs:comment "Whether pod uses host network namespace" ;
+    rdfs:domain runtime:Pod ;
+    rdfs:range xsd:boolean .
+
+# --- Service-specific Properties ---
+
+runtime:clusterIP
+    a owl:DatatypeProperty ;
+    rdfs:label "Cluster IP" ;
+    rdfs:comment "Service cluster IP address" ;
+    rdfs:domain runtime:Service ;
+    rdfs:range xsd:string .
+
+runtime:serviceType
+    a owl:DatatypeProperty ;
+    rdfs:label "Service Type" ;
+    rdfs:comment "Service type: ClusterIP, NodePort, LoadBalancer, ExternalName" ;
+    rdfs:domain runtime:Service ;
+    rdfs:range xsd:string .
+
+# --- ACL-specific Properties ---
+
+runtime:action
+    a owl:DatatypeProperty ;
+    rdfs:label "ACL Action" ;
+    rdfs:comment "ACL action: allow, allow-related, drop, reject" ;
+    rdfs:domain runtime:ACL ;
+    rdfs:range xsd:string .
+
+runtime:direction
+    a owl:DatatypeProperty ;
+    rdfs:label "ACL Direction" ;
+    rdfs:comment "ACL direction: from-lport (egress), to-lport (ingress)" ;
+    rdfs:domain runtime:ACL ;
+    rdfs:range xsd:string .
+
+runtime:match
+    a owl:DatatypeProperty ;
+    rdfs:label "ACL Match Expression" ;
+    rdfs:comment "OVN match expression (e.g., ip4.src == 10.244.0.0/16)" ;
+    rdfs:domain runtime:ACL ;
+    rdfs:range xsd:string .
+
+runtime:priority
+    a owl:DatatypeProperty ;
+    rdfs:label "ACL Priority" ;
+    rdfs:comment "ACL priority (higher = evaluated first)" ;
+    rdfs:domain runtime:ACL ;
+    rdfs:range xsd:integer .
+
+# --- NAT-specific Properties ---
+
+runtime:natType
+    a owl:DatatypeProperty ;
+    rdfs:label "NAT Type" ;
+    rdfs:comment "NAT type: snat, dnat, dnat_and_snat" ;
+    rdfs:domain runtime:NAT ;
+    rdfs:range xsd:string .
+
+runtime:externalIP
+    a owl:DatatypeProperty ;
+    rdfs:label "External IP" ;
+    rdfs:comment "NAT external IP address" ;
+    rdfs:domain runtime:NAT ;
+    rdfs:range xsd:string .
+
+runtime:logicalIP
+    a owl:DatatypeProperty ;
+    rdfs:label "Logical IP" ;
+    rdfs:comment "NAT internal/logical IP address" ;
+    rdfs:domain runtime:NAT ;
+    rdfs:range xsd:string .
+
+# --- Chassis-specific Properties ---
+
+runtime:hostname
+    a owl:DatatypeProperty ;
+    rdfs:label "Chassis Hostname" ;
+    rdfs:comment "Hostname of the physical chassis" ;
+    rdfs:domain runtime:Chassis ;
+    rdfs:range xsd:string .
+
+runtime:encapType
+    a owl:DatatypeProperty ;
+    rdfs:label "Encapsulation Type" ;
+    rdfs:comment "Tunnel encapsulation type (geneve, vxlan, stt)" ;
+    rdfs:domain runtime:Chassis, runtime:Encap ;
+    rdfs:range xsd:string .
+
+runtime:encapIP
+    a owl:DatatypeProperty ;
+    rdfs:label "Encapsulation IP" ;
+    rdfs:comment "Tunnel endpoint IP address" ;
+    rdfs:domain runtime:Encap ;
+    rdfs:range xsd:string .
+
+# ============================================================================
+# Runtime-to-Runtime Relationships (Object Properties)
+# ============================================================================
+# These connect runtime instances to each other
+
+runtime:mappedTo
+    a owl:ObjectProperty ;
+    rdfs:label "Mapped To LSP" ;
+    rdfs:comment "Pod is mapped to which LogicalSwitchPort" ;
+    rdfs:domain runtime:Pod ;
+    rdfs:range runtime:LogicalSwitchPort .
+
+runtime:attachedTo
+    a owl:ObjectProperty ;
+    rdfs:label "Attached To Switch" ;
+    rdfs:comment "LSP is attached to which LogicalSwitch" ;
+    rdfs:domain runtime:LogicalSwitchPort ;
+    rdfs:range runtime:LogicalSwitch .
+
+runtime:hasBinding
+    a owl:ObjectProperty ;
+    rdfs:label "Has Port Binding" ;
+    rdfs:comment "LSP has which PortBinding in SBDB" ;
+    rdfs:domain runtime:LogicalSwitchPort ;
+    rdfs:range runtime:PortBinding .
+
+runtime:boundToChassis
+    a owl:ObjectProperty ;
+    rdfs:label "Bound To Chassis" ;
+    rdfs:comment "PortBinding is bound to which Chassis" ;
+    rdfs:domain runtime:PortBinding ;
+    rdfs:range runtime:Chassis .
+
+runtime:protectedBy
+    a owl:ObjectProperty ;
+    rdfs:label "Protected By ACL" ;
+    rdfs:comment "LSP is protected by which ACLs" ;
+    rdfs:domain runtime:LogicalSwitchPort ;
+    rdfs:range runtime:ACL .
+
+runtime:backedBy
+    a owl:ObjectProperty ;
+    rdfs:label "Backed By LoadBalancer" ;
+    rdfs:comment "Service is backed by which OVN LoadBalancer" ;
+    rdfs:domain runtime:Service ;
+    rdfs:range runtime:LoadBalancer .
+
+runtime:hasNAT
+    a owl:ObjectProperty ;
+    rdfs:label "Has NAT Rule" ;
+    rdfs:comment "LogicalRouter has which NAT rules" ;
+    rdfs:domain runtime:LogicalRouter ;
+    rdfs:range runtime:NAT .
+
+runtime:inDatapath
+    a owl:ObjectProperty ;
+    rdfs:label "In Datapath" ;
+    rdfs:comment "PortBinding is in which DatapathBinding" ;
+    rdfs:domain runtime:PortBinding ;
+    rdfs:range runtime:DatapathBinding .
+
+runtime:connectedTo
+    a owl:ObjectProperty ;
+    rdfs:label "Connected To Router" ;
+    rdfs:comment "LogicalSwitch is connected to which LogicalRouter" ;
+    rdfs:domain runtime:LogicalSwitch ;
+    rdfs:range runtime:LogicalRouter .
+
+runtime:hasEncap
+    a owl:ObjectProperty ;
+    rdfs:label "Has Encapsulation" ;
+    rdfs:comment "Chassis has which tunnel encapsulation endpoints" ;
+    rdfs:domain runtime:Chassis ;
+    rdfs:range runtime:Encap .
+
+runtime:exposesService
+    a owl:ObjectProperty ;
+    rdfs:label "Exposes Service" ;
+    rdfs:comment "Pod exposes which Service (via label selectors)" ;
+    rdfs:domain runtime:Pod ;
+    rdfs:range runtime:Service .
+
+runtime:enforcedBy
+    a owl:ObjectProperty ;
+    rdfs:label "Enforced By NetworkPolicy" ;
+    rdfs:comment "ACL is enforced by which NetworkPolicy" ;
+    rdfs:domain runtime:ACL ;
+    rdfs:range runtime:NetworkPolicy .
+
+# ============================================================================
+# BRIDGE RELATIONSHIPS (Runtime ↔ Architectural)
+# ============================================================================
+# These link runtime instances to architectural definitions
+
+runtime:managedBy
+    a owl:ObjectProperty ;
+    rdfs:label "Managed By Controller" ;
+    rdfs:comment "Runtime resource is managed by which controller" ;
+    rdfs:domain runtime:Pod, runtime:Service, runtime:LogicalSwitchPort,
+                runtime:ACL, runtime:NAT, runtime:LoadBalancer ;
+    rdfs:range ovnk:Controller ;
+    skos:example "Pod managed by pod-zone-controller" ;
+    rdfs:comment "BRIDGE: Links runtime instances to architectural controller definitions" .
+
+runtime:instanceOf
+    a owl:ObjectProperty ;
+    rdfs:label "Instance Of CRD" ;
+    rdfs:comment "Runtime resource is instance of which CRD type" ;
+    rdfs:domain runtime:Pod, runtime:Service, runtime:EgressIP, runtime:NetworkPolicy ;
+    rdfs:range ovnk:CRD ;
+    skos:example "EgressIP pod is instance of EgressIP CRD" ;
+    rdfs:comment "BRIDGE: Links runtime instances to CRD definitions" .
+
+runtime:generatedBy
+    a owl:ObjectProperty ;
+    rdfs:label "Generated By Controller" ;
+    rdfs:comment "Runtime OVN resource was generated by which controller" ;
+    rdfs:domain runtime:ACL, runtime:NAT, runtime:LoadBalancer ;
+    rdfs:range ovnk:Controller ;
+    skos:example "ACL generated by network-policy-node controller" ;
+    rdfs:comment "BRIDGE: Links runtime OVN resources to their source controller" .
+
+runtime:implementsTrafficFlow
+    a owl:ObjectProperty ;
+    rdfs:label "Implements Traffic Flow" ;
+    rdfs:comment "Runtime resource implements which documented traffic flow pattern" ;
+    rdfs:domain runtime:ACL, runtime:NAT, runtime:LoadBalancer, runtime:Pod ;
+    rdfs:range ovnk:TrafficFlow ;
+    skos:example "ACL implements pod-to-pod-same-node traffic flow" ;
+    rdfs:comment "BRIDGE: Links runtime instances to documented traffic flow patterns" .
+
+runtime:createdBy
+    a owl:ObjectProperty ;
+    rdfs:label "Created By Controller" ;
+    rdfs:comment "Runtime NBDB resource was created by which controller" ;
+    rdfs:domain runtime:LogicalSwitchPort, runtime:LogicalSwitch, runtime:LogicalRouter ;
+    rdfs:range ovnk:Controller ;
+    skos:example "LSP created by pod-zone-controller" ;
+    rdfs:comment "BRIDGE: Links runtime NBDB resources to controller that created them" .
+
+runtime:watchedBy
+    a owl:ObjectProperty ;
+    rdfs:label "Watched By Controller" ;
+    rdfs:comment "Runtime K8s resource is watched by which controllers" ;
+    rdfs:domain runtime:Pod, runtime:Service, runtime:NetworkPolicy, runtime:EgressIP ;
+    rdfs:range ovnk:Controller ;
+    skos:example "Pod watched by pod-zone-controller, cni-node-controller" ;
+    rdfs:comment "BRIDGE: Links runtime K8s resources to controllers that watch them" .
+
+runtime:validatedBy
+    a owl:ObjectProperty ;
+    rdfs:label "Validated By CRD" ;
+    rdfs:comment "Runtime resource is validated by which CRD schema" ;
+    rdfs:domain runtime:EgressIP, runtime:NetworkPolicy ;
+    rdfs:range ovnk:CRD ;
+    skos:example "EgressIP validated by k8s.ovn.org/egressips CRD" ;
+    rdfs:comment "BRIDGE: Links runtime CRD instances to their schema definition" .
+
+# ============================================================================
+# Inverse Relationships (for bidirectional queries)
+# ============================================================================
+
+runtime:manages
+    a owl:ObjectProperty ;
+    owl:inverseOf runtime:managedBy ;
+    rdfs:label "Manages Runtime Instance" ;
+    rdfs:comment "Controller manages which runtime instances" ;
+    rdfs:domain ovnk:Controller ;
+    rdfs:range runtime:Pod, runtime:Service, runtime:ACL .
+
+runtime:hasInstance
+    a owl:ObjectProperty ;
+    owl:inverseOf runtime:instanceOf ;
+    rdfs:label "Has Runtime Instance" ;
+    rdfs:comment "CRD has which runtime instances" ;
+    rdfs:domain ovnk:CRD ;
+    rdfs:range runtime:Pod, runtime:Service .
+
+runtime:generates
+    a owl:ObjectProperty ;
+    owl:inverseOf runtime:generatedBy ;
+    rdfs:label "Generates Runtime Resource" ;
+    rdfs:comment "Controller generates which runtime resources" ;
+    rdfs:domain ovnk:Controller ;
+    rdfs:range runtime:ACL, runtime:NAT .
+
+runtime:implementedBy
+    a owl:ObjectProperty ;
+    owl:inverseOf runtime:implementsTrafficFlow ;
+    rdfs:label "Implemented By Runtime Resource" ;
+    rdfs:comment "Traffic flow is implemented by which runtime resources" ;
+    rdfs:domain ovnk:TrafficFlow ;
+    rdfs:range runtime:ACL, runtime:NAT, runtime:Pod .
+
+# ============================================================================
+# Constraints and Axioms
+# ============================================================================
+
+# Constraint: Pod must have exactly one LSP mapping (if using OVN overlay)
+runtime:Pod
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty runtime:mappedTo ;
+        owl:maxCardinality "1"^^xsd:nonNegativeInteger
+    ] .
+
+# Constraint: LSP must have exactly one PortBinding (when up=true)
+runtime:LogicalSwitchPort
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty runtime:hasBinding ;
+        owl:maxCardinality "1"^^xsd:nonNegativeInteger
+    ] .
+
+# Constraint: PortBinding must be bound to exactly one Chassis
+runtime:PortBinding
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty runtime:boundToChassis ;
+        owl:cardinality "1"^^xsd:nonNegativeInteger
+    ] .
+
+# Constraint: ACL must be generated by exactly one controller
+runtime:ACL
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty runtime:generatedBy ;
+        owl:cardinality "1"^^xsd:nonNegativeInteger
+    ] .
+
+# Constraint: Service must have at most one LoadBalancer
+runtime:Service
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty runtime:backedBy ;
+        owl:maxCardinality "1"^^xsd:nonNegativeInteger
+    ] .
+
+# ============================================================================
+# End of Runtime Ontology
+# ============================================================================

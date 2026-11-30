@@ -1,0 +1,6 @@
+_uuid               : g8h9i0j1-1234-5678-90ab-cdef12345678
+name                : "rtos-worker-1"
+mac                 : "0a:58:0a:80:00:01"
+networks            : ["10.128.0.1/23"]
+options             : {}
+external_ids        : {k8s-node-name="worker-1"}

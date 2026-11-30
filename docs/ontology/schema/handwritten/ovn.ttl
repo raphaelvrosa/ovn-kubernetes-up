@@ -1,0 +1,480 @@
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix ovnk: <http://ovn-kubernetes.io/ontology#> .
+@prefix ovn: <http://ovn-kubernetes.io/ontology/ovn#> .
+
+# ============================================================================
+# OVN Resource Ontology
+# ============================================================================
+# Description: Ontology defining OVN NBDB and SBDB resources
+# Version: 1.0.0
+# Date: 2026-04-20
+# ============================================================================
+
+<http://ovn-kubernetes.io/ontology/ovn>
+    a owl:Ontology ;
+    owl:imports <http://ovn-kubernetes.io/ontology> ;
+    rdfs:label "OVN Resource Ontology" ;
+    rdfs:comment "Defines OVN Northbound and Southbound Database resources" .
+
+# ============================================================================
+# Northbound Database Resources (Logical Topology)
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# Logical Switches
+# ----------------------------------------------------------------------------
+
+ovn:NodeSwitch
+    a ovnk:LogicalSwitch ;
+    ovnk:ovsdbTable "Logical_Switch" ;
+    rdfs:label "Node Switch" ;
+    rdfs:comment "Per-node logical switch connecting pods on that node" ;
+    skos:definition "Layer 2 switch for pod connectivity within a node" ;
+    skos:example "node1-switch with subnet 10.244.0.0/24" .
+
+ovn:JoinSwitch
+    a ovnk:LogicalSwitch ;
+    ovnk:ovsdbTable "Logical_Switch" ;
+    rdfs:label "Join Switch" ;
+    rdfs:comment "Switch connecting gateway routers to cluster router" ;
+    skos:definition "Layer 2 switch for router interconnection" ;
+    skos:example "join switch with 100.64.0.0/16 subnet" .
+
+ovn:TransitSwitch
+    a ovnk:LogicalSwitch ;
+    ovnk:ovsdbTable "Logical_Switch" ;
+    rdfs:label "Transit Switch" ;
+    rdfs:comment "Inter-zone transit switch for Interconnect Mode" ;
+    skos:definition "Layer 2 switch connecting zones via transit routers" ;
+    skos:example "transit switch with 100.88.0.0/16 subnet" .
+
+ovn:UDNSwitch
+    a ovnk:LogicalSwitch ;
+    ovnk:ovsdbTable "Logical_Switch" ;
+    rdfs:label "User Defined Network Switch" ;
+    rdfs:comment "Logical switch for secondary user-defined networks" ;
+    skos:definition "Layer 2 switch for tenant isolation or multi-network pods" ;
+    skos:example "tenant-a-switch with 10.100.0.0/16 subnet" .
+
+# ----------------------------------------------------------------------------
+# Logical Routers
+# ----------------------------------------------------------------------------
+
+ovn:ClusterRouter
+    a ovnk:LogicalRouter ;
+    ovnk:ovsdbTable "Logical_Router" ;
+    rdfs:label "Cluster Router" ;
+    rdfs:comment "Distributed cluster-wide router (ovn_cluster_router)" ;
+    skos:definition "Top-level router providing cluster-wide routing" ;
+    skos:example "ovn_cluster_router with 100.64.0.1 join LRP" .
+
+ovn:GatewayRouter
+    a ovnk:LogicalRouter ;
+    ovnk:ovsdbTable "Logical_Router" ;
+    rdfs:label "Gateway Router" ;
+    rdfs:comment "Per-node gateway router for external connectivity" ;
+    skos:definition "Node-local router providing SNAT, EgressIP, and external routing" ;
+    skos:example "GR_node1 with 172.18.0.2 external IP" .
+
+ovn:TransitRouter
+    a ovnk:LogicalRouter ;
+    ovnk:ovsdbTable "Logical_Router" ;
+    rdfs:label "Transit Router" ;
+    rdfs:comment "Per-zone transit router for Interconnect Mode" ;
+    skos:definition "Zone-local router connecting to inter-zone transit switch" ;
+    skos:example "transit_router_zone1 connecting zones" .
+
+ovn:UDNRouter
+    a ovnk:LogicalRouter ;
+    ovnk:ovsdbTable "Logical_Router" ;
+    rdfs:label "User Defined Network Router" ;
+    rdfs:comment "Router for Layer3 user-defined networks" ;
+    skos:definition "Tenant-specific router for isolated Layer3 networks" ;
+    skos:example "tenant-a-router with 10.100.0.1 gateway" .
+
+# ----------------------------------------------------------------------------
+# Logical Switch Ports
+# ----------------------------------------------------------------------------
+
+ovn:PodLogicalSwitchPort
+    a ovnk:LogicalSwitchPort ;
+    ovnk:ovsdbTable "Logical_Switch_Port" ;
+    rdfs:label "Pod Logical Switch Port" ;
+    rdfs:comment "Port for pod attachment to node switch" ;
+    skos:definition "Connection point for pod veth interface" ;
+    skos:example "namespace_podname with MAC 0a:58:0a:f4:00:02" ;
+    ovnk:attachedTo ovn:NodeSwitch .
+
+ovn:RouterToSwitchPort
+    a ovnk:LogicalSwitchPort ;
+    ovnk:ovsdbTable "Logical_Switch_Port" ;
+    rdfs:label "Router-to-Switch Port" ;
+    rdfs:comment "Switch side of router-switch connection" ;
+    skos:definition "Peer port for logical router port attachment" ;
+    ovnk:connectedTo ovn:SwitchToRouterPort .
+
+ovn:LocalnetPort
+    a ovnk:LogicalSwitchPort ;
+    ovnk:ovsdbTable "Logical_Switch_Port" ;
+    rdfs:label "Localnet Port" ;
+    rdfs:comment "Port bridging logical switch to physical network" ;
+    skos:definition "Connection to external provider network or underlay" ;
+    skos:example "localnet port on physnet1" .
+
+# ----------------------------------------------------------------------------
+# Logical Router Ports
+# ----------------------------------------------------------------------------
+
+ovn:SwitchToRouterPort
+    a ovnk:LogicalRouterPort ;
+    ovnk:ovsdbTable "Logical_Router_Port" ;
+    rdfs:label "Switch-to-Router Port" ;
+    rdfs:comment "Router side of router-switch connection" ;
+    skos:definition "Router interface connected to logical switch" ;
+    skos:example "rtos-node1 with 10.244.0.1/24" ;
+    ovnk:connectedTo ovn:RouterToSwitchPort .
+
+ovn:GatewayRouterPort
+    a ovnk:LogicalRouterPort ;
+    ovnk:ovsdbTable "Logical_Router_Port" ;
+    rdfs:label "Gateway Router Port" ;
+    rdfs:comment "Port on gateway router for external connectivity" ;
+    skos:definition "External-facing interface with external IP" ;
+    skos:example "rtoe-GR_node1 with 172.18.0.2/24" .
+
+ovn:DistributedGatewayPort
+    a ovnk:LogicalRouterPort ;
+    ovnk:ovsdbTable "Logical_Router_Port" ;
+    rdfs:label "Distributed Gateway Port" ;
+    rdfs:comment "Gateway router port in distributed mode" ;
+    skos:definition "Distributed gateway for chassis-redirect" ;
+    rdfs:comment "Used for distributed gateway routers (DGP)" .
+
+# ----------------------------------------------------------------------------
+# Load Balancers
+# ----------------------------------------------------------------------------
+
+ovn:ServiceLoadBalancer
+    a ovnk:LoadBalancer ;
+    ovnk:ovsdbTable "Load_Balancer" ;
+    rdfs:label "Service Load Balancer" ;
+    rdfs:comment "OVN load balancer for Kubernetes Service" ;
+    skos:definition "DNAT-based load balancer mapping VIP to backend IPs" ;
+    skos:example "Service_default/nginx: 10.96.0.1:80 -> 10.244.0.2:8080,10.244.1.3:8080" ;
+    ovnk:priority 100 ;
+    ovnk:attachedTo ovn:NodeSwitch ;
+    ovnk:attachedTo ovn:GatewayRouter .
+
+ovn:IdlingLoadBalancer
+    a ovnk:LoadBalancer ;
+    ovnk:ovsdbTable "Load_Balancer" ;
+    rdfs:label "Idling Load Balancer" ;
+    rdfs:comment "Special load balancer for idled services (OpenShift)" ;
+    skos:definition "Load balancer that triggers service wake-up on connection" .
+
+# ----------------------------------------------------------------------------
+# NAT Rules
+# ----------------------------------------------------------------------------
+
+ovn:SNAT
+    a ovnk:NAT ;
+    ovnk:ovsdbTable "NAT" ;
+    rdfs:label "SNAT Rule" ;
+    rdfs:comment "Source NAT rule on gateway router" ;
+    skos:definition "Translates pod source IP to external IP for egress traffic" ;
+    skos:example "SNAT 10.244.0.0/24 -> 172.18.0.2" ;
+    ovnk:priority 100 ;
+    ovnk:attachedTo ovn:GatewayRouter .
+
+ovn:EgressIPSNAT
+    a ovnk:NAT ;
+    ovnk:ovsdbTable "NAT" ;
+    rdfs:label "EgressIP SNAT Rule" ;
+    rdfs:comment "SNAT rule for EgressIP" ;
+    skos:definition "Translates matching pod IPs to configured EgressIP" ;
+    skos:example "SNAT 10.244.0.0/24 (ns=backend) -> 203.0.113.10" ;
+    ovnk:priority 120 ;
+    ovnk:attachedTo ovn:GatewayRouter .
+
+ovn:EgressServiceSNAT
+    a ovnk:NAT ;
+    ovnk:ovsdbTable "NAT" ;
+    rdfs:label "EgressService SNAT Rule" ;
+    rdfs:comment "SNAT rule for EgressService" ;
+    skos:definition "Translates service backend IPs to LoadBalancer IP" ;
+    skos:example "SNAT 10.244.0.2 (svc=backend) -> 203.0.113.20" ;
+    ovnk:priority 125 ;
+    ovnk:attachedTo ovn:GatewayRouter .
+
+ovn:DNAT
+    a ovnk:NAT ;
+    ovnk:ovsdbTable "NAT" ;
+    rdfs:label "DNAT Rule" ;
+    rdfs:comment "Destination NAT rule on gateway router" ;
+    skos:definition "Translates external IP to internal service/pod IP" ;
+    skos:example "DNAT 172.18.0.2:30080 -> 10.96.0.1:80" ;
+    ovnk:attachedTo ovn:GatewayRouter .
+
+# ----------------------------------------------------------------------------
+# ACLs (Access Control Lists)
+# ----------------------------------------------------------------------------
+
+ovn:EgressFirewallACL
+    a ovnk:ACL ;
+    ovnk:ovsdbTable "ACL" ;
+    rdfs:label "EgressFirewall ACL" ;
+    rdfs:comment "ACL implementing EgressFirewall rules" ;
+    skos:definition "Priority-based egress filtering ACL" ;
+    skos:example "priority 1000: allow to 10.0.0.0/8" ;
+    ovnk:priority 1000 ;
+    ovnk:matchExpression "ip4.dst == 10.0.0.0/8" ;
+    ovnk:attachedTo ovn:NodeSwitch .
+
+ovn:NetworkPolicyACL
+    a ovnk:ACL ;
+    ovnk:ovsdbTable "ACL" ;
+    rdfs:label "NetworkPolicy ACL" ;
+    rdfs:comment "ACL implementing Kubernetes NetworkPolicy" ;
+    skos:definition "Pod-level ingress/egress ACL" ;
+    skos:example "priority 1001: allow from @pg_namespace_default" ;
+    ovnk:priority 1001 ;
+    ovnk:attachedTo ovn:PortGroup .
+
+ovn:AdminNetworkPolicyACL
+    a ovnk:ACL ;
+    ovnk:ovsdbTable "ACL" ;
+    rdfs:label "AdminNetworkPolicy ACL" ;
+    rdfs:comment "ACL implementing AdminNetworkPolicy" ;
+    skos:definition "Cluster-admin priority-based network policy" ;
+    skos:example "priority 31900: deny traffic (ANP priority 1)" ;
+    ovnk:priority 31900 ;
+    rdfs:comment "Priority = 32000 - (ANP.spec.priority * 100)" .
+
+ovn:DefaultDenyACL
+    a ovnk:ACL ;
+    ovnk:ovsdbTable "ACL" ;
+    rdfs:label "Default Deny ACL" ;
+    rdfs:comment "Implicit deny-all ACL when NetworkPolicy exists" ;
+    skos:definition "Low-priority deny for NetworkPolicy isolation" ;
+    ovnk:priority 1000 ;
+    ovnk:attachedTo ovn:PortGroup .
+
+# ----------------------------------------------------------------------------
+# Port Groups
+# ----------------------------------------------------------------------------
+
+ovn:NamespacePortGroup
+    a ovnk:PortGroup ;
+    ovnk:ovsdbTable "Port_Group" ;
+    rdfs:label "Namespace Port Group" ;
+    rdfs:comment "Port group containing all pods in a namespace" ;
+    skos:definition "Collection of LSPs for namespace-level policies" ;
+    skos:example "@pg_namespace_default" .
+
+ovn:NetworkPolicyPortGroup
+    a ovnk:PortGroup ;
+    ovnk:ovsdbTable "Port_Group" ;
+    rdfs:label "NetworkPolicy Port Group" ;
+    rdfs:comment "Port group for NetworkPolicy pod selector" ;
+    skos:definition "Dynamic port group matching policy selectors" ;
+    skos:example "@pg_netpol_default_allow-web" .
+
+ovn:EgressFirewallPortGroup
+    a ovnk:PortGroup ;
+    ovnk:ovsdbTable "Port_Group" ;
+    rdfs:label "EgressFirewall Port Group" ;
+    rdfs:comment "Port group for EgressFirewall application" ;
+    skos:definition "All pods in namespace with EgressFirewall" ;
+    skos:example "@pg_egressfirewall_default" .
+
+# ----------------------------------------------------------------------------
+# QoS Rules
+# ----------------------------------------------------------------------------
+
+ovn:EgressQoSRule
+    a ovnk:QoS ;
+    ovnk:ovsdbTable "QoS" ;
+    rdfs:label "EgressQoS Rule" ;
+    rdfs:comment "QoS rule for DSCP marking (EgressQoS)" ;
+    skos:definition "Marks egress traffic with DSCP value" ;
+    skos:example "priority 100: mark DSCP 46 for app=voip" ;
+    ovnk:priority 100 ;
+    ovnk:matchExpression "inport == @pg_namespace_voip && ip4" ;
+    ovnk:attachedTo ovn:NodeSwitch .
+
+ovn:NetworkQoSRule
+    a ovnk:QoS ;
+    ovnk:ovsdbTable "QoS" ;
+    rdfs:label "NetworkQoS Rule" ;
+    rdfs:comment "QoS rule for DSCP + bandwidth policing (NetworkQoS)" ;
+    skos:definition "Marks and rate-limits traffic" ;
+    skos:example "priority 100: DSCP 26, rate 10000 kbps, burst 1000 kb" ;
+    ovnk:priority 100 ;
+    ovnk:attachedTo ovn:NodeSwitch .
+
+# ----------------------------------------------------------------------------
+# Address Sets
+# ----------------------------------------------------------------------------
+
+ovn:AddressSet
+    a ovnk:NBDBResource ;
+    ovnk:ovsdbTable "Address_Set" ;
+    rdfs:label "Address Set" ;
+    rdfs:comment "Named set of IP addresses for ACL matching" ;
+    skos:definition "Efficiently matches traffic against IP lists" ;
+    skos:example "EgressFirewall DNS name resolution IPs" .
+
+# ----------------------------------------------------------------------------
+# Other NBDB Resources
+# ----------------------------------------------------------------------------
+
+ovn:LogicalRouterStaticRoute
+    a ovnk:NBDBResource ;
+    ovnk:ovsdbTable "Logical_Router_Static_Route" ;
+    rdfs:label "Static Route" ;
+    rdfs:comment "Static route on logical router" ;
+    skos:definition "Manually configured route entry" ;
+    skos:example "0.0.0.0/0 via 172.18.0.1 (default route)" ;
+    ovnk:attachedTo ovn:GatewayRouter .
+
+ovn:LogicalRouterPolicy
+    a ovnk:NBDBResource ;
+    ovnk:ovsdbTable "Logical_Router_Policy" ;
+    rdfs:label "Router Policy" ;
+    rdfs:comment "Policy-based routing on logical router" ;
+    skos:definition "Route traffic based on match criteria (not just destination)" ;
+    skos:example "Redirect cross-node pod traffic to transit switch" ;
+    ovnk:priority 102 ;
+    ovnk:attachedTo ovn:ClusterRouter .
+
+ovn:DHCPOptions
+    a ovnk:NBDBResource ;
+    ovnk:ovsdbTable "DHCP_Options" ;
+    rdfs:label "DHCP Options" ;
+    rdfs:comment "DHCP configuration for logical switch" ;
+    skos:definition "IP allocation parameters for pods" ;
+    skos:example "subnet 10.244.0.0/24, router 10.244.0.1" .
+
+ovn:DNS
+    a ovnk:NBDBResource ;
+    ovnk:ovsdbTable "DNS" ;
+    rdfs:label "DNS Record" ;
+    rdfs:comment "DNS records for internal name resolution" ;
+    skos:definition "OVN-native DNS for pod-to-service resolution" .
+
+ovn:Meter
+    a ovnk:NBDBResource ;
+    ovnk:ovsdbTable "Meter" ;
+    rdfs:label "Meter" ;
+    rdfs:comment "Rate limiting meter for ACLs" ;
+    skos:definition "Token bucket for rate limiting (e.g., logging ACLs)" .
+
+ovn:BFD
+    a ovnk:NBDBResource ;
+    ovnk:ovsdbTable "BFD" ;
+    rdfs:label "BFD Session" ;
+    rdfs:comment "Bidirectional Forwarding Detection for gateway health" ;
+    skos:definition "Health monitoring for AdminPolicyBasedExternalRoute" ;
+    skos:example "BFD to 192.168.1.1 for external gateway" .
+
+# ============================================================================
+# Southbound Database Resources (Runtime State)
+# ============================================================================
+
+ovn:PortBinding
+    a ovnk:SBDBResource ;
+    ovnk:ovsdbTable "Port_Binding" ;
+    rdfs:label "Port Binding" ;
+    rdfs:comment "Runtime binding of logical port to chassis" ;
+    skos:definition "Maps LSP to physical node (chassis)" ;
+    skos:example "Pod LSP bound to chassis node1" .
+
+ovn:Chassis
+    a ovnk:SBDBResource ;
+    ovnk:ovsdbTable "Chassis" ;
+    rdfs:label "Chassis" ;
+    rdfs:comment "Physical node (hypervisor) in OVN" ;
+    skos:definition "Represents a Kubernetes node running ovn-controller" ;
+    skos:example "Chassis node1 with encap type geneve" .
+
+ovn:Datapath
+    a ovnk:SBDBResource ;
+    ovnk:ovsdbTable "Datapath_Binding" ;
+    rdfs:label "Datapath Binding" ;
+    rdfs:comment "Datapath identifier for logical switch/router" ;
+    skos:definition "Maps logical network to datapath ID for flow programming" .
+
+ovn:LogicalFlow
+    a ovnk:SBDBResource ;
+    ovnk:ovsdbTable "Logical_Flow" ;
+    rdfs:label "Logical Flow" ;
+    rdfs:comment "OpenFlow-like logical flow in pipeline" ;
+    skos:definition "Match-action rules in OVN logical pipeline" ;
+    skos:example "table=11 (ls_in_lb), priority=100, match='ip4.dst==10.96.0.1', action='ct_lb(10.244.0.2:8080)'" ;
+    ovnk:priority 100 ;
+    ovnk:matchExpression "ip4.dst == 10.96.0.1" .
+
+ovn:MulticastGroup
+    a ovnk:SBDBResource ;
+    ovnk:ovsdbTable "Multicast_Group" ;
+    rdfs:label "Multicast Group" ;
+    rdfs:comment "Multicast/broadcast group for logical switch" ;
+    skos:definition "BUM traffic distribution (broadcast, unknown unicast, multicast)" .
+
+ovn:MACBinding
+    a ovnk:SBDBResource ;
+    ovnk:ovsdbTable "MAC_Binding" ;
+    rdfs:label "MAC Binding" ;
+    rdfs:comment "Learned IP-to-MAC mappings (ARP cache)" ;
+    skos:definition "Dynamic ARP resolution cache" .
+
+ovn:ServiceMonitor
+    a ovnk:SBDBResource ;
+    ovnk:ovsdbTable "Service_Monitor" ;
+    rdfs:label "Service Monitor" ;
+    rdfs:comment "Health check status for load balancer backends" ;
+    skos:definition "Tracks backend health for load balancing" .
+
+# ============================================================================
+# OVN Resource Relationships
+# ============================================================================
+
+# Switches contain ports
+ovn:NodeSwitch ovnk:attachedTo ovn:PodLogicalSwitchPort .
+ovn:NodeSwitch ovnk:attachedTo ovn:RouterToSwitchPort .
+
+# Routers have ports
+ovn:ClusterRouter ovnk:attachedTo ovn:SwitchToRouterPort .
+ovn:GatewayRouter ovnk:attachedTo ovn:SwitchToRouterPort .
+ovn:GatewayRouter ovnk:attachedTo ovn:GatewayRouterPort .
+
+# Router-Switch connections
+ovn:SwitchToRouterPort ovnk:connectedTo ovn:RouterToSwitchPort .
+
+# Load balancers attached to switches and routers
+ovn:ServiceLoadBalancer ovnk:attachedTo ovn:NodeSwitch .
+ovn:ServiceLoadBalancer ovnk:attachedTo ovn:GatewayRouter .
+
+# NAT rules on gateway routers
+ovn:SNAT ovnk:attachedTo ovn:GatewayRouter .
+ovn:EgressIPSNAT ovnk:attachedTo ovn:GatewayRouter .
+ovn:DNAT ovnk:attachedTo ovn:GatewayRouter .
+
+# ACLs on switches or port groups
+ovn:EgressFirewallACL ovnk:attachedTo ovn:NodeSwitch .
+ovn:NetworkPolicyACL ovnk:attachedTo ovn:PortGroup .
+
+# QoS on switches
+ovn:EgressQoSRule ovnk:attachedTo ovn:NodeSwitch .
+
+# ============================================================================
+# OVN Resource Statistics
+# ============================================================================
+# NBDB Resource Types: ~25
+# SBDB Resource Types: ~10
+# Total: ~35 distinct resource types
+# ============================================================================

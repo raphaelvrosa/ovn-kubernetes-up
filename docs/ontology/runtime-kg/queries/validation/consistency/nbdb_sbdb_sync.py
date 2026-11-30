@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""
+NBDB-SBDB Sync Validation
+=========================
+Detects inconsistencies between OVN Northbound and Southbound databases.
+
+Use Case: UC10 from RUNTIME_KNOWLEDGE_GRAPH_PROPOSAL.md
+Invariant: NBDB LogicalSwitchPort state should match SBDB PortBinding state
+
+Common causes:
+- ovn-controller not syncing with NBDB
+- SBDB connectivity issues
+- ovn-northd not creating PortBindings
+- Network partition between NBDB and SBDB
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
+
+from queries.validation.base import ConsistencyValidation, ViolationDetail
+from typing import List
+
+
+class NBDBSBDBSyncValidation(ConsistencyValidation):
+    """Detect NBDB-SBDB synchronization issues."""
+
+    def __init__(self, neo4j_session):
+        super().__init__(neo4j_session)
+        self.name = "nbdb_sbdb_sync_validation"
+        self.description = "Find LSPs with PortBinding mismatches between NBDB and SBDB"
+        self.severity = "WARNING"
+        self.threshold = 0
+        self.remediation_template = """
+NBDB-SBDB sync issue detected:
+1. Check ovn-controller logs on the node
+2. Verify OVN southbound connectivity from node
+3. Check ovn-northd status
+4. Look for network partitions
+"""
+
+    def get_query_string(self) -> str:
+        """
+        Find LSPs that are marked as 'up' in NBDB but have no PortBinding in SBDB.
+
+        This indicates ovn-controller hasn't bound the port yet or sync failed.
+        """
+        return """
+        MATCH (lsp:LogicalSwitchPort)
+        WHERE lsp.up = true
+          AND lsp.type = 'local'
+          AND NOT EXISTS((lsp)-[:HAS_BINDING]->(:PortBinding))
+        RETURN lsp.uuid AS lsp_uuid,
+               lsp.name AS lsp_name,
+               lsp.addresses AS lsp_addresses,
+               lsp.options AS lsp_options
+        """
+
+    def parse_results(self, cypher_results) -> List[ViolationDetail]:
+        """Parse Cypher results into violations."""
+        violations = []
+
+        for record in cypher_results:
+            lsp_uuid = record.get("lsp_uuid", "")
+            lsp_name = record.get("lsp_name", "")
+            lsp_addresses = record.get("lsp_addresses", "")
+            lsp_options = record.get("lsp_options", {})
+
+            # Extract namespace and pod name
+            namespace = ""
+            pod_name = ""
+            if "_" in lsp_name:
+                parts = lsp_name.split("_", 1)
+                namespace = parts[0]
+                pod_name = parts[1] if len(parts) > 1 else ""
+
+            # Try to get node from options
+            node = lsp_options.get("requested-chassis", "unknown") if isinstance(lsp_options, dict) else "unknown"
+
+            violation = ViolationDetail(
+                issue=f"LSP '{lsp_name}' is UP in NBDB but has no PortBinding in SBDB",
+                resource_type="LogicalSwitchPort",
+                resource_name=lsp_name,
+                resource_uuid=lsp_uuid,
+                namespace=namespace,
+                remediation=f"""NBDB-SBDB sync issue for LSP '{lsp_name}' (pod '{pod_name}').
+
+Investigation steps:
+1. Check if pod is actually running:
+   oc get pod {pod_name} -n {namespace}
+
+2. Check ovn-controller logs on node '{node}':
+   oc logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovn-controller
+
+3. Check PortBinding table in SBDB:
+   oc exec ovnkube-master-xxxxx -- ovn-sbctl find Port_Binding logical_port={lsp_name}
+
+4. Check ovn-northd logs:
+   oc logs -n ovn-kubernetes ovnkube-master-xxxxx | grep northd
+
+5. Verify SBDB connectivity from node.
+""",
+                metadata={
+                    "lsp_addresses": lsp_addresses,
+                    "node": node,
+                    "likely_pod": pod_name
+                }
+            )
+            violations.append(violation)
+
+        return violations

@@ -1,0 +1,98 @@
+# Localnet UDN with External IPAM (Whereabouts)
+#
+# Description: Localnet UDN using Whereabouts IPAM to avoid conflicts with physical network DHCP
+# Topology: Localnet
+# Use Case: Provider networks with existing DHCP server or static IP allocations
+#
+# Feature: Whereabouts IPAM for coordinated IP allocation
+# Documentation: https://github.com/k8snetworkplumbingwg/whereabouts
+
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: provider-net-ipam
+  namespace: production
+spec:
+  config: |
+    {
+      "cniVersion": "0.4.0",
+      "name": "provider-net-ipam",
+      "type": "ovn-k8s-cni-overlay",
+      "topology": "localnet",
+      "vlanID": 200,
+      "physicalNetworkName": "physnet1",
+      "netAttachDefName": "production/provider-net-ipam",
+      "ipam": {
+        "type": "whereabouts",
+        "range": "192.168.2.100-192.168.2.199",
+        "range_start": "192.168.2.100",
+        "range_end": "192.168.2.199",
+        "gateway": "192.168.2.1",
+        "exclude": [
+          "192.168.2.150/32",
+          "192.168.2.151/32"
+        ],
+        "log_file": "/tmp/whereabouts.log",
+        "log_level": "debug"
+      }
+    }
+
+# IP Allocation Strategy:
+# - Physical network DHCP: 192.168.2.1 - 192.168.2.99 (reserved)
+# - Kubernetes pods: 192.168.2.100 - 192.168.2.199 (managed by Whereabouts)
+# - Static hosts: 192.168.2.200 - 192.168.2.254 (reserved)
+#
+# Excluded IPs: 192.168.2.150-151 (e.g., load balancers, gateways)
+
+---
+# Example Pod with Whereabouts IPAM
+apiVersion: v1
+kind: Pod
+metadata:
+  name: production-app
+  namespace: production
+  annotations:
+    k8s.v1.cni.cncf.io/networks: provider-net-ipam
+  labels:
+    app: production
+    tier: frontend
+spec:
+  containers:
+  - name: app
+    image: nginx:1.21
+    ports:
+    - containerPort: 80
+
+# Whereabouts tracks IP allocations in Kubernetes API (IPPool CRD)
+# No conflicts with physical network DHCP server
+
+---
+# Example: StatefulSet with predictable IPs
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: db-cluster
+  namespace: production
+spec:
+  serviceName: db
+  replicas: 3
+  selector:
+    matchLabels:
+      app: db
+  template:
+    metadata:
+      labels:
+        app: db
+      annotations:
+        k8s.v1.cni.cncf.io/networks: provider-net-ipam
+    spec:
+      containers:
+      - name: db
+        image: postgres:14
+        ports:
+        - containerPort: 5432
+
+# Whereabouts allocates IPs sequentially:
+# db-cluster-0: 192.168.2.100
+# db-cluster-1: 192.168.2.101
+# db-cluster-2: 192.168.2.102

@@ -1,0 +1,73 @@
+# AdminPolicyBasedExternalRoute: Static gateway with BFD health monitoring
+# Complexity: Intermediate
+# Scenario: Route namespace traffic through external firewall
+# Use Case: Egress traffic inspection and filtering via external network appliance
+
+apiVersion: k8s.ovn.org/v1
+kind: AdminPolicyBasedExternalRoute
+metadata:
+  name: dmz-external-routing
+spec:
+  # Target namespaces by label
+  from:
+    namespaceSelector:
+      matchLabels:
+        zone: dmz
+
+  # Static gateways with BFD health checks
+  nextHops:
+    static:
+    - ip: 192.168.100.1  # Primary firewall
+      bfdEnabled: true    # Health check enabled
+
+    - ip: 192.168.100.2  # Secondary firewall
+      bfdEnabled: true
+
+    - ip: 192.168.100.3  # Tertiary firewall
+      bfdEnabled: true
+
+# Expected Result:
+# - All pods in namespaces with label `zone: dmz` route egress via external gateways
+# - Three gateways configured for HA
+# - BFD monitors gateway health (detection: ~3s)
+# - Automatic failover if gateway fails
+# - ECMP or priority-based routing across gateways
+
+# BFD Operation:
+# - Probe interval: typically 1s
+# - Timeout: 3x interval = 3s
+# - If gateway doesn't respond, mark as down
+# - Traffic redirected to healthy gateways
+
+# Traffic Flow:
+# Normal operation:
+#   Pod (DMZ namespace) → OVN gateway router → 192.168.100.1/2/3 → External
+#
+# Gateway failure (192.168.100.1 down):
+#   Pod → OVN gateway router → 192.168.100.2/3 only → External
+
+# Verification:
+# # Create DMZ namespace:
+# kubectl create namespace dmz-app
+# kubectl label namespace dmz-app zone=dmz
+#
+# # Check route programming:
+# ovn-nbctl lr-route-list GR_node1
+# # Should show routes via 192.168.100.1, 192.168.100.2, 192.168.100.3
+#
+# # Check BFD sessions:
+# ovn-nbctl list BFD
+# # Should show three BFD sessions with status: "up" or "down"
+#
+# # Test from DMZ pod:
+# kubectl run test-pod -n dmz-app --image=nicolaka/netshoot --rm -it -- bash
+# # Inside pod:
+# traceroute 8.8.8.8
+# # Should show first hop as one of: 192.168.100.1, 192.168.100.2, or 192.168.100.3
+#
+# # Simulate gateway failure (on gateway host):
+# # Stop BFD responder on 192.168.100.1
+# # Wait ~3s and check:
+# ovn-nbctl list BFD | grep -A5 "192.168.100.1"
+# # status should change to "down"
+# # Traffic should now use 192.168.100.2 or 192.168.100.3

@@ -1,0 +1,19 @@
+_uuid               : pb1-1234-5678-90ab-cdef12345678
+logical_port        : "default_nginx-abc123"
+chassis             : ch1-1234-5678-90ab-cdef12345678
+datapath            : dp1-1234-5678-90ab-cdef12345678
+type                : ""
+tunnel_key          : 1
+mac                 : ["0a:58:0a:80:00:2d 10.128.0.45"]
+external_ids        : {namespace="default", pod="true"}
+options             : {}
+
+_uuid               : pb2-1234-5678-90ab-cdef12345678
+logical_port        : "stor-worker-1"
+chassis             : ch1-1234-5678-90ab-cdef12345678
+datapath            : dp1-1234-5678-90ab-cdef12345678
+type                : "patch"
+tunnel_key          : 2
+mac                 : []
+external_ids        : {}
+options             : {peer="rtos-worker-1"}

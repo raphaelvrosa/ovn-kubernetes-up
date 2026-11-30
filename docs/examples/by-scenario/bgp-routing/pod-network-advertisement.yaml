@@ -1,0 +1,105 @@
+# BGP Routing: Advertise pod networks and EgressIPs
+# Complexity: Advanced
+# Scenario: BGP route advertisement for external routing
+# Use Case: Bare-metal clusters with BGP infrastructure
+
+---
+# Step 1: FRRConfiguration (BGP peering)
+apiVersion: frrk8s.metallb.io/v1beta1
+kind: FRRConfiguration
+metadata:
+  name: cluster-bgp-config
+  labels:
+    bgp-config: cluster-bgp
+spec:
+  bgp:
+    routers:
+    - asn: 64512                    # Cluster AS number
+      id: 192.168.1.10              # Router ID (node IP)
+      neighbors:
+      - asn: 65000                  # External BGP peer AS
+        address: 192.168.1.1        # TOR switch IP
+        port: 179
+
+---
+# Step 2: RouteAdvertisements (advertise pod network)
+apiVersion: k8s.ovn.org/v1
+kind: RouteAdvertisements
+metadata:
+  name: advertise-pod-network
+spec:
+  networkSelectors:
+  - networkSelectionType: DefaultNetwork
+
+  # PodNetwork must be advertised from all nodes
+  nodeSelector: {}
+
+  frrConfigurationSelector:
+    matchLabels:
+      bgp-config: cluster-bgp
+
+  advertisements:
+  - PodNetwork
+
+---
+# Step 3: RouteAdvertisements (advertise EgressIPs)
+apiVersion: k8s.ovn.org/v1
+kind: RouteAdvertisements
+metadata:
+  name: advertise-egressips
+spec:
+  networkSelectors:
+  - networkSelectionType: DefaultNetwork
+
+  # Only nodes with EgressIPs advertise
+  nodeSelector:
+    matchLabels:
+      k8s.ovn.org/egress-assignable: ""
+
+  frrConfigurationSelector:
+    matchLabels:
+      bgp-config: cluster-bgp
+
+  advertisements:
+  - EgressIP
+
+---
+# Step 4: EgressIP for backend
+apiVersion: k8s.ovn.org/v1
+kind: EgressIP
+metadata:
+  name: backend-egressip
+spec:
+  egressIPs:
+  - 203.0.113.10
+  namespaceSelector:
+    matchLabels:
+      name: backend
+
+# Expected Result:
+# - BGP session established between cluster and TOR switch (192.168.1.1)
+# - Pod network CIDR (e.g., 10.128.0.0/14) advertised via BGP from all nodes
+# - EgressIP (203.0.113.10) advertised via BGP from assigned node
+# - External routers can route traffic to pod IPs and EgressIPs
+
+# BGP Routes Advertised:
+# From all nodes:
+#   - 10.128.0.0/14 (pod network)
+#
+# From node1 (EgressIP assigned):
+#   - 203.0.113.10/32 (EgressIP)
+
+# Verification:
+# # Check BGP session:
+# kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp summary"
+# # Should show: 192.168.1.1, AS 65000, State: Established
+#
+# # Check advertised routes:
+# kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp neighbor 192.168.1.1 advertised-routes"
+# # Should include:
+# #   10.128.0.0/14
+# #   203.0.113.10/32
+#
+# # On external router, check received routes:
+# # (depends on router type, example for Cisco):
+# show ip bgp neighbor 192.168.1.10 received-routes

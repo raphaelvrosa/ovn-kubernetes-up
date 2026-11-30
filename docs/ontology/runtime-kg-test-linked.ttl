@@ -1,0 +1,370 @@
+@prefix ovnk: <http://ovn-kubernetes.io/ontology#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<http://ovn-kubernetes.io/runtime/extraction/k8s> a ovnk:Extraction ;
+    ovnk:extractedAt "2026-07-01T09:14:45.957084"^^xsd:dateTime ;
+    ovnk:extractionType "live-kubernetes" ;
+    ovnk:namespaceCount 7 ;
+    ovnk:podCount 2 ;
+    ovnk:serviceCount 1 .
+
+<http://ovn-kubernetes.io/runtime/extraction/nbdb> a ovnk:Extraction ;
+    ovnk:extractedAt "2026-07-01T09:15:32.963318"^^xsd:dateTime ;
+    ovnk:extractionType "live-ovn-nbdb" ;
+    ovnk:logicalRouterCount 2 ;
+    ovnk:logicalSwitchCount 4 .
+
+<http://ovn-kubernetes.io/runtime/extraction/sbdb> a ovnk:Extraction ;
+    ovnk:chassisCount 3 ;
+    ovnk:extractedAt "2026-07-01T09:15:34.065339"^^xsd:dateTime ;
+    ovnk:extractionType "live-ovn-sbdb" ;
+    ovnk:portBindingCount 0 .
+
+<http://ovn-kubernetes.io/runtime/namespace/kube-node-lease> a ovnk:Namespace ;
+    rdfs:label "kube-node-lease" ;
+    ovnk:hasLabel "kubernetes.io/metadata.name=kube-node-lease" ;
+    ovnk:name "kube-node-lease" ;
+    ovnk:phase "Active" .
+
+<http://ovn-kubernetes.io/runtime/namespace/kube-public> a ovnk:Namespace ;
+    rdfs:label "kube-public" ;
+    ovnk:hasLabel "kubernetes.io/metadata.name=kube-public" ;
+    ovnk:name "kube-public" ;
+    ovnk:phase "Active" .
+
+<http://ovn-kubernetes.io/runtime/namespace/kube-system> a ovnk:Namespace ;
+    rdfs:label "kube-system" ;
+    ovnk:hasLabel "kubernetes.io/metadata.name=kube-system" ;
+    ovnk:name "kube-system" ;
+    ovnk:phase "Active" .
+
+<http://ovn-kubernetes.io/runtime/namespace/local-path-storage> a ovnk:Namespace ;
+    rdfs:label "local-path-storage" ;
+    ovnk:hasLabel "kubernetes.io/metadata.name=local-path-storage" ;
+    ovnk:name "local-path-storage" ;
+    ovnk:phase "Active" .
+
+<http://ovn-kubernetes.io/runtime/namespace/ovn-host-network> a ovnk:Namespace ;
+    rdfs:label "ovn-host-network" ;
+    ovnk:hasLabel "app.kubernetes.io/managed-by=Helm",
+        "kubernetes.io/metadata.name=ovn-host-network" ;
+    ovnk:name "ovn-host-network" ;
+    ovnk:phase "Active" .
+
+<http://ovn-kubernetes.io/runtime/namespace/ovn-kubernetes> a ovnk:Namespace ;
+    rdfs:label "ovn-kubernetes" ;
+    ovnk:hasLabel "app.kubernetes.io/managed-by=Helm",
+        "kubernetes.io/metadata.name=ovn-kubernetes" ;
+    ovnk:name "ovn-kubernetes" ;
+    ovnk:phase "Active" .
+
+<http://ovn-kubernetes.io/runtime/node/ovn-control-plane> a ovnk:Node ;
+    rdfs:label "ovn-control-plane" ;
+    ovnk:hasLabel "beta.kubernetes.io/arch=amd64",
+        "beta.kubernetes.io/os=linux",
+        "ingress-ready=true",
+        "kubernetes.io/arch=amd64",
+        "kubernetes.io/hostname=ovn-control-plane",
+        "kubernetes.io/os=linux",
+        "node-role.kubernetes.io/control-plane=",
+        "node.kubernetes.io/exclude-from-external-load-balancers=" ;
+    ovnk:hostname "ovn-control-plane" ;
+    ovnk:internalIP "172.18.0.37" ;
+    ovnk:name "ovn-control-plane" ;
+    ovnk:ready true .
+
+<http://ovn-kubernetes.io/runtime/ovn/chassis/54d00604-bd3c-4857-b9d0-614298eed2fd> a ovnk:Chassis ;
+    rdfs:label "54d00604-bd3c-4857-b9d0-614298eed2fd" ;
+    ovnk:encapsulation "geneve" ;
+    ovnk:hostname "ovn-control-plane" ;
+    ovnk:name "54d00604-bd3c-4857-b9d0-614298eed2fd" .
+
+<http://ovn-kubernetes.io/runtime/ovn/chassis/764202fe-d816-493f-968c-6cb2b34eb25d> a ovnk:Chassis ;
+    rdfs:label "764202fe-d816-493f-968c-6cb2b34eb25d" ;
+    ovnk:encapsulation "geneve" ;
+    ovnk:hostname "ovn-worker" ;
+    ovnk:name "764202fe-d816-493f-968c-6cb2b34eb25d" .
+
+<http://ovn-kubernetes.io/runtime/ovn/chassis/be9228ec-309f-4c6e-a7f7-8e273403f025> a ovnk:Chassis ;
+    rdfs:label "be9228ec-309f-4c6e-a7f7-8e273403f025" ;
+    ovnk:encapsulation "geneve" ;
+    ovnk:hostname "ovn-worker2" ;
+    ovnk:name "be9228ec-309f-4c6e-a7f7-8e273403f025" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lrp/rtoe-GR_ovn-control-plane> a ovnk:LogicalRouterPort ;
+    rdfs:label "rtoe-GR_ovn-control-plane" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/lr/GR_ovn-control-plane> ;
+    ovnk:name "rtoe-GR_ovn-control-plane" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lrp/rtoj-GR_ovn-control-plane> a ovnk:LogicalRouterPort ;
+    rdfs:label "rtoj-GR_ovn-control-plane" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/lr/GR_ovn-control-plane> ;
+    ovnk:name "rtoj-GR_ovn-control-plane" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lrp/rtoj-ovn_cluster_router> a ovnk:LogicalRouterPort ;
+    rdfs:label "rtoj-ovn_cluster_router" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:name "rtoj-ovn_cluster_router" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lrp/rtos-ovn-control-plane> a ovnk:LogicalRouterPort ;
+    rdfs:label "rtos-ovn-control-plane" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:name "rtos-ovn-control-plane" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lrp/rtots-ovn-control-plane> a ovnk:LogicalRouterPort ;
+    rdfs:label "rtots-ovn-control-plane" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:name "rtots-ovn-control-plane" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/breth0_ovn-control-plane> a ovnk:LogicalSwitchPort ;
+    rdfs:label "breth0_ovn-control-plane" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/ext_ovn-control-plane> ;
+    ovnk:name "breth0_ovn-control-plane" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/etor-GR_ovn-control-plane> a ovnk:LogicalSwitchPort ;
+    rdfs:label "etor-GR_ovn-control-plane" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/ext_ovn-control-plane> ;
+    ovnk:name "etor-GR_ovn-control-plane" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/jtor-GR_ovn-control-plane> a ovnk:LogicalSwitchPort ;
+    rdfs:label "jtor-GR_ovn-control-plane" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/join> ;
+    ovnk:name "jtor-GR_ovn-control-plane" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/jtor-ovn_cluster_router> a ovnk:LogicalSwitchPort ;
+    rdfs:label "jtor-ovn_cluster_router" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/join> ;
+    ovnk:name "jtor-ovn_cluster_router" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/k8s-ovn-control-plane> a ovnk:LogicalSwitchPort ;
+    rdfs:label "k8s-ovn-control-plane" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/ovn-control-plane> ;
+    ovnk:name "k8s-ovn-control-plane" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/kube-system_coredns-7d764666f9-96x7j> a ovnk:LogicalSwitchPort ;
+    rdfs:label "kube-system_coredns-7d764666f9-96x7j" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/ovn-control-plane> ;
+    ovnk:name "kube-system_coredns-7d764666f9-96x7j" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/kube-system_coredns-7d764666f9-kp8hr> a ovnk:LogicalSwitchPort ;
+    rdfs:label "kube-system_coredns-7d764666f9-kp8hr" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/ovn-control-plane> ;
+    ovnk:name "kube-system_coredns-7d764666f9-kp8hr" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/local-path-storage_local-path-provisioner-67b8995b4b-h7dcq> a ovnk:LogicalSwitchPort ;
+    rdfs:label "local-path-storage_local-path-provisioner-67b8995b4b-h7dcq" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/ovn-control-plane> ;
+    ovnk:name "local-path-storage_local-path-provisioner-67b8995b4b-h7dcq" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/rtoe-GR_ovn-control-plane> a ovnk:LogicalSwitchPort ;
+    rdfs:label "rtoe-GR_ovn-control-plane" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/join> ;
+    ovnk:name "rtoe-GR_ovn-control-plane" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/rtoj-GR_ovn-control-plane> a ovnk:LogicalSwitchPort ;
+    rdfs:label "rtoj-GR_ovn-control-plane" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/join> ;
+    ovnk:name "rtoj-GR_ovn-control-plane" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/rtoj-ovn_cluster_router> a ovnk:LogicalSwitchPort ;
+    rdfs:label "rtoj-ovn_cluster_router" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/join> ;
+    ovnk:name "rtoj-ovn_cluster_router" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/rtos-ovn-control-plane> a ovnk:LogicalSwitchPort ;
+    rdfs:label "rtos-ovn-control-plane" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/join> ;
+    ovnk:name "rtos-ovn-control-plane" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/rtots-ovn-control-plane> a ovnk:LogicalSwitchPort ;
+    rdfs:label "rtots-ovn-control-plane" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/join> ;
+    ovnk:name "rtots-ovn-control-plane" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/stor-ovn-control-plane> a ovnk:LogicalSwitchPort ;
+    rdfs:label "stor-ovn-control-plane" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/ovn-control-plane> ;
+    ovnk:name "stor-ovn-control-plane" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/tstor-ovn-control-plane> a ovnk:LogicalSwitchPort ;
+    rdfs:label "tstor-ovn-control-plane" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/transit_switch> ;
+    ovnk:name "tstor-ovn-control-plane" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/tstor-ovn-worker> a ovnk:LogicalSwitchPort ;
+    rdfs:label "tstor-ovn-worker" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/transit_switch> ;
+    ovnk:name "tstor-ovn-worker" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lsp/tstor-ovn-worker2> a ovnk:LogicalSwitchPort ;
+    rdfs:label "tstor-ovn-worker2" ;
+    ovnk:attachedTo <http://ovn-kubernetes.io/runtime/ovn/ls/transit_switch> ;
+    ovnk:name "tstor-ovn-worker2" .
+
+<http://ovn-kubernetes.io/runtime/ovn/policy/0> a ovnk:RouterPolicy ;
+    ovnk:appliedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:match "1004 inport == \"rtos-ovn-control-plane\" && ip4.dst == 10.89.1.46 /* ovn-control-plane */         reroute                10.244.2.2" ;
+    ovnk:priority 1004 .
+
+<http://ovn-kubernetes.io/runtime/ovn/policy/1> a ovnk:RouterPolicy ;
+    ovnk:appliedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:match "1004 inport == \"rtos-ovn-control-plane\" && ip4.dst == 172.18.0.37 /* ovn-control-plane */         reroute                10.244.2.2" ;
+    ovnk:priority 1004 .
+
+<http://ovn-kubernetes.io/runtime/ovn/policy/2> a ovnk:RouterPolicy ;
+    ovnk:appliedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:match "102 (ip4.src == $a8519615025667110816 || ip4.src == $a13607449821398607916) && ip4.dst == $a1042611113178530741           allow               pkt_mark=1008" ;
+    ovnk:priority 102 .
+
+<http://ovn-kubernetes.io/runtime/ovn/policy/3> a ovnk:RouterPolicy ;
+    ovnk:appliedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:match "102 ip4.src == 10.244.0.0/16 && ip4.dst == 10.244.0.0/16           allow" ;
+    ovnk:priority 102 .
+
+<http://ovn-kubernetes.io/runtime/ovn/policy/4> a ovnk:RouterPolicy ;
+    ovnk:appliedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:match "102 ip4.src == 10.244.0.0/16 && ip4.dst == 100.64.0.0/16           allow" ;
+    ovnk:priority 102 .
+
+<http://ovn-kubernetes.io/runtime/ovn/policy/5> a ovnk:RouterPolicy ;
+    ovnk:appliedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:match "102                                     pkt.mark == 42           allow" ;
+    ovnk:priority 102 .
+
+<http://ovn-kubernetes.io/runtime/ovn/route/0> a ovnk:Route ;
+    ovnk:appliedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:destination "100.64.0.2" ;
+    ovnk:nexthop "100.64.0.2" ;
+    ovnk:routeType "dst-ip" .
+
+<http://ovn-kubernetes.io/runtime/ovn/route/1> a ovnk:Route ;
+    ovnk:appliedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:destination "100.64.0.3" ;
+    ovnk:nexthop "100.88.0.3" ;
+    ovnk:routeType "dst-ip" .
+
+<http://ovn-kubernetes.io/runtime/ovn/route/2> a ovnk:Route ;
+    ovnk:appliedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:destination "100.64.0.4" ;
+    ovnk:nexthop "100.88.0.4" ;
+    ovnk:routeType "dst-ip" .
+
+<http://ovn-kubernetes.io/runtime/ovn/route/3> a ovnk:Route ;
+    ovnk:appliedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:destination "10.244.0.0/24" ;
+    ovnk:nexthop "100.88.0.3" ;
+    ovnk:routeType "dst-ip" .
+
+<http://ovn-kubernetes.io/runtime/ovn/route/4> a ovnk:Route ;
+    ovnk:appliedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:destination "10.244.1.0/24" ;
+    ovnk:nexthop "100.88.0.4" ;
+    ovnk:routeType "dst-ip" .
+
+<http://ovn-kubernetes.io/runtime/ovn/route/5> a ovnk:Route ;
+    ovnk:appliedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:destination "10.244.2.0/24" ;
+    ovnk:nexthop "100.64.0.2" ;
+    ovnk:routeType "src-ip" .
+
+<http://ovn-kubernetes.io/runtime/ovn/route/6> a ovnk:Route ;
+    ovnk:appliedTo <http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> ;
+    ovnk:destination "10.244.0.0/16" ;
+    ovnk:nexthop "100.64.0.2" ;
+    ovnk:routeType "src-ip" .
+
+<http://ovn-kubernetes.io/runtime/pod/default/test-pod-worker1> a ovnk:Pod ;
+    rdfs:label "default/test-pod-worker1" ;
+    ovnk:hasAnnotation "k8s.ovn.org/pod-networks={\"default\":{\"ip_addresses\":[\"10.244.0.3/24\"],\"mac_address\":\"0a:58:0a:f4:00:03\",\"gateway_ips\":[\"10.244.0.1\"],\"routes\":[{\"dest\":\"10.244.0.0/16\",\"nextHop\":\"10.244.0.1\"},{\"dest\":\"10.96.0.0/16\",\"nextHop\":\"10.244.0.1\"},{\"dest\":\"169.254.0.5/32\",\"nextHop\":\"10.244.0.1\"},{\"dest\":\"100.64.0.0/16\",\"nextHop\":\"10.244.0.1\"}],\"ip_address\":\"10.244.0.3/24\",\"gateway_ip\":\"10.244.0.1\",\"role\":\"primary\"}}" ;
+    ovnk:hasLabel "app=traffic-test",
+        "node=worker1" ;
+    ovnk:hostIP "172.18.0.36" ;
+    ovnk:inNamespace <http://ovn-kubernetes.io/runtime/namespace/default> ;
+    ovnk:name "test-pod-worker1" ;
+    ovnk:namespace "default" ;
+    ovnk:phase "Running" ;
+    ovnk:podIP "10.244.0.3" ;
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime/node/ovn-worker> .
+
+<http://ovn-kubernetes.io/runtime/pod/default/test-pod-worker2> a ovnk:Pod ;
+    rdfs:label "default/test-pod-worker2" ;
+    ovnk:hasAnnotation "k8s.ovn.org/pod-networks={\"default\":{\"ip_addresses\":[\"10.244.1.3/24\"],\"mac_address\":\"0a:58:0a:f4:01:03\",\"gateway_ips\":[\"10.244.1.1\"],\"routes\":[{\"dest\":\"10.244.0.0/16\",\"nextHop\":\"10.244.1.1\"},{\"dest\":\"10.96.0.0/16\",\"nextHop\":\"10.244.1.1\"},{\"dest\":\"169.254.0.5/32\",\"nextHop\":\"10.244.1.1\"},{\"dest\":\"100.64.0.0/16\",\"nextHop\":\"10.244.1.1\"}],\"ip_address\":\"10.244.1.3/24\",\"gateway_ip\":\"10.244.1.1\",\"role\":\"primary\"}}" ;
+    ovnk:hasLabel "app=traffic-test",
+        "node=worker2" ;
+    ovnk:hostIP "172.18.0.35" ;
+    ovnk:inNamespace <http://ovn-kubernetes.io/runtime/namespace/default> ;
+    ovnk:name "test-pod-worker2" ;
+    ovnk:namespace "default" ;
+    ovnk:phase "Running" ;
+    ovnk:podIP "10.244.1.3" ;
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime/node/ovn-worker2> .
+
+<http://ovn-kubernetes.io/runtime/service/default/kubernetes> a ovnk:Service ;
+    rdfs:label "default/kubernetes" ;
+    ovnk:clusterIP "10.96.0.1" ;
+    ovnk:inNamespace <http://ovn-kubernetes.io/runtime/namespace/default> ;
+    ovnk:name "kubernetes" ;
+    ovnk:namespace "default" ;
+    ovnk:serviceType "ClusterIP" .
+
+<http://ovn-kubernetes.io/runtime/node/ovn-worker> a ovnk:Node ;
+    rdfs:label "ovn-worker" ;
+    ovnk:hasLabel "beta.kubernetes.io/arch=amd64",
+        "beta.kubernetes.io/os=linux",
+        "kubernetes.io/arch=amd64",
+        "kubernetes.io/hostname=ovn-worker",
+        "kubernetes.io/os=linux" ;
+    ovnk:hostname "ovn-worker" ;
+    ovnk:internalIP "172.18.0.36" ;
+    ovnk:name "ovn-worker" ;
+    ovnk:ready true .
+
+<http://ovn-kubernetes.io/runtime/node/ovn-worker2> a ovnk:Node ;
+    rdfs:label "ovn-worker2" ;
+    ovnk:hasLabel "beta.kubernetes.io/arch=amd64",
+        "beta.kubernetes.io/os=linux",
+        "kubernetes.io/arch=amd64",
+        "kubernetes.io/hostname=ovn-worker2",
+        "kubernetes.io/os=linux" ;
+    ovnk:hostname "ovn-worker2" ;
+    ovnk:internalIP "172.18.0.35" ;
+    ovnk:name "ovn-worker2" ;
+    ovnk:ready true .
+
+<http://ovn-kubernetes.io/runtime/ovn/lr/GR_ovn-control-plane> a ovnk:LogicalRouter ;
+    rdfs:label "GR_ovn-control-plane" ;
+    ovnk:name "GR_ovn-control-plane" ;
+    ovnk:uuid "3646c074-9d11-417f-b579-ebb52edefd59" .
+
+<http://ovn-kubernetes.io/runtime/ovn/ls/ext_ovn-control-plane> a ovnk:LogicalSwitch ;
+    rdfs:label "ext_ovn-control-plane" ;
+    ovnk:name "ext_ovn-control-plane" ;
+    ovnk:uuid "393caf40-12b0-42a3-838f-78c1db81371b" .
+
+<http://ovn-kubernetes.io/runtime/namespace/default> a ovnk:Namespace ;
+    rdfs:label "default" ;
+    ovnk:hasLabel "kubernetes.io/metadata.name=default" ;
+    ovnk:name "default" ;
+    ovnk:phase "Active" .
+
+<http://ovn-kubernetes.io/runtime/ovn/ls/transit_switch> a ovnk:LogicalSwitch ;
+    rdfs:label "transit_switch" ;
+    ovnk:name "transit_switch" ;
+    ovnk:uuid "2b006460-9264-4071-82cb-6edae051bb5c" .
+
+<http://ovn-kubernetes.io/runtime/ovn/ls/ovn-control-plane> a ovnk:LogicalSwitch ;
+    rdfs:label "ovn-control-plane" ;
+    ovnk:name "ovn-control-plane" ;
+    ovnk:uuid "846c9cfd-e3b2-400c-945a-4b53e7ae332b" .
+
+<http://ovn-kubernetes.io/runtime/ovn/ls/join> a ovnk:LogicalSwitch ;
+    rdfs:label "join" ;
+    ovnk:name "join" ;
+    ovnk:uuid "8e3e67b3-d2f9-44ad-b4cf-164264198e16" .
+
+<http://ovn-kubernetes.io/runtime/ovn/lr/ovn_cluster_router> a ovnk:LogicalRouter ;
+    rdfs:label "ovn_cluster_router" ;
+    ovnk:name "ovn_cluster_router" ;
+    ovnk:uuid "7efe4792-d69d-4fff-84dd-ca6f75622f16" .
+

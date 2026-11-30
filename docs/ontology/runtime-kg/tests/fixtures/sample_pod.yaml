@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nginx-abc123
+  namespace: default
+  labels:
+    app: web
+    tier: frontend
+  annotations:
+    k8s.ovn.org/pod-networks: '{"default":{"ip_addresses":["10.128.0.45/23"],"mac_address":"0a:58:0a:80:00:2d","gateway_ips":["10.128.0.1"],"ip_address":"10.128.0.45/23","gateway_ip":"10.128.0.1"}}'
+spec:
+  nodeName: worker-1
+  containers:
+  - name: nginx
+    image: nginx:1.21
+  - name: sidecar
+    image: busybox:latest
+status:
+  phase: Running
+  podIP: 10.128.0.45
+  hostIP: 192.168.1.10

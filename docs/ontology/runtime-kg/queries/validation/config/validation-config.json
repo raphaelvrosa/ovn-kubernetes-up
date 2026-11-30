@@ -1,0 +1,101 @@
+{
+  "cluster_name": "test-cluster",
+  "queries": {
+    "orphaned_lsps_validation": {
+      "enabled": true,
+      "severity": "WARNING",
+      "threshold": 5,
+      "timeout_seconds": 30
+    },
+    "orphaned_pods_validation": {
+      "enabled": true,
+      "severity": "CRITICAL",
+      "threshold": 0,
+      "timeout_seconds": 30
+    },
+    "duplicate_ips_validation": {
+      "enabled": true,
+      "severity": "CRITICAL",
+      "threshold": 0,
+      "timeout_seconds": 10
+    },
+    "missing_nat_rules_validation": {
+      "enabled": true,
+      "severity": "WARNING",
+      "threshold": 0,
+      "timeout_seconds": 45
+    },
+    "acl_policy_mismatch_validation": {
+      "enabled": true,
+      "severity": "CRITICAL",
+      "threshold": 0,
+      "timeout_seconds": 30
+    },
+    "nbdb_sbdb_sync_validation": {
+      "enabled": true,
+      "severity": "WARNING",
+      "threshold": 5,
+      "timeout_seconds": 45
+    },
+    "datapath_binding_validation": {
+      "enabled": true,
+      "severity": "CRITICAL",
+      "threshold": 0,
+      "timeout_seconds": 20
+    },
+    "chassis_binding_validation": {
+      "enabled": true,
+      "severity": "WARNING",
+      "threshold": 5,
+      "timeout_seconds": 30
+    },
+    "router_port_connectivity_validation": {
+      "enabled": true,
+      "severity": "WARNING",
+      "threshold": 0,
+      "timeout_seconds": 20
+    },
+    "load_balancer_backend_validation": {
+      "enabled": true,
+      "severity": "WARNING",
+      "threshold": 5,
+      "timeout_seconds": 40
+    },
+    "egress_ip_assignment_validation": {
+      "enabled": true,
+      "severity": "CRITICAL",
+      "threshold": 0,
+      "timeout_seconds": 20
+    },
+    "service_endpoint_validation": {
+      "enabled": true,
+      "severity": "WARNING",
+      "threshold": 3,
+      "timeout_seconds": 30
+    },
+    "network_policy_coverage_validation": {
+      "enabled": true,
+      "severity": "WARNING",
+      "threshold": 0,
+      "timeout_seconds": 35
+    },
+    "port_group_consistency_validation": {
+      "enabled": true,
+      "severity": "WARNING",
+      "threshold": 10,
+      "timeout_seconds": 50
+    },
+    "chassis_node_mapping_validation": {
+      "enabled": true,
+      "severity": "WARNING",
+      "threshold": 0,
+      "timeout_seconds": 25
+    }
+  },
+  "global": {
+    "default_timeout_seconds": 60,
+    "max_concurrent_queries": 5,
+    "retry_on_failure": true,
+    "retry_count": 3
+  }
+}

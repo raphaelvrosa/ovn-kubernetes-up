@@ -1,0 +1,59 @@
+# EgressService: Use LoadBalancer IP as egress source
+# Complexity: Basic
+# Scenario: Service-level egress IP identity
+# Use Case: External API requires allowlisting service LoadBalancer IP
+
+---
+# Step 1: Create LoadBalancer Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment-gateway
+  namespace: payments
+spec:
+  type: LoadBalancer
+  selector:
+    app: payment-processor
+  ports:
+  - port: 8080
+    targetPort: 8080
+# LoadBalancer IP assigned by cloud provider or MetalLB
+# Example: 203.0.113.100
+
+---
+# Step 2: Create EgressService
+apiVersion: k8s.ovn.org/v1
+kind: EgressService
+metadata:
+  name: payment-gateway  # Must match Service name!
+  namespace: payments
+spec:
+  sourceIPBy: LoadBalancerIP
+
+# Expected Result:
+# - Pods that are endpoints of `payment-gateway` Service use LoadBalancer IP as egress source
+# - Example: If LoadBalancer IP is 203.0.113.100, all egress from service backends uses this IP
+# - External payment API can allowlist single IP: 203.0.113.100
+# - EgressService priority (125) > EgressIP priority (120)
+
+# Priority Hierarchy:
+# 1. EgressService SNAT: Priority 125 (highest)
+# 2. EgressIP SNAT: Priority 120
+# 3. Default node IP SNAT: Priority 100 (lowest)
+
+# Verification:
+# # Check Service LoadBalancer IP:
+# kubectl get svc -n payments payment-gateway
+# # Note EXTERNAL-IP (e.g., 203.0.113.100)
+#
+# # Check EgressService status:
+# kubectl get egressservice -n payments payment-gateway -o yaml
+# # status.host should show assigned node
+#
+# # Test from service backend pod:
+# kubectl exec -n payments <payment-processor-pod> -- curl -s https://ifconfig.me
+# # Should return LoadBalancer IP: 203.0.113.100
+#
+# # Check NAT rule:
+# ovn-nbctl lr-nat-list GR_<assigned-node> | grep 203.0.113.100
+# # Should show SNAT rule with priority 125

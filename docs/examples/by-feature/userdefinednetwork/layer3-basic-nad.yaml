@@ -1,0 +1,78 @@
+# Layer3 UDN - Basic NetworkAttachmentDefinition
+#
+# Description: Creates a basic Layer3 User-Defined Network with per-node switches and cluster router
+# Topology: Layer3 (routed, per-node logical switches connected via cluster router)
+# Use Case: Scalable secondary network with routed inter-node traffic
+#
+# Documentation: docs/controllers/ovn-controller/udn-layer3-network-controller.md
+# Traffic Flow: docs/traffic-flows/advanced-flows/udn-layer3-traffic.md
+
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: tenant-b-network
+  namespace: tenant-b
+spec:
+  config: |
+    {
+      "cniVersion": "0.4.0",
+      "name": "tenant-b-network",
+      "type": "ovn-k8s-cni-overlay",
+      "topology": "layer3",
+      "subnets": "172.17.0.0/16",
+      "mtu": 1400,
+      "netAttachDefName": "tenant-b/tenant-b-network"
+    }
+
+# NOTE: Layer3 topology automatically allocates per-node subnets
+# Example per-node allocation:
+#   node1: 172.17.0.0/24  (172.17.0.1-172.17.0.254)
+#   node2: 172.17.1.0/24  (172.17.1.1-172.17.1.254)
+#   node3: 172.17.2.0/24  (172.17.2.1-172.17.2.254)
+
+---
+# Example Pod using Layer3 UDN
+apiVersion: v1
+kind: Pod
+metadata:
+  name: api-pod-a
+  namespace: tenant-b
+  annotations:
+    k8s.v1.cni.cncf.io/networks: tenant-b-network
+  labels:
+    app: api
+    tier: backend
+spec:
+  containers:
+  - name: api
+    image: node:16-alpine
+    command: ["node", "-e", "require('http').createServer((req,res)=>res.end('OK')).listen(8080)"]
+    ports:
+    - containerPort: 8080
+      name: http
+
+---
+# Example Deployment spanning multiple nodes
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-deployment
+  namespace: tenant-b
+spec:
+  replicas: 6  # Pods will be distributed across nodes with different /24 subnets
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+      annotations:
+        k8s.v1.cni.cncf.io/networks: tenant-b-network
+    spec:
+      containers:
+      - name: api
+        image: node:16-alpine
+        command: ["node", "-e", "require('http').createServer((req,res)=>res.end('OK')).listen(8080)"]
+        ports:
+        - containerPort: 8080

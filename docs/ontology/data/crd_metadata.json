@@ -1,0 +1,214 @@
+{
+  "AdminPolicyBasedExternalRoute": {
+    "name": "AdminPolicyBasedExternalRoute",
+    "kind": "AdminPolicyBasedExternalRoute",
+    "apiVersion": "k8s.ovn.org/v1",
+    "scope": "Cluster",
+    "shortName": "apbexternalroute",
+    "fields": [
+      {
+        "name": "From",
+        "type": "ExternalNetworkSource",
+        "comment": "From defines the selectors that will determine the target namespaces to this CR."
+      },
+      {
+        "name": "NextHops",
+        "type": "ExternalNextHops",
+        "comment": "NextHops defines two types of hops: Static and Dynamic. Each hop defines at least one external gateway IP."
+      }
+    ],
+    "validations": [
+      "This field is optional",
+      "can be either IPv4 or IPv6."
+    ]
+  },
+  "ClusterNetworkConnect": {
+    "name": "ClusterNetworkConnect",
+    "kind": "ClusterNetworkConnect",
+    "apiVersion": "k8s.ovn.org/v1",
+    "scope": "Cluster",
+    "shortName": "cnc",
+    "fields": [
+      {
+        "name": "NetworkSelectors",
+        "type": "types.NetworkSelectors",
+        "comment": "networkSelectors selects the networks to be connected together."
+      },
+      {
+        "name": "ConnectSubnets",
+        "type": "[]ConnectSubnet",
+        "comment": "connectSubnets specifies the subnets used for interconnecting the selected networks."
+      },
+      {
+        "name": "Connectivity",
+        "type": "[]ConnectivityType",
+        "comment": "connectivity specifies which connectivity types should be enabled for the connected networks."
+      }
+    ],
+    "validations": [
+      "can be selected.",
+      "can be enabled for connected networks."
+    ]
+  },
+  "EgressFirewall": {
+    "name": "EgressFirewall",
+    "kind": "EgressFirewall",
+    "apiVersion": "k8s.ovn.org/v1",
+    "scope": "",
+    "shortName": "",
+    "fields": [
+      {
+        "name": "Egress",
+        "type": "[]EgressFirewallRule",
+        "comment": "a collection of egress firewall rule objects"
+      }
+    ],
+    "validations": [
+      "must be unset."
+    ]
+  },
+  "EgressIP": {
+    "name": "EgressIP",
+    "kind": "EgressIP",
+    "apiVersion": "k8s.ovn.org/v1",
+    "scope": "Cluster",
+    "shortName": "eip",
+    "fields": [
+      {
+        "name": "EgressIPs",
+        "type": "[]string",
+        "comment": "EgressIPs is the list of egress IP addresses requested. Can be IPv4 and/or IPv6."
+      },
+      {
+        "name": "NamespaceSelector",
+        "type": "metav1.LabelSelector",
+        "comment": "NamespaceSelector applies the egress IP only to the namespace(s) whose label"
+      },
+      {
+        "name": "PodSelector",
+        "type": "metav1.LabelSelector",
+        "comment": "PodSelector applies the egress IP only to the pods whose label"
+      }
+    ],
+    "validations": [
+      "This field is mandatory",
+      "This field is optional",
+      "Can be IPv4 and/or IPv6."
+    ]
+  },
+  "EgressQoS": {
+    "name": "EgressQoS",
+    "kind": "EgressQoS",
+    "apiVersion": "k8s.ovn.org/v1",
+    "scope": "",
+    "shortName": "",
+    "fields": [
+      {
+        "name": "Egress",
+        "type": "[]EgressQoSRule",
+        "comment": "a collection of Egress QoS rule objects"
+      }
+    ],
+    "validations": [
+      "This field is optional",
+      "required."
+    ]
+  },
+  "EgressService": {
+    "name": "EgressService",
+    "kind": "EgressService",
+    "apiVersion": "k8s.ovn.org/v1",
+    "scope": "",
+    "shortName": "",
+    "fields": [
+      {
+        "name": "SourceIPBy",
+        "type": "SourceIPMode",
+        "comment": "Determines the source IP of egress traffic originating from the pods backing the LoadBalancer Service."
+      },
+      {
+        "name": "NodeSelector",
+        "type": "metav1.LabelSelector",
+        "comment": "Allows limiting the nodes that can be selected to handle the service's traffic when sourceIPBy=LoadBalancerIP."
+      },
+      {
+        "name": "Network",
+        "type": "string",
+        "comment": "The network which this service should send egress and corresponding ingress replies to."
+      }
+    ],
+    "validations": [
+      "can be selected to handle the service's traffic when sourceIPBy=LoadBalancerIP.",
+      "can be chosen to manage the service's traffic."
+    ]
+  },
+  "NetworkQoS": {
+    "name": "NetworkQoS",
+    "kind": "NetworkQoS",
+    "apiVersion": "k8s.ovn.org/v1alpha1",
+    "scope": "",
+    "shortName": "",
+    "fields": [],
+    "validations": [
+      "This field is optional",
+      "can be."
+    ]
+  },
+  "RouteAdvertisements": {
+    "name": "RouteAdvertisements",
+    "kind": "RouteAdvertisements",
+    "apiVersion": "k8s.ovn.org/v1",
+    "scope": "Cluster",
+    "shortName": "ra",
+    "fields": [
+      {
+        "name": "TargetVRF",
+        "type": "string",
+        "comment": "targetVRF determines which VRF the routes should be advertised in."
+      },
+      {
+        "name": "NetworkSelectors",
+        "type": "types.NetworkSelectors",
+        "comment": "networkSelectors determines which network routes should be advertised."
+      },
+      {
+        "name": "NodeSelector",
+        "type": "metav1.LabelSelector",
+        "comment": "nodeSelector limits the advertisements to selected nodes. This field"
+      },
+      {
+        "name": "FRRConfigurationSelector",
+        "type": "metav1.LabelSelector",
+        "comment": "frrConfigurationSelector determines which FRRConfigurations will the"
+      },
+      {
+        "name": "Advertisements",
+        "type": "[]AdvertisementType",
+        "comment": "advertisements determines what is advertised."
+      }
+    ],
+    "validations": [
+      "can be selected."
+    ]
+  },
+  "VTEP": {
+    "name": "VTEP",
+    "kind": "VTEP",
+    "apiVersion": "k8s.ovn.org/v1",
+    "scope": "Cluster",
+    "shortName": "",
+    "fields": [
+      {
+        "name": "CIDRs",
+        "type": "DualStackCIDRs",
+        "comment": "CIDRs is the list of IP ranges from which VTEP IPs are allocated."
+      },
+      {
+        "name": "Mode",
+        "type": "VTEPMode",
+        "comment": "Mode specifies how VTEP IPs are managed."
+      }
+    ],
+    "validations": []
+  }
+}

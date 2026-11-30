@@ -1,0 +1,160 @@
+# Bare-Metal: Complete BGP setup with route advertisement
+# Complexity: Advanced
+# Scenario: Bare-metal cluster with BGP routing to TOR switches
+# Use Case: On-premises deployment requiring external routing integration
+
+---
+# Step 1: Label nodes as egress-assignable
+# kubectl label node node1 k8s.ovn.org/egress-assignable=""
+# kubectl label node node2 k8s.ovn.org/egress-assignable=""
+# kubectl label node node3 k8s.ovn.org/egress-assignable=""
+
+---
+# Step 2: FRRConfiguration for BGP peering
+apiVersion: frrk8s.metallb.io/v1beta1
+kind: FRRConfiguration
+metadata:
+  name: bare-metal-bgp
+  labels:
+    bgp-config: production
+spec:
+  bgp:
+    routers:
+    - asn: 64512                # Cluster AS number
+      id: 192.168.1.10          # Router ID (primary node IP)
+      neighbors:
+      # TOR Switch 1
+      - asn: 65000
+        address: 192.168.1.1
+        port: 179
+      # TOR Switch 2 (HA)
+      - asn: 65000
+        address: 192.168.1.2
+        port: 179
+
+---
+# Step 3: RouteAdvertisements - Advertise Pod Network
+apiVersion: k8s.ovn.org/v1
+kind: RouteAdvertisements
+metadata:
+  name: advertise-pod-network
+spec:
+  networkSelectors:
+  - networkSelectionType: DefaultNetwork
+
+  # Pod network must be advertised from ALL nodes
+  nodeSelector: {}
+
+  frrConfigurationSelector:
+    matchLabels:
+      bgp-config: production
+
+  advertisements:
+  - PodNetwork
+
+---
+# Step 4: RouteAdvertisements - Advertise EgressIPs
+apiVersion: k8s.ovn.org/v1
+kind: RouteAdvertisements
+metadata:
+  name: advertise-egressips
+spec:
+  networkSelectors:
+  - networkSelectionType: DefaultNetwork
+
+  # Only egress-assignable nodes advertise EgressIPs
+  nodeSelector:
+    matchLabels:
+      k8s.ovn.org/egress-assignable: ""
+
+  frrConfigurationSelector:
+    matchLabels:
+      bgp-config: production
+
+  advertisements:
+  - EgressIP
+
+---
+# Step 5: EgressIP for production workloads
+apiVersion: k8s.ovn.org/v1
+kind: EgressIP
+metadata:
+  name: production-egressip
+spec:
+  egressIPs:
+  - 203.0.113.10
+  - 203.0.113.11
+  - 203.0.113.12
+
+  namespaceSelector:
+    matchLabels:
+      env: production
+
+---
+# Step 6: Create production namespace
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: production
+  labels:
+    env: production
+
+# Expected Result:
+# BGP Configuration:
+# - BGP sessions established with both TOR switches (HA)
+# - Pod network CIDR (e.g., 10.128.0.0/14) advertised from all nodes
+# - EgressIPs (203.0.113.10-12) advertised from assigned nodes
+#
+# External Routing:
+# - TOR switches learn routes to pod IPs
+# - TOR switches learn routes to EgressIPs
+# - External traffic can reach pods directly
+# - Return traffic for EgressIPs routed correctly
+#
+# High Availability:
+# - Dual BGP peering for redundancy
+# - Multiple EgressIPs distributed across nodes
+# - Automatic failover if node fails
+
+# Network Topology:
+#
+#   ┌─────────────────────────────────────────┐
+#   │ Kubernetes Cluster (AS 64512)           │
+#   │                                         │
+#   │  Node1          Node2          Node3   │
+#   │  └BGP peer     └BGP peer      └BGP peer│
+#   └─────┬───────────────┬──────────────┬────┘
+#         │               │              │
+#    ┌────┴───┐      ┌────┴───┐         │
+#    │ TOR 1  │      │ TOR 2  │         │
+#    │ (65000)│      │ (65000)│         │
+#    └────┬───┘      └────┬───┘         │
+#         └───────────────┴─────────────┘
+#              Datacenter Network
+
+# Verification:
+# # Check BGP sessions on all nodes:
+# kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp summary"
+# # Should show:
+# #   Neighbor: 192.168.1.1, State: Established
+# #   Neighbor: 192.168.1.2, State: Established
+#
+# # Check advertised routes to TOR 1:
+# kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp neighbor 192.168.1.1 advertised-routes"
+# # Should include:
+# #   10.128.0.0/14 (pod network)
+# #   203.0.113.10/32 (EgressIP, from assigned node)
+# #   203.0.113.11/32 (EgressIP, from assigned node)
+# #   203.0.113.12/32 (EgressIP, from assigned node)
+#
+# # Check EgressIP assignments:
+# kubectl get egressip production-egressip -o yaml
+# # status.items should show distribution across nodes
+#
+# # Test external connectivity to pods:
+# # From external host (via TOR switches):
+# ping <pod-ip>  # Should succeed (BGP route installed)
+#
+# # Test EgressIP from production pod:
+# kubectl exec -n production <pod> -- curl -s https://ifconfig.me
+# # Should return one of: 203.0.113.10, 203.0.113.11, or 203.0.113.12

@@ -1,0 +1,69 @@
+# ClusterUserDefinedNetwork: Shared Layer3 network across namespaces
+# Complexity: Basic
+# Scenario: Multi-namespace shared network
+# Use Case: Shared monitoring network across multiple teams
+
+apiVersion: k8s.ovn.org/v1
+kind: ClusterUserDefinedNetwork
+metadata:
+  name: shared-monitoring-network
+spec:
+  # Select namespaces by label
+  namespaceSelector:
+    matchLabels:
+      monitoring: enabled
+
+  # Network configuration
+  network:
+    topology: Layer3
+    layer3:
+      role: Primary
+      subnets:
+      - cidr: "10.150.0.0/16"
+        hostSubnet: 24  # Each node gets /24
+
+# Expected Result:
+# - All namespaces with label `monitoring: enabled` get this network as primary
+# - All pods in matching namespaces automatically attached
+# - Pods across different namespaces can communicate (same UDN)
+# - Per-node subnet allocation:
+#   - Node 1: 10.150.0.0/24
+#   - Node 2: 10.150.1.0/24
+#   - Node 3: 10.150.2.0/24
+
+# Use Case Example:
+# Multiple teams (dev, staging, prod) each have their own namespace,
+# but all need a shared monitoring network for:
+# - Prometheus scraping metrics from all teams
+# - Centralized logging
+# - Distributed tracing
+
+# Setup:
+# 1. Create namespaces with monitoring label:
+#    kubectl create namespace team-dev
+#    kubectl label namespace team-dev monitoring=enabled
+#
+#    kubectl create namespace team-staging
+#    kubectl label namespace team-staging monitoring=enabled
+#
+# 2. Deploy monitoring pods in any namespace
+#    - All get IPs from 10.150.0.0/16
+#    - Can communicate across namespaces
+
+# Verification:
+# # Check CUDN status:
+# kubectl get clusteruserdefinednetwork shared-monitoring-network
+#
+# # Check which namespaces match:
+# kubectl get namespace -l monitoring=enabled
+#
+# # Deploy test pods in different namespaces:
+# kubectl run pod1 -n team-dev --image=nicolaka/netshoot -- sleep 3600
+# kubectl run pod2 -n team-staging --image=nicolaka/netshoot -- sleep 3600
+#
+# # Check pod IPs (should be from 10.150.0.0/16):
+# kubectl get pods -n team-dev -o wide
+# kubectl get pods -n team-staging -o wide
+#
+# # Test cross-namespace connectivity:
+# kubectl exec -n team-dev pod1 -- ping <pod2-ip>  # Should succeed

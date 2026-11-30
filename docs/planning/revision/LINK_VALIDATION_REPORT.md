@@ -1,0 +1,528 @@
+# Link Validation Report
+
+**Generated**: 2026-06-30
+
+## Summary
+
+| Metric | Count | Percentage |
+|--------|-------|------------|
+| Total Links | 1128 | 100% |
+| Valid Links | 886 | 78% |
+| Broken Links | 242 | 21% |
+
+## Broken Links (242)
+
+
+### controllers/networkmanager/nad-controller.md
+
+- ❌ `[C3: Network Manager Component](../../../../architecture/c4/components/ovn-controller.md)`
+  - Target: `architecture/c4/components/ovn-controller.md` (NOT FOUND)
+
+### controllers/networkmanager/network-controller.md
+
+- ❌ `[C3: Network Manager Component](../../../../architecture/c4/components/ovn-controller.md)`
+  - Target: `architecture/c4/components/ovn-controller.md` (NOT FOUND)
+
+### controllers/node/default-node-network-controller.md
+
+- ❌ `[diagram](../../../../architecture/c4/components/node.md)`
+  - Target: `architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[overview](../../../../architecture/c4/container.md)`
+  - Target: `architecture/c4/container.md` (NOT FOUND)
+
+### controllers/node/evpn-node-controller.md
+
+- ❌ `[C3: Node Controller Component](../../../../architecture/c4/components/node.md)`
+  - Target: `architecture/c4/components/node.md` (NOT FOUND)
+
+### controllers/node/evpn-pod-controller.md
+
+- ❌ `[C3: Node Controller Component](../../../../architecture/c4/components/node.md)`
+  - Target: `architecture/c4/components/node.md` (NOT FOUND)
+
+### controllers/node/userdefinednode-network-controller.md
+
+- ❌ `[diagram](../../../../architecture/c4/components/node.md)`
+  - Target: `architecture/c4/components/node.md` (NOT FOUND)
+
+### ontology/runtime-kg/UDN_TOPOLOGY_ANALYSIS.md
+
+- ❌ `[NetworkAttachmentDefinition CRD](../../https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md)`
+  - Target: `docs/docs/https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md` (NOT FOUND)
+- ❌ `[UserDefinedNetwork CRD](../../api-reference/userdefinednetwork-api-spec.md)`
+  - Target: `docs/docs/api-reference/userdefinednetwork-api-spec.md` (NOT FOUND)
+
+### revision/LINK_VALIDATION_REPORT.md
+
+- ❌ `[C3: Network Manager Component](../../../../architecture/c4/components/ovn-controller.md)`
+  - Target: `../architecture/c4/components/ovn-controller.md` (NOT FOUND)
+- ❌ `[C3: Network Manager Component](../../../../architecture/c4/components/ovn-controller.md)`
+  - Target: `../architecture/c4/components/ovn-controller.md` (NOT FOUND)
+- ❌ `[diagram](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[overview](../../../../architecture/c4/container.md)`
+  - Target: `../architecture/c4/container.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[diagram](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[NetworkAttachmentDefinition CRD](../../https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md)`
+  - Target: `docs/https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md` (NOT FOUND)
+- ❌ `[Controller Documentation](../../revision/controllers/ovn-controller/services-controller.md)`
+  - Target: `docs/revision/controllers/ovn-controller/services-controller.md` (NOT FOUND)
+- ❌ `[EgressFirewall Controller documentation](../../../controllers/ovn-controller/egressfirewall-controller.md)`
+  - Target: `controllers/ovn-controller/egressfirewall-controller.md` (NOT FOUND)
+- ❌ `[NetworkPolicy Controller documentation](../../../controllers/ovn-controller/networkpolicy-controller.md)`
+  - Target: `controllers/ovn-controller/networkpolicy-controller.md` (NOT FOUND)
+- ❌ `[C3: Network Manager Component](../../../../architecture/c4/components/ovn-controller.md)`
+  - Target: `../architecture/c4/components/ovn-controller.md` (NOT FOUND)
+- ❌ `[C3: Network Manager Component](../../../../architecture/c4/components/ovn-controller.md)`
+  - Target: `../architecture/c4/components/ovn-controller.md` (NOT FOUND)
+- ❌ `[diagram](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[overview](../../../../architecture/c4/container.md)`
+  - Target: `../architecture/c4/container.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[diagram](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[NetworkAttachmentDefinition CRD](../../https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md)`
+  - Target: `docs/https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md` (NOT FOUND)
+- ❌ `[Controller Documentation](../../revision/controllers/ovn-controller/services-controller.md)`
+  - Target: `docs/revision/controllers/ovn-controller/services-controller.md` (NOT FOUND)
+- ❌ `[EgressFirewall Controller documentation](../../../controllers/ovn-controller/egressfirewall-controller.md)`
+  - Target: `controllers/ovn-controller/egressfirewall-controller.md` (NOT FOUND)
+- ❌ `[NetworkPolicy Controller documentation](../../../controllers/ovn-controller/networkpolicy-controller.md)`
+  - Target: `controllers/ovn-controller/networkpolicy-controller.md` (NOT FOUND)
+- ❌ `[C3: Network Manager Component](../../../../architecture/c4/components/ovn-controller.md)`
+  - Target: `../architecture/c4/components/ovn-controller.md` (NOT FOUND)
+- ❌ `[C3: Network Manager Component](../../../../architecture/c4/components/ovn-controller.md)`
+  - Target: `../architecture/c4/components/ovn-controller.md` (NOT FOUND)
+- ❌ `[diagram](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[overview](../../../../architecture/c4/container.md)`
+  - Target: `../architecture/c4/container.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[diagram](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[NetworkAttachmentDefinition CRD](../../https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md)`
+  - Target: `docs/https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md` (NOT FOUND)
+- ❌ `[Controller Documentation](../../revision/controllers/ovn-controller/services-controller.md)`
+  - Target: `docs/revision/controllers/ovn-controller/services-controller.md` (NOT FOUND)
+- ❌ `[EgressFirewall Controller documentation](../../../controllers/ovn-controller/egressfirewall-controller.md)`
+  - Target: `controllers/ovn-controller/egressfirewall-controller.md` (NOT FOUND)
+- ❌ `[NetworkPolicy Controller documentation](../../../controllers/ovn-controller/networkpolicy-controller.md)`
+  - Target: `controllers/ovn-controller/networkpolicy-controller.md` (NOT FOUND)
+- ❌ `[C3: Network Manager Component](../../../../architecture/c4/components/ovn-controller.md)`
+  - Target: `../architecture/c4/components/ovn-controller.md` (NOT FOUND)
+- ❌ `[C3: Network Manager Component](../../../../architecture/c4/components/ovn-controller.md)`
+  - Target: `../architecture/c4/components/ovn-controller.md` (NOT FOUND)
+- ❌ `[diagram](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[overview](../../../../architecture/c4/container.md)`
+  - Target: `../architecture/c4/container.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[diagram](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[NetworkAttachmentDefinition CRD](../../https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md)`
+  - Target: `docs/https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md` (NOT FOUND)
+- ❌ `[Controller Documentation](../../revision/controllers/ovn-controller/services-controller.md)`
+  - Target: `docs/revision/controllers/ovn-controller/services-controller.md` (NOT FOUND)
+- ❌ `[EgressFirewall Controller documentation](../../../controllers/ovn-controller/egressfirewall-controller.md)`
+  - Target: `controllers/ovn-controller/egressfirewall-controller.md` (NOT FOUND)
+- ❌ `[NetworkPolicy Controller documentation](../../../controllers/ovn-controller/networkpolicy-controller.md)`
+  - Target: `controllers/ovn-controller/networkpolicy-controller.md` (NOT FOUND)
+- ❌ `[C3: Network Manager Component](../../../../architecture/c4/components/ovn-controller.md)`
+  - Target: `../architecture/c4/components/ovn-controller.md` (NOT FOUND)
+- ❌ `[C3: Network Manager Component](../../../../architecture/c4/components/ovn-controller.md)`
+  - Target: `../architecture/c4/components/ovn-controller.md` (NOT FOUND)
+- ❌ `[diagram](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[overview](../../../../architecture/c4/container.md)`
+  - Target: `../architecture/c4/container.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[diagram](../../../../architecture/c4/components/node.md)`
+  - Target: `../architecture/c4/components/node.md` (NOT FOUND)
+- ❌ `[NetworkAttachmentDefinition CRD](../../https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md)`
+  - Target: `docs/https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md` (NOT FOUND)
+- ❌ `[Controller Documentation](../../revision/controllers/ovn-controller/services-controller.md)`
+  - Target: `docs/revision/controllers/ovn-controller/services-controller.md` (NOT FOUND)
+- ❌ `[EgressFirewall Controller documentation](../../../controllers/ovn-controller/egressfirewall-controller.md)`
+  - Target: `controllers/ovn-controller/egressfirewall-controller.md` (NOT FOUND)
+- ❌ `[NetworkPolicy Controller documentation](../../../controllers/ovn-controller/networkpolicy-controller.md)`
+  - Target: `controllers/ovn-controller/networkpolicy-controller.md` (NOT FOUND)
+- ❌ `[NetworkAttachmentDefinition CRD](../../https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md)`
+  - Target: `docs/https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md` (NOT FOUND)
+- ❌ `[Controller Documentation](../../revision/controllers/ovn-controller/services-controller.md)`
+  - Target: `docs/revision/controllers/ovn-controller/services-controller.md` (NOT FOUND)
+- ❌ `[/docs/architecture/index.md](../../../architecture/index.md)`
+  - Target: `architecture/index.md` (NOT FOUND)
+- ❌ `[EgressFirewall Controller documentation](../../../controllers/egress-firewall-controller.md)`
+  - Target: `controllers/egress-firewall-controller.md` (NOT FOUND)
+- ❌ `[NetworkPolicy Controller documentation](../../../controllers/network-policy-controller.md)`
+  - Target: `controllers/network-policy-controller.md` (NOT FOUND)
+- ❌ `[NetworkAttachmentDefinition CRD](../../https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md)`
+  - Target: `docs/https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md` (NOT FOUND)
+- ❌ `[Controller Documentation](../../revision/controllers/ovn-controller/services-controller.md)`
+  - Target: `docs/revision/controllers/ovn-controller/services-controller.md` (NOT FOUND)
+- ❌ `[/docs/architecture/index.md](../../../architecture/index.md)`
+  - Target: `architecture/index.md` (NOT FOUND)
+- ❌ `[EgressFirewall Controller documentation](../../../controllers/egress-firewall-controller.md)`
+  - Target: `controllers/egress-firewall-controller.md` (NOT FOUND)
+- ❌ `[NetworkPolicy Controller documentation](../../../controllers/network-policy-controller.md)`
+  - Target: `controllers/network-policy-controller.md` (NOT FOUND)
+- ❌ `[NetworkAttachmentDefinition CRD](../../https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md)`
+  - Target: `docs/https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md` (NOT FOUND)
+- ❌ `[Controller Documentation](../../revision/controllers/ovn-controller/services-controller.md)`
+  - Target: `docs/revision/controllers/ovn-controller/services-controller.md` (NOT FOUND)
+- ❌ `[/docs/architecture/index.md](../../../architecture/index.md)`
+  - Target: `architecture/index.md` (NOT FOUND)
+- ❌ `[EgressFirewall Controller documentation](../../../controllers/egress-firewall-controller.md)`
+  - Target: `controllers/egress-firewall-controller.md` (NOT FOUND)
+- ❌ `[NetworkPolicy Controller documentation](../../../controllers/network-policy-controller.md)`
+  - Target: `controllers/network-policy-controller.md` (NOT FOUND)
+- ❌ `[NetworkAttachmentDefinition CRD](../../https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md)`
+  - Target: `docs/https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md` (NOT FOUND)
+- ❌ `[Controller Documentation](../../revision/controllers/ovn-controller/services-controller.md)`
+  - Target: `docs/revision/controllers/ovn-controller/services-controller.md` (NOT FOUND)
+- ❌ `[/docs/architecture/index.md](../../../architecture/index.md)`
+  - Target: `architecture/index.md` (NOT FOUND)
+- ❌ `[EgressFirewall Controller documentation](../../../controllers/egress-firewall-controller.md)`
+  - Target: `controllers/egress-firewall-controller.md` (NOT FOUND)
+- ❌ `[NetworkPolicy Controller documentation](../../../controllers/network-policy-controller.md)`
+  - Target: `controllers/network-policy-controller.md` (NOT FOUND)
+- ❌ `[NetworkAttachmentDefinition CRD](../../https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md)`
+  - Target: `docs/https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md` (NOT FOUND)
+- ❌ `[Controller Documentation](../../revision/controllers/ovn-controller/services-controller.md)`
+  - Target: `docs/revision/controllers/ovn-controller/services-controller.md` (NOT FOUND)
+- ❌ `[VALIDATION_REPORT.md](../../../VALIDATION_REPORT.md)`
+  - Target: `VALIDATION_REPORT.md` (NOT FOUND)
+- ❌ `[/docs/architecture/index.md](../../../architecture/index.md)`
+  - Target: `architecture/index.md` (NOT FOUND)
+- ❌ `[EgressFirewall Controller documentation](../../../controllers/egress-firewall-controller.md)`
+  - Target: `controllers/egress-firewall-controller.md` (NOT FOUND)
+- ❌ `[NetworkPolicy Controller documentation](../../../controllers/network-policy-controller.md)`
+  - Target: `controllers/network-policy-controller.md` (NOT FOUND)
+- ❌ `[C3: Network Manager Component](../../../architecture/c4/components/network-manager.md)`
+  - Target: `architecture/c4/components/network-manager.md` (NOT FOUND)
+- ❌ `[C3: Network Manager Component](../../../architecture/c4/components/network-manager.md)`
+  - Target: `architecture/c4/components/network-manager.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../architecture/c4/components/node-controller.md)`
+  - Target: `architecture/c4/components/node-controller.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../architecture/c4/components/node-controller.md)`
+  - Target: `architecture/c4/components/node-controller.md` (NOT FOUND)
+- ❌ `[NetworkAttachmentDefinition CRD](../../https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md)`
+  - Target: `docs/https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md` (NOT FOUND)
+- ❌ `[Alertmanager Integration](../../revision/ALERTMANAGER.md)`
+  - Target: `docs/revision/ALERTMANAGER.md` (NOT FOUND)
+- ❌ `[Deployment Guide](../../docs/DEPLOYMENT.md)`
+  - Target: `docs/docs/DEPLOYMENT.md` (NOT FOUND)
+- ❌ `[Query Development Guide](../../docs/VALIDATION_QUERIES.md)`
+  - Target: `docs/docs/VALIDATION_QUERIES.md` (NOT FOUND)
+- ❌ `[Ingestion Pipeline](../../ingestion/README.md)`
+  - Target: `docs/ingestion/README.md` (NOT FOUND)
+- ❌ `[Neo4j Schema](../../infra/schema/README.md)`
+  - Target: `docs/infra/schema/README.md` (NOT FOUND)
+- ❌ `[Controller Documentation](../../revision/controllers/ovn-controller/services-controller.md)`
+  - Target: `docs/revision/controllers/ovn-controller/services-controller.md` (NOT FOUND)
+- ❌ `[VALIDATION_REPORT.md](../../../VALIDATION_REPORT.md)`
+  - Target: `VALIDATION_REPORT.md` (NOT FOUND)
+- ❌ `[/docs/architecture/index.md](../../../architecture/index.md)`
+  - Target: `architecture/index.md` (NOT FOUND)
+- ❌ `[EgressFirewall Controller documentation](../../../controllers/egress-firewall-controller.md)`
+  - Target: `controllers/egress-firewall-controller.md` (NOT FOUND)
+- ❌ `[NetworkPolicy Controller documentation](../../../controllers/network-policy-controller.md)`
+  - Target: `controllers/network-policy-controller.md` (NOT FOUND)
+- ❌ `[C3: Network Manager Component](../../../architecture/c4/components/network-manager.md)`
+  - Target: `architecture/c4/components/network-manager.md` (NOT FOUND)
+- ❌ `[C3: Network Manager Component](../../../architecture/c4/components/network-manager.md)`
+  - Target: `architecture/c4/components/network-manager.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../architecture/c4/components/node-controller.md)`
+  - Target: `architecture/c4/components/node-controller.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../architecture/c4/components/node-controller.md)`
+  - Target: `architecture/c4/components/node-controller.md` (NOT FOUND)
+- ❌ `[NetworkAttachmentDefinition CRD](../../https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md)`
+  - Target: `docs/https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md` (NOT FOUND)
+- ❌ `[Alertmanager Integration](../../revision/ALERTMANAGER.md)`
+  - Target: `docs/revision/ALERTMANAGER.md` (NOT FOUND)
+- ❌ `[Deployment Guide](../../docs/DEPLOYMENT.md)`
+  - Target: `docs/docs/DEPLOYMENT.md` (NOT FOUND)
+- ❌ `[Query Development Guide](../../docs/VALIDATION_QUERIES.md)`
+  - Target: `docs/docs/VALIDATION_QUERIES.md` (NOT FOUND)
+- ❌ `[Ingestion Pipeline](../../ingestion/README.md)`
+  - Target: `docs/ingestion/README.md` (NOT FOUND)
+- ❌ `[Neo4j Schema](../../infra/schema/README.md)`
+  - Target: `docs/infra/schema/README.md` (NOT FOUND)
+- ❌ `[Style Guide](../../revision/docs/STYLE_GUIDE.md)`
+  - Target: `docs/revision/docs/STYLE_GUIDE.md` (NOT FOUND)
+- ❌ `[STYLE_GUIDE.md](../../revision/docs/STYLE_GUIDE.md)`
+  - Target: `docs/revision/docs/STYLE_GUIDE.md` (NOT FOUND)
+- ❌ `[ARCHITECTURE_REQUIREMENTS.md](../../revision/docs/ARCHITECTURE_REQUIREMENTS.md)`
+  - Target: `docs/revision/docs/ARCHITECTURE_REQUIREMENTS.md` (NOT FOUND)
+- ❌ `[DIAGRAM_STANDARDS.md](../../revision/docs/DIAGRAM_STANDARDS.md)`
+  - Target: `docs/revision/docs/DIAGRAM_STANDARDS.md` (NOT FOUND)
+- ❌ `[Controller Documentation](../../revision/controllers/ovn-controller/services-controller.md)`
+  - Target: `docs/revision/controllers/ovn-controller/services-controller.md` (NOT FOUND)
+- ❌ `[VALIDATION_REPORT.md](../../../VALIDATION_REPORT.md)`
+  - Target: `VALIDATION_REPORT.md` (NOT FOUND)
+- ❌ `[/docs/architecture/index.md](/docs/architecture/index.md)`
+  - Target: `docs/docs/architecture/index.md` (NOT FOUND)
+- ❌ `[EgressFirewall Controller documentation](../../../controllers/egress-firewall-controller.md)`
+  - Target: `controllers/egress-firewall-controller.md` (NOT FOUND)
+- ❌ `[NetworkPolicy Controller documentation](../../../controllers/network-policy-controller.md)`
+  - Target: `controllers/network-policy-controller.md` (NOT FOUND)
+- ❌ `[C3: Network Manager Component](../../../architecture/c4/components/network-manager.md)`
+  - Target: `architecture/c4/components/network-manager.md` (NOT FOUND)
+- ❌ `[C3: Network Manager Component](../../../architecture/c4/components/network-manager.md)`
+  - Target: `architecture/c4/components/network-manager.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../architecture/c4/components/node-controller.md)`
+  - Target: `architecture/c4/components/node-controller.md` (NOT FOUND)
+- ❌ `[C3: Node Controller Component](../../../architecture/c4/components/node-controller.md)`
+  - Target: `architecture/c4/components/node-controller.md` (NOT FOUND)
+- ❌ `[User Defined Networks Feature Guide](../../../api-reference/userdefinednetwork-api-spec.md)`
+  - Target: `api-reference/userdefinednetwork-api-spec.md` (NOT FOUND)
+- ❌ `[User Defined Networks Feature Guide](../../../api-reference/userdefinednetwork-api-spec.md)`
+  - Target: `api-reference/userdefinednetwork-api-spec.md` (NOT FOUND)
+- ❌ `[NetworkAttachmentDefinition CRD](../../https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md)`
+  - Target: `docs/https:/github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md` (NOT FOUND)
+- ❌ `[Alertmanager Integration](../../revision/ALERTMANAGER.md)`
+  - Target: `docs/revision/ALERTMANAGER.md` (NOT FOUND)
+- ❌ `[Deployment Guide](../../docs/DEPLOYMENT.md)`
+  - Target: `docs/docs/DEPLOYMENT.md` (NOT FOUND)
+- ❌ `[Query Development Guide](../../docs/VALIDATION_QUERIES.md)`
+  - Target: `docs/docs/VALIDATION_QUERIES.md` (NOT FOUND)
+- ❌ `[Ingestion Pipeline](../../ingestion/README.md)`
+  - Target: `docs/ingestion/README.md` (NOT FOUND)
+- ❌ `[Neo4j Schema](../../infra/schema/README.md)`
+  - Target: `docs/infra/schema/README.md` (NOT FOUND)
+- ❌ `[GAP_ANALYSIS.md](GAP_ANALYSIS.md (TBD)`
+  - Target: `docs/revision/GAP_ANALYSIS.md (TBD` (NOT FOUND)
+- ❌ `[QUALITY_AUDIT.md](QUALITY_AUDIT.md (TBD)`
+  - Target: `docs/revision/QUALITY_AUDIT.md (TBD` (NOT FOUND)
+- ❌ `[Egress Traffic Flows](../../../traffic-flows/egress-traffic/index.md)`
+  - Target: `traffic-flows/egress-traffic/index.md` (NOT FOUND)
+- ❌ `[Egress Traffic Flows](../../../traffic-flows/egress-traffic/index.md)`
+  - Target: `traffic-flows/egress-traffic/index.md` (NOT FOUND)
+- ❌ `[Egress Traffic Flows](../../../traffic-flows/egress-traffic/index.md)`
+  - Target: `traffic-flows/egress-traffic/index.md` (NOT FOUND)
+- ❌ `[Egress Traffic Flows](../../../traffic-flows/egress-traffic/index.md)`
+  - Target: `traffic-flows/egress-traffic/index.md` (NOT FOUND)
+- ❌ `[EgressIP Traffic](../../../traffic-flows/egress-traffic/egressip-traffic.md)`
+  - Target: `traffic-flows/egress-traffic/egressip-traffic.md` (NOT FOUND)
+- ❌ `[EgressFirewall](../../../traffic-flows/egress-traffic/egressfirewall.md)`
+  - Target: `traffic-flows/egress-traffic/egressfirewall.md` (NOT FOUND)
+- ❌ `[EgressService](../../../traffic-flows/egress-traffic/egressservice.md)`
+  - Target: `traffic-flows/egress-traffic/egressservice.md` (NOT FOUND)
+- ❌ `[EgressQoS](../../../traffic-flows/egress-traffic/egressqos.md)`
+  - Target: `traffic-flows/egress-traffic/egressqos.md` (NOT FOUND)
+- ❌ `[EgressIP Traffic Flow](../../../traffic-flows/egress-traffic/egressip-traffic.md)`
+  - Target: `traffic-flows/egress-traffic/egressip-traffic.md` (NOT FOUND)
+- ❌ `[EgressFirewall](../../../traffic-flows/egress-traffic/egressfirewall.md)`
+  - Target: `traffic-flows/egress-traffic/egressfirewall.md` (NOT FOUND)
+- ❌ `[EgressService](../../../traffic-flows/egress-traffic/egressservice.md)`
+  - Target: `traffic-flows/egress-traffic/egressservice.md` (NOT FOUND)
+- ❌ `[EgressIP Allocation](../../../architecture/c4/code/egressip-allocation.md)`
+  - Target: `architecture/c4/code/egressip-allocation.md` (NOT FOUND)
+- ❌ `[EgressFirewall](../../../traffic-flows/egress-traffic/egressfirewall.md)`
+  - Target: `traffic-flows/egress-traffic/egressfirewall.md` (NOT FOUND)
+- ❌ `[EgressService](../../../traffic-flows/egress-traffic/egressservice.md)`
+  - Target: `traffic-flows/egress-traffic/egressservice.md` (NOT FOUND)
+- ❌ `[EgressIP Traffic Flow](../../../traffic-flows/egress-traffic/egressip-traffic.md)`
+  - Target: `traffic-flows/egress-traffic/egressip-traffic.md` (NOT FOUND)
+- ❌ `[EgressService](../../../traffic-flows/egress-traffic/egressservice.md)`
+  - Target: `traffic-flows/egress-traffic/egressservice.md` (NOT FOUND)
+- ❌ `[EgressQoS](../../../traffic-flows/egress-traffic/egressqos.md)`
+  - Target: `traffic-flows/egress-traffic/egressqos.md` (NOT FOUND)
+- ❌ `[EgressIP Traffic Flow](../../../traffic-flows/egress-traffic/egressip-traffic.md)`
+  - Target: `traffic-flows/egress-traffic/egressip-traffic.md` (NOT FOUND)
+- ❌ `[EgressFirewall](../../../traffic-flows/egress-traffic/egressfirewall.md)`
+  - Target: `traffic-flows/egress-traffic/egressfirewall.md` (NOT FOUND)
+- ❌ `[EgressQoS](../../../traffic-flows/egress-traffic/egressqos.md)`
+  - Target: `traffic-flows/egress-traffic/egressqos.md` (NOT FOUND)
+- ❌ `[EgressIP Traffic Flow](../../../traffic-flows/egress-traffic/egressip-traffic.md)`
+  - Target: `traffic-flows/egress-traffic/egressip-traffic.md` (NOT FOUND)
+- ❌ `[EgressFirewall](../../../traffic-flows/egress-traffic/egressfirewall.md)`
+  - Target: `traffic-flows/egress-traffic/egressfirewall.md` (NOT FOUND)
+- ❌ `[EgressService](../../../traffic-flows/egress-traffic/egressservice.md)`
+  - Target: `traffic-flows/egress-traffic/egressservice.md` (NOT FOUND)
+- ❌ `[GAP_ANALYSIS.md](GAP_ANALYSIS.md (TBD)`
+  - Target: `docs/revision/GAP_ANALYSIS.md (TBD` (NOT FOUND)
+- ❌ `[QUALITY_AUDIT.md](QUALITY_AUDIT.md (TBD)`
+  - Target: `docs/revision/QUALITY_AUDIT.md (TBD` (NOT FOUND)
+- ❌ `[Egress Traffic Flows](../../../traffic-flows/egress-traffic/index.md)`
+  - Target: `traffic-flows/egress-traffic/index.md` (NOT FOUND)
+- ❌ `[Egress Traffic Flows](../../../traffic-flows/egress-traffic/index.md)`
+  - Target: `traffic-flows/egress-traffic/index.md` (NOT FOUND)
+- ❌ `[Egress Traffic Flows](../../../traffic-flows/egress-traffic/index.md)`
+  - Target: `traffic-flows/egress-traffic/index.md` (NOT FOUND)
+- ❌ `[Egress Traffic Flows](../../../traffic-flows/egress-traffic/index.md)`
+  - Target: `traffic-flows/egress-traffic/index.md` (NOT FOUND)
+- ❌ `[EgressIP Traffic](../../../traffic-flows/egress-traffic/egressip-traffic.md)`
+  - Target: `traffic-flows/egress-traffic/egressip-traffic.md` (NOT FOUND)
+- ❌ `[EgressFirewall](../../../traffic-flows/egress-traffic/egressfirewall.md)`
+  - Target: `traffic-flows/egress-traffic/egressfirewall.md` (NOT FOUND)
+- ❌ `[EgressService](../../../traffic-flows/egress-traffic/egressservice.md)`
+  - Target: `traffic-flows/egress-traffic/egressservice.md` (NOT FOUND)
+- ❌ `[EgressQoS](../../../traffic-flows/egress-traffic/egressqos.md)`
+  - Target: `traffic-flows/egress-traffic/egressqos.md` (NOT FOUND)
+- ❌ `[EgressIP Traffic Flow](../../../traffic-flows/egress-traffic/egressip-traffic.md)`
+  - Target: `traffic-flows/egress-traffic/egressip-traffic.md` (NOT FOUND)
+- ❌ `[EgressFirewall](../../../traffic-flows/egress-traffic/egressfirewall.md)`
+  - Target: `traffic-flows/egress-traffic/egressfirewall.md` (NOT FOUND)
+- ❌ `[EgressService](../../../traffic-flows/egress-traffic/egressservice.md)`
+  - Target: `traffic-flows/egress-traffic/egressservice.md` (NOT FOUND)
+- ❌ `[EgressIP Allocation](../../../architecture/c4/code/egressip-allocation.md)`
+  - Target: `architecture/c4/code/egressip-allocation.md` (NOT FOUND)
+- ❌ `[EgressFirewall](../../../traffic-flows/egress-traffic/egressfirewall.md)`
+  - Target: `traffic-flows/egress-traffic/egressfirewall.md` (NOT FOUND)
+- ❌ `[EgressService](../../../traffic-flows/egress-traffic/egressservice.md)`
+  - Target: `traffic-flows/egress-traffic/egressservice.md` (NOT FOUND)
+- ❌ `[EgressIP Traffic Flow](../../../traffic-flows/egress-traffic/egressip-traffic.md)`
+  - Target: `traffic-flows/egress-traffic/egressip-traffic.md` (NOT FOUND)
+- ❌ `[EgressService](../../../traffic-flows/egress-traffic/egressservice.md)`
+  - Target: `traffic-flows/egress-traffic/egressservice.md` (NOT FOUND)
+- ❌ `[EgressQoS](../../../traffic-flows/egress-traffic/egressqos.md)`
+  - Target: `traffic-flows/egress-traffic/egressqos.md` (NOT FOUND)
+- ❌ `[EgressIP Traffic Flow](../../../traffic-flows/egress-traffic/egressip-traffic.md)`
+  - Target: `traffic-flows/egress-traffic/egressip-traffic.md` (NOT FOUND)
+- ❌ `[EgressFirewall](../../../traffic-flows/egress-traffic/egressfirewall.md)`
+  - Target: `traffic-flows/egress-traffic/egressfirewall.md` (NOT FOUND)
+- ❌ `[EgressQoS](../../../traffic-flows/egress-traffic/egressqos.md)`
+  - Target: `traffic-flows/egress-traffic/egressqos.md` (NOT FOUND)
+- ❌ `[EgressIP Traffic Flow](../../../traffic-flows/egress-traffic/egressip-traffic.md)`
+  - Target: `traffic-flows/egress-traffic/egressip-traffic.md` (NOT FOUND)
+- ❌ `[EgressFirewall](../../../traffic-flows/egress-traffic/egressfirewall.md)`
+  - Target: `traffic-flows/egress-traffic/egressfirewall.md` (NOT FOUND)
+- ❌ `[EgressService](../../../traffic-flows/egress-traffic/egressservice.md)`
+  - Target: `traffic-flows/egress-traffic/egressservice.md` (NOT FOUND)
+- ❌ `[GAP_ANALYSIS.md](GAP_ANALYSIS.md (TBD)`
+  - Target: `docs/revision/GAP_ANALYSIS.md (TBD` (NOT FOUND)
+- ❌ `[QUALITY_AUDIT.md](QUALITY_AUDIT.md (TBD)`
+  - Target: `docs/revision/QUALITY_AUDIT.md (TBD` (NOT FOUND)
+- ❌ `[Egress Traffic Flows](../../../traffic-flows/egress-traffic/index.md)`
+  - Target: `traffic-flows/egress-traffic/index.md` (NOT FOUND)
+- ❌ `[Egress Traffic Flows](../../../traffic-flows/egress-traffic/index.md)`
+  - Target: `traffic-flows/egress-traffic/index.md` (NOT FOUND)
+- ❌ `[Egress Traffic Flows](../../../traffic-flows/egress-traffic/index.md)`
+  - Target: `traffic-flows/egress-traffic/index.md` (NOT FOUND)
+- ❌ `[Egress Traffic Flows](../../../traffic-flows/egress-traffic/index.md)`
+  - Target: `traffic-flows/egress-traffic/index.md` (NOT FOUND)
+- ❌ `[EgressIP Traffic](../../../traffic-flows/egress-traffic/egressip-traffic.md)`
+  - Target: `traffic-flows/egress-traffic/egressip-traffic.md` (NOT FOUND)
+- ❌ `[EgressFirewall](../../../traffic-flows/egress-traffic/egressfirewall.md)`
+  - Target: `traffic-flows/egress-traffic/egressfirewall.md` (NOT FOUND)
+- ❌ `[EgressService](../../../traffic-flows/egress-traffic/egressservice.md)`
+  - Target: `traffic-flows/egress-traffic/egressservice.md` (NOT FOUND)
+- ❌ `[EgressQoS](../../../traffic-flows/egress-traffic/egressqos.md)`
+  - Target: `traffic-flows/egress-traffic/egressqos.md` (NOT FOUND)
+- ❌ `[Flow](../../../traffic-flows/egress-traffic/egressqos.md)`
+  - Target: `traffic-flows/egress-traffic/egressqos.md` (NOT FOUND)
+- ❌ `[EgressIP Traffic Flow](../../../traffic-flows/egress-traffic/egressip-traffic.md)`
+  - Target: `traffic-flows/egress-traffic/egressip-traffic.md` (NOT FOUND)
+- ❌ `[EgressFirewall](../../../traffic-flows/egress-traffic/egressfirewall.md)`
+  - Target: `traffic-flows/egress-traffic/egressfirewall.md` (NOT FOUND)
+- ❌ `[EgressService](../../../traffic-flows/egress-traffic/egressservice.md)`
+  - Target: `traffic-flows/egress-traffic/egressservice.md` (NOT FOUND)
+- ❌ `[EgressIP Allocation](../../../architecture/c4/code/egressip-allocation.md)`
+  - Target: `architecture/c4/code/egressip-allocation.md` (NOT FOUND)
+- ❌ `[EgressFirewall](../../../traffic-flows/egress-traffic/egressfirewall.md)`
+  - Target: `traffic-flows/egress-traffic/egressfirewall.md` (NOT FOUND)
+- ❌ `[EgressService](../../../traffic-flows/egress-traffic/egressservice.md)`
+  - Target: `traffic-flows/egress-traffic/egressservice.md` (NOT FOUND)
+- ❌ `[EgressIP Traffic Flow](../../../traffic-flows/egress-traffic/egressip-traffic.md)`
+  - Target: `traffic-flows/egress-traffic/egressip-traffic.md` (NOT FOUND)
+- ❌ `[EgressService](../../../traffic-flows/egress-traffic/egressservice.md)`
+  - Target: `traffic-flows/egress-traffic/egressservice.md` (NOT FOUND)
+- ❌ `[EgressQoS](../../../traffic-flows/egress-traffic/egressqos.md)`
+  - Target: `traffic-flows/egress-traffic/egressqos.md` (NOT FOUND)
+- ❌ `[EgressIP Traffic Flow](../../../traffic-flows/egress-traffic/egressip-traffic.md)`
+  - Target: `traffic-flows/egress-traffic/egressip-traffic.md` (NOT FOUND)
+- ❌ `[EgressFirewall](../../../traffic-flows/egress-traffic/egressfirewall.md)`
+  - Target: `traffic-flows/egress-traffic/egressfirewall.md` (NOT FOUND)
+- ❌ `[EgressQoS](../../../traffic-flows/egress-traffic/egressqos.md)`
+  - Target: `traffic-flows/egress-traffic/egressqos.md` (NOT FOUND)
+- ❌ `[EgressIP Traffic Flow](../../../traffic-flows/egress-traffic/egressip-traffic.md)`
+  - Target: `traffic-flows/egress-traffic/egressip-traffic.md` (NOT FOUND)
+- ❌ `[EgressFirewall](../../../traffic-flows/egress-traffic/egressfirewall.md)`
+  - Target: `traffic-flows/egress-traffic/egressfirewall.md` (NOT FOUND)
+- ❌ `[EgressService](../../../traffic-flows/egress-traffic/egressservice.md)`
+  - Target: `traffic-flows/egress-traffic/egressservice.md` (NOT FOUND)
+- ❌ `[GAP_ANALYSIS.md](GAP_ANALYSIS.md (TBD)`
+  - Target: `docs/revision/GAP_ANALYSIS.md (TBD` (NOT FOUND)
+- ❌ `[QUALITY_AUDIT.md](QUALITY_AUDIT.md (TBD)`
+  - Target: `docs/revision/QUALITY_AUDIT.md (TBD` (NOT FOUND)
+- ❌ `[GAP_ANALYSIS.md](GAP_ANALYSIS.md (TBD)`
+  - Target: `docs/revision/GAP_ANALYSIS.md (TBD` (NOT FOUND)
+- ❌ `[QUALITY_AUDIT.md](QUALITY_AUDIT.md (TBD)`
+  - Target: `docs/revision/QUALITY_AUDIT.md (TBD` (NOT FOUND)
+- ❌ `[GAP_ANALYSIS.md](GAP_ANALYSIS.md (TBD)`
+  - Target: `docs/revision/GAP_ANALYSIS.md (TBD` (NOT FOUND)
+- ❌ `[QUALITY_AUDIT.md](QUALITY_AUDIT.md (TBD)`
+  - Target: `docs/revision/QUALITY_AUDIT.md (TBD` (NOT FOUND)
+- ❌ `[GAP_ANALYSIS.md](GAP_ANALYSIS.md (TBD)`
+  - Target: `docs/revision/GAP_ANALYSIS.md (TBD` (NOT FOUND)
+- ❌ `[QUALITY_AUDIT.md](QUALITY_AUDIT.md (TBD)`
+  - Target: `docs/revision/QUALITY_AUDIT.md (TBD` (NOT FOUND)
+- ❌ `[GAP_ANALYSIS.md](GAP_ANALYSIS.md (TBD)`
+  - Target: `docs/revision/GAP_ANALYSIS.md (TBD` (NOT FOUND)
+- ❌ `[QUALITY_AUDIT.md](QUALITY_AUDIT.md (TBD)`
+  - Target: `docs/revision/QUALITY_AUDIT.md (TBD` (NOT FOUND)
+- ❌ `[GAP_ANALYSIS.md](GAP_ANALYSIS.md (TBD)`
+  - Target: `docs/revision/GAP_ANALYSIS.md (TBD` (NOT FOUND)
+- ❌ `[QUALITY_AUDIT.md](QUALITY_AUDIT.md (TBD)`
+  - Target: `docs/revision/QUALITY_AUDIT.md (TBD` (NOT FOUND)
+- ❌ `[GAP_ANALYSIS.md](GAP_ANALYSIS.md (TBD)`
+  - Target: `docs/revision/GAP_ANALYSIS.md (TBD` (NOT FOUND)
+- ❌ `[QUALITY_AUDIT.md](QUALITY_AUDIT.md (TBD)`
+  - Target: `docs/revision/QUALITY_AUDIT.md (TBD` (NOT FOUND)
+- ❌ `[GAP_ANALYSIS.md](GAP_ANALYSIS.md (TBD)`
+  - Target: `docs/revision/GAP_ANALYSIS.md (TBD` (NOT FOUND)
+- ❌ `[QUALITY_AUDIT.md](QUALITY_AUDIT.md (TBD)`
+  - Target: `docs/revision/QUALITY_AUDIT.md (TBD` (NOT FOUND)
+- ❌ `[GAP_ANALYSIS.md](GAP_ANALYSIS.md (TBD)`
+  - Target: `docs/revision/GAP_ANALYSIS.md (TBD` (NOT FOUND)
+- ❌ `[QUALITY_AUDIT.md](QUALITY_AUDIT.md (TBD)`
+  - Target: `docs/revision/QUALITY_AUDIT.md (TBD` (NOT FOUND)
+- ❌ `[GAP_ANALYSIS.md](GAP_ANALYSIS.md (TBD)`
+  - Target: `docs/revision/GAP_ANALYSIS.md (TBD` (NOT FOUND)
+- ❌ `[QUALITY_AUDIT.md](QUALITY_AUDIT.md (TBD)`
+  - Target: `docs/revision/QUALITY_AUDIT.md (TBD` (NOT FOUND)
+
+### revision/README.md
+
+- ❌ `[GAP_ANALYSIS.md](GAP_ANALYSIS.md (TBD)`
+  - Target: `docs/revision/GAP_ANALYSIS.md (TBD` (NOT FOUND)
+- ❌ `[QUALITY_AUDIT.md](QUALITY_AUDIT.md (TBD)`
+  - Target: `docs/revision/QUALITY_AUDIT.md (TBD` (NOT FOUND)
+
+### revision/phase1r/PHASE1R_EXECUTION_PLAN.md
+
+- ❌ `[Controller](../../controllers/ovn-controller/adminnetworkpolicy-controller.md)`
+  - Target: `docs/revision/controllers/ovn-controller/adminnetworkpolicy-controller.md` (NOT FOUND)
+- ❌ `[Flow](../../traffic-flows/advanced-flows/adminnetworkpolicy.md)`
+  - Target: `docs/revision/traffic-flows/advanced-flows/adminnetworkpolicy.md` (NOT FOUND)
+- ❌ `[API](../../api-reference/crds/adminpolicybasedexternalroute.md)`
+  - Target: `docs/revision/api-reference/crds/adminpolicybasedexternalroute.md` (NOT FOUND)
+- ❌ `[Controller](../../controllers/ovn-controller/networkqos-controller.md)`
+  - Target: `docs/revision/controllers/ovn-controller/networkqos-controller.md` (NOT FOUND)
+- ❌ `[API](../../traffic-flows/egress-traffic/egressqos.md)`
+  - Target: `docs/revision/traffic-flows/egress-traffic/egressqos.md` (NOT FOUND)
+- ❌ `[Controller](../../controllers/cluster-manager/userdefinednetwork-cluster.md)`
+  - Target: `docs/revision/controllers/cluster-manager/userdefinednetwork-cluster.md` (NOT FOUND)
+- ❌ `[Flow](../../traffic-flows/advanced-flows/udn-traffic.md)`
+  - Target: `docs/revision/traffic-flows/advanced-flows/udn-traffic.md` (NOT FOUND)
+- ❌ `[API](../../api-reference/crds/userdefinednetwork.md)`
+  - Target: `docs/revision/api-reference/crds/userdefinednetwork.md` (NOT FOUND)

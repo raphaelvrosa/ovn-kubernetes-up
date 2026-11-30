@@ -1,0 +1,58 @@
+# NetworkQoS: Bandwidth limiting with DSCP marking
+# Complexity: Basic
+# Scenario: Rate limit S3 uploads
+# Use Case: Prevent backup jobs from saturating network bandwidth
+
+apiVersion: k8s.ovn.org/v1alpha1
+kind: NetworkQoS
+metadata:
+  name: s3-upload-limit
+  namespace: backup
+spec:
+  priority: 50
+
+  egress:
+  # Limit S3 upload bandwidth
+  - dscp: 8  # CS1 - Background traffic
+    classifier:
+      to:
+      - ipBlock:
+          cidr: 52.92.0.0/16  # AWS S3 IP range (example)
+      ports:
+      - protocol: TCP
+        port: 443
+    bandwidth:
+      rate: 10000   # 10 Mbps sustained rate
+      burst: 2000   # 2 Mb burst allowance
+
+# Expected Result:
+# - Traffic to S3 (52.92.0.0/16:443) marked with DSCP 8 (lowest priority)
+# - Bandwidth limited to 10 Mbps sustained, with 2 Mb burst
+# - Traffic exceeding rate+burst is dropped
+# - Prevents backup uploads from impacting production traffic
+
+# Bandwidth Policing:
+# - Rate: Maximum sustained bandwidth (10,000 kbps = 10 Mbps)
+# - Burst: Token bucket size allowing short bursts (2,000 kb = 2 Mb)
+# - Algorithm: Token bucket - tokens generated at 'rate', bucket size 'burst'
+# - Drop: Packets exceeding available tokens are dropped
+
+# Verification:
+# # Deploy backup pod:
+# kubectl run backup-job -n backup --image=nicolaka/netshoot --rm -it -- bash
+#
+# # Test upload speed (simulated with iperf3):
+# # On S3-like destination (52.92.x.x):
+# iperf3 -s
+#
+# # From backup pod, test upload:
+# iperf3 -c 52.92.x.x -b 20M  # Try 20 Mbps
+# # Actual throughput should be ~10 Mbps (rate limited)
+#
+# # Check NetworkQoS programming:
+# ovn-nbctl list meter
+# # Should show meter with rate=10000, burst=2000
+#
+# # Check QoS entry:
+# ovn-nbctl find QoS external_ids:networkqos=backup
+# # Should show DSCP 8 and meter reference

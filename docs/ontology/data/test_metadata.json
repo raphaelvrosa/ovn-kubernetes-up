@@ -1,0 +1,470 @@
+{
+  "admin_network_policy": {
+    "file": "admin_network_policy.go",
+    "controllers": [
+      "admin-network-policy-cluster-controller",
+      "admin-network-policy-zone-controller"
+    ],
+    "crds": [
+      "AdminNetworkPolicy"
+    ],
+    "features": [
+      "AdminNetworkPolicy"
+    ],
+    "tests": [],
+    "test_count": 0
+  },
+  "cluster_network_connect": {
+    "file": "cluster_network_connect.go",
+    "controllers": [
+      "clusternetworkconnect-cluster-controller",
+      "networkconnect-zone-controller"
+    ],
+    "crds": [
+      "ClusterNetworkConnect"
+    ],
+    "features": [
+      "ClusterNetworkConnect"
+    ],
+    "tests": [],
+    "test_count": 0
+  },
+  "egress_firewall": {
+    "file": "egress_firewall.go",
+    "controllers": [
+      "egressfirewall-zone-controller"
+    ],
+    "crds": [
+      "EgressFirewall"
+    ],
+    "features": [
+      "EgressFirewall"
+    ],
+    "tests": [
+      {
+        "type": "Describe",
+        "description": "Network Segmentation: Egress Firewall"
+      },
+      {
+        "type": "It",
+        "description": "Should validate the egress firewall policy functionality for allowed IP"
+      },
+      {
+        "type": "It",
+        "description": "Should validate the egress firewall policy functionality for allowed CIDR and port"
+      },
+      {
+        "type": "It",
+        "description": "Should validate the egress firewall allows inbound connections"
+      },
+      {
+        "type": "It",
+        "description": "Should validate the egress firewall doesn't affect internal connections"
+      },
+      {
+        "type": "It",
+        "description": "Should validate that egressfirewall supports DNS name in caps"
+      },
+      {
+        "type": "It",
+        "description": "Should validate that egressfirewall policy functionality for allowed DNS name"
+      },
+      {
+        "type": "Context",
+        "description": "with external containers"
+      },
+      {
+        "type": "Context",
+        "description": "with DNS name resolver"
+      }
+    ],
+    "test_count": 9
+  },
+  "egress_services": {
+    "file": "egress_services.go",
+    "controllers": [
+      "egressservice-cluster-controller",
+      "egressservice-node-controller"
+    ],
+    "crds": [
+      "EgressService"
+    ],
+    "features": [
+      "EgressService"
+    ],
+    "tests": [
+      {
+        "type": "Describe",
+        "description": "EgressService"
+      },
+      {
+        "type": "Describe",
+        "description": "Multiple Networks, external clients sharing ip"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate pods' egress is SNATed to the LB's ingress ip without selectors"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "[LGW] Should validate pods' egress uses node's IP when setting Network without SNAT"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate the egress SVC SNAT functionality against host-networked pods"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate pods' egress is SNATed to the LB's ingress ip with selectors"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate egress service has higher priority than EgressIP when not assigned to the same node"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate a node with a local ep is selected when ETP=Local"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "[LGW] Should validate ingress reply traffic uses the Network"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "[LGW] Should validate pods on different networks can reach different clients with same ip without SNAT"
+      }
+    ],
+    "test_count": 10
+  },
+  "egressip": {
+    "file": "egressip.go",
+    "controllers": [
+      "egressip-cluster-controller",
+      "egressip-zone-controller",
+      "egressip-node-controller"
+    ],
+    "crds": [
+      "EgressIP"
+    ],
+    "features": [
+      "EgressIP"
+    ],
+    "tests": [
+      {
+        "type": "Describe",
+        "description": "[OVN network] Using different methods to disable a node's availability for egress"
+      },
+      {
+        "type": "It",
+        "description": "[OVN network] Should validate the egress IP SNAT functionality against host-networked pods"
+      },
+      {
+        "type": "It",
+        "description": "Should validate the egress IP SNAT functionality for stateful-sets"
+      },
+      {
+        "type": "It",
+        "description": "Should validate egress IP logic when one pod is managed by more than one egressIP object"
+      },
+      {
+        "type": "It",
+        "description": "Should re-assign egress IPs when node readiness / reachability goes down/up"
+      },
+      {
+        "type": "It",
+        "description": "Should validate the egress IP functionality against remote hosts with egress firewall applied"
+      },
+      {
+        "type": "It",
+        "description": "of replies to egress IP packets that require fragmentation [LGW][IPv4]"
+      },
+      {
+        "type": "It",
+        "description": "[secondary-host-eip] Using different methods to disable a node or pod availability for egress"
+      },
+      {
+        "type": "It",
+        "description": "[secondary-host-eip] Multiple EgressIP objects and their Egress IP hosted on the same interface"
+      },
+      {
+        "type": "It",
+        "description": "[secondary-host-eip] uses VRF routing table if EIP assigned interface is VRF slave"
+      },
+      {
+        "type": "It",
+        "description": "[secondary-host-eip] should send address advertisements for EgressIP"
+      },
+      {
+        "type": "It",
+        "description": "[OVN network] multiple namespaces sharing a role primary network"
+      },
+      {
+        "type": "It",
+        "description": "Should handle EIP reassignment correctly on namespace and pod label updates, and EIP object updates"
+      },
+      {
+        "type": "It",
+        "description": "Should fail if egressip-mark annotation is present during EgressIP creation"
+      },
+      {
+        "type": "It",
+        "description": "Should fail if egressip-mark annotation is being added by a regular user"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate the egress IP functionality against remote hosts"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "[OVN network] multiple namespaces with different primary networks"
+      },
+      {
+        "type": "DescribeTableSubtree",
+        "description": "e2e egress IP validation"
+      }
+    ],
+    "test_count": 18
+  },
+  "egressqos": {
+    "file": "egressqos.go",
+    "controllers": [
+      "egressqos-zone-controller"
+    ],
+    "crds": [
+      "EgressQoS"
+    ],
+    "features": [
+      "EgressQoS"
+    ],
+    "tests": [
+      {
+        "type": "Describe",
+        "description": "e2e EgressQoS validation"
+      },
+      {
+        "type": "It",
+        "description": "Should deny resources with bad values"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate correct DSCP value on EgressQoS resource changes"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate correct DSCP value on pod labels changes"
+      }
+    ],
+    "test_count": 4
+  },
+  "external_gateways": {
+    "file": "external_gateways.go",
+    "controllers": [
+      "apbroute-zone-controller"
+    ],
+    "crds": [
+      "AdminPolicyBasedExternalRoute"
+    ],
+    "features": [
+      "ExternalGateway"
+    ],
+    "tests": [
+      {
+        "type": "Describe",
+        "description": "External Gateway"
+      },
+      {
+        "type": "Describe",
+        "description": "e2e non-vxlan external gateway and update validation"
+      },
+      {
+        "type": "Describe",
+        "description": "e2e ingress gateway traffic validation"
+      },
+      {
+        "type": "Describe",
+        "description": "e2e non-vxlan external gateway through a gateway pod"
+      },
+      {
+        "type": "Describe",
+        "description": "e2e multiple external gateway validation"
+      },
+      {
+        "type": "Describe",
+        "description": "e2e multiple external gateway stale conntrack entry deletion validation"
+      },
+      {
+        "type": "Describe",
+        "description": "e2e non-vxlan external gateway through an annotated gateway pod"
+      },
+      {
+        "type": "Describe",
+        "description": "e2e multiple external gateway validation"
+      },
+      {
+        "type": "Describe",
+        "description": "e2e non-vxlan external gateway through a gateway pod"
+      },
+      {
+        "type": "Describe",
+        "description": "e2e multiple external gateway validation"
+      },
+      {
+        "type": "Describe",
+        "description": "e2e multiple external gateway stale conntrack entry deletion validation"
+      },
+      {
+        "type": "Describe",
+        "description": "e2e non-vxlan external gateway through a dynamic hop"
+      },
+      {
+        "type": "Describe",
+        "description": "e2e multiple external gateway validation"
+      },
+      {
+        "type": "Describe",
+        "description": "e2e non-vxlan external gateway through a gateway pod"
+      },
+      {
+        "type": "Describe",
+        "description": "e2e multiple external gateway stale conntrack entry deletion validation"
+      },
+      {
+        "type": "It",
+        "description": "Should validate connectivity without vxlan before and after updating the namespace annotation to a new external gateway"
+      },
+      {
+        "type": "It",
+        "description": "Should validate ingress connectivity from an external gateway"
+      },
+      {
+        "type": "It",
+        "description": "Should update the status of a successful and failed CRs"
+      },
+      {
+        "type": "Context",
+        "description": "With annotations"
+      },
+      {
+        "type": "Context",
+        "description": "BFD"
+      },
+      {
+        "type": "Context",
+        "description": "With Admin Policy Based External Route CRs"
+      },
+      {
+        "type": "Context",
+        "description": "BFD"
+      },
+      {
+        "type": "Context",
+        "description": "When migrating from Annotations to Admin Policy Based External Route CRs"
+      },
+      {
+        "type": "Context",
+        "description": "When validating the Admin Policy Based External Route status"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate ICMP connectivity to an external gateway's loopback address via a pod with external gateway CR"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate TCP/UDP connectivity to an external gateway's loopback address via a pod with external gateway annotations enabled"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate ICMP connectivity to multiple external gateways for an ECMP scenario"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate TCP/UDP connectivity to multiple external gateways for a UDP / TCP scenario"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Namespace annotation: Should validate conntrack entry deletion for TCP/UDP traffic via multiple external gateways a.k.a ECMP routes"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "ExternalGWPod annotation: Should validate conntrack entry deletion for TCP/UDP traffic via multiple external gateways a.k.a ECMP routes"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate ICMP connectivity to an external gateway's loopback address via a pod with external gateway annotations enabled"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate TCP/UDP connectivity to an external gateway's loopback address via a pod with external gateway annotations enabled"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate ICMP connectivity to multiple external gateways for an ECMP scenario"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate TCP/UDP connectivity to multiple external gateways for a UDP / TCP scenario"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate ICMP connectivity to an external gateway's loopback address via a gateway pod"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate TCP/UDP connectivity to an external gateway's loopback address via a gateway pod"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate TCP/UDP connectivity even after MAC change (gateway migration) for egress"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate ICMP connectivity to multiple external gateways for an ECMP scenario"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate TCP/UDP connectivity to multiple external gateways for a UDP / TCP scenario"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Static Hop: Should validate conntrack entry deletion for TCP/UDP traffic via multiple external gateways a.k.a ECMP routes"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Dynamic Hop: Should validate conntrack entry deletion for TCP/UDP traffic via multiple external gateways a.k.a ECMP routes"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate ICMP connectivity to an external gateway's loopback address via a pod with dynamic hop"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate TCP/UDP connectivity to an external gateway's loopback address via a pod with a dynamic hop"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate ICMP connectivity to multiple external gateways for an ECMP scenario"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate TCP/UDP connectivity to multiple external gateways for a UDP / TCP scenario"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate ICMP connectivity to an external gateway's loopback address via a pod with external gateway annotations and a policy CR and after the annotations are removed"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Should validate TCP/UDP connectivity to an external gateway's loopback "
+      },
+      {
+        "type": "DescribeTable",
+        "description": "Namespace annotation: Should validate conntrack entry remains unchanged when deleting the annotation in the namespace while the CR static hop still references the same namespace in the policy"
+      },
+      {
+        "type": "DescribeTable",
+        "description": "ExternalGWPod annotation: Should validate conntrack entry remains unchanged when deleting the annotation in the pods while the CR dynamic hop still "
+      }
+    ],
+    "test_count": 49
+  }
+}

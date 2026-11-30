@@ -1,0 +1,119 @@
+# ============================================================================
+# OVN-Kubernetes Test and Documentation Metadata
+# ============================================================================
+# Description: Auto-generated RDF triples from test and documentation analysis
+# Generated: Week 29 (Documentation & Test Parsing Phase)
+# Sources: test_metadata.json, doc_metadata.json
+# ============================================================================
+# This file contains:
+# - ovnk:hasE2ETest (controller → test file)
+# - ovnk:hasDocumentation (controller → documentation)
+# - Test metadata: testCount, testFile
+# - Doc metadata: docStatus, wordCount, lastUpdated, hasDiagrams, hasExamples
+# ============================================================================
+
+@prefix ctrl: <http://ovn-kubernetes.io/ontology/controller#> .
+@prefix ovnk: <http://ovn-kubernetes.io/ontology#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ctrl:admin-network-policy-cluster-controller ovnk:hasE2ETest ovnk:test_admin_network_policy .
+
+ctrl:admin-network-policy-zone-controller ovnk:hasE2ETest ovnk:test_admin_network_policy .
+
+ctrl:apbroute-zone-controller ovnk:hasE2ETest ovnk:test_external_gateways .
+
+ctrl:clusternetworkconnect-cluster-controller ovnk:hasDocumentation ovnk:doc_networkconnect-cluster ;
+    ovnk:hasE2ETest ovnk:test_cluster_network_connect .
+
+ctrl:clusteruserdefinednetwork-cluster-controller ovnk:hasDocumentation ovnk:doc_userdefinednetwork-cluster .
+
+ctrl:egressfirewall-zone-controller ovnk:hasE2ETest ovnk:test_egress_firewall .
+
+ctrl:egressip-cluster-controller ovnk:hasDocumentation ovnk:doc_egressip-cluster ;
+    ovnk:hasE2ETest ovnk:test_egressip .
+
+ctrl:egressip-node-controller ovnk:hasE2ETest ovnk:test_egressip .
+
+ctrl:egressip-zone-controller ovnk:hasE2ETest ovnk:test_egressip .
+
+ctrl:egressqos-zone-controller ovnk:hasE2ETest ovnk:test_egressqos .
+
+ctrl:egressservice-cluster-controller ovnk:hasDocumentation ovnk:doc_egressservice-cluster ;
+    ovnk:hasE2ETest ovnk:test_egress_services .
+
+ctrl:egressservice-node-controller ovnk:hasE2ETest ovnk:test_egress_services .
+
+ctrl:networkconnect-zone-controller ovnk:hasE2ETest ovnk:test_cluster_network_connect .
+
+ovnk:doc_egressip-cluster a ovnk:Documentation ;
+    rdfs:label "Documentation: egressip-cluster" ;
+    ovnk:docFile "docs/controllers/cluster-manager/egressip-cluster.md" ;
+    ovnk:docStatus "Draft" ;
+    ovnk:hasDiagrams true ;
+    ovnk:hasExamples true ;
+    ovnk:lastUpdated "2026-04-16" ;
+    ovnk:wordCount 4700 .
+
+ovnk:doc_egressservice-cluster a ovnk:Documentation ;
+    rdfs:label "Documentation: egressservice-cluster" ;
+    ovnk:docFile "docs/controllers/cluster-manager/egressservice-cluster.md" ;
+    ovnk:docStatus "Draft" ;
+    ovnk:hasDiagrams true ;
+    ovnk:hasExamples true ;
+    ovnk:lastUpdated "2026-04-16" ;
+    ovnk:wordCount 4682 .
+
+ovnk:doc_networkconnect-cluster a ovnk:Documentation ;
+    rdfs:label "Documentation: networkconnect-cluster" ;
+    ovnk:docFile "docs/controllers/cluster-manager/networkconnect-cluster.md" ;
+    ovnk:docStatus "Complete" ;
+    ovnk:hasDiagrams true ;
+    ovnk:hasExamples true ;
+    ovnk:lastUpdated "2026-04-16" ;
+    ovnk:wordCount 5836 .
+
+ovnk:doc_userdefinednetwork-cluster a ovnk:Documentation ;
+    rdfs:label "Documentation: userdefinednetwork-cluster" ;
+    ovnk:docFile "docs/controllers/cluster-manager/userdefinednetwork-cluster.md" ;
+    ovnk:docStatus "Complete" ;
+    ovnk:hasDiagrams true ;
+    ovnk:hasExamples true ;
+    ovnk:lastUpdated "2026-04-16" ;
+    ovnk:wordCount 7918 .
+
+ovnk:test_egress_firewall a ovnk:E2ETest ;
+    rdfs:label "E2E Test: egress_firewall.go" ;
+    ovnk:testCount 9 ;
+    ovnk:testFile "egress_firewall.go" .
+
+ovnk:test_egressqos a ovnk:E2ETest ;
+    rdfs:label "E2E Test: egressqos.go" ;
+    ovnk:testCount 4 ;
+    ovnk:testFile "egressqos.go" .
+
+ovnk:test_external_gateways a ovnk:E2ETest ;
+    rdfs:label "E2E Test: external_gateways.go" ;
+    ovnk:testCount 49 ;
+    ovnk:testFile "external_gateways.go" .
+
+ovnk:test_admin_network_policy a ovnk:E2ETest ;
+    rdfs:label "E2E Test: admin_network_policy.go" ;
+    ovnk:testCount 0 ;
+    ovnk:testFile "admin_network_policy.go" .
+
+ovnk:test_cluster_network_connect a ovnk:E2ETest ;
+    rdfs:label "E2E Test: cluster_network_connect.go" ;
+    ovnk:testCount 0 ;
+    ovnk:testFile "cluster_network_connect.go" .
+
+ovnk:test_egress_services a ovnk:E2ETest ;
+    rdfs:label "E2E Test: egress_services.go" ;
+    ovnk:testCount 10 ;
+    ovnk:testFile "egress_services.go" .
+
+ovnk:test_egressip a ovnk:E2ETest ;
+    rdfs:label "E2E Test: egressip.go" ;
+    ovnk:testCount 18 ;
+    ovnk:testFile "egressip.go" .
+

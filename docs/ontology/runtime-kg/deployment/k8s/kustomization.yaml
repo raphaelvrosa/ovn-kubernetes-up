@@ -1,0 +1,44 @@
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: ovn-kubernetes
+
+resources:
+  - validation-rbac.yaml
+  - validation-configmap.yaml
+  - neo4j-secret.yaml
+  - validation-cronjob.yaml
+  - validation-servicemonitor.yaml
+  - validation-prometheusrule.yaml
+  - grafana-dashboard.yaml
+
+# Common labels applied to all resources
+commonLabels:
+  app.kubernetes.io/name: ovnk-validator
+  app.kubernetes.io/component: validation
+  app.kubernetes.io/part-of: ovn-kubernetes
+
+# ConfigMap generator (alternative to validation-configmap.yaml)
+# configMapGenerator:
+# - name: validation-queries
+#   files:
+#   - validation-config.json
+
+# Secret generator (alternative to neo4j-secret.yaml)
+# secretGenerator:
+# - name: neo4j-credentials
+#   literals:
+#   - password=your-neo4j-password
+
+# Images - override image tag
+images:
+- name: quay.io/ovn-kubernetes/validation-runner
+  newTag: v1.0.0
+
+# Patches - customize for your environment
+# patches:
+# - path: cronjob-schedule-patch.yaml
+#   target:
+#     kind: CronJob
+#     name: ovnk-validation

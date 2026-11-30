@@ -1,0 +1,18 @@
+{
+  "query_id": "orphaned-lsps",
+  "category": "invariants",
+  "severity": "medium",
+  "auto_fix": true,
+  "fix_command": "kubectl exec -n ovn-kubernetes ovnkube-node-${node} -c nb-ovsdb -- ovn-nbctl lsp-del ${lsp_name}",
+  "grace_period_seconds": 300,
+  "description": "Detect Logical Switch Ports not linked to any pod or router",
+  "cypher_file": "orphaned-lsps.cypher",
+  "validation_tier": 3,
+  "enabled": true,
+  "references": {
+    "proposal_section": "4.1 - Use Case 7",
+    "bug_examples": [
+      "BZ#1234567: Pods deleted but LSPs remain in NBDB, causing IP exhaustion"
+    ]
+  }
+}

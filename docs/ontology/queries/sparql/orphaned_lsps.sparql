@@ -1,0 +1,19 @@
+# Orphaned Logical Switch Ports
+# LSPs not mapped to any pod (potential resource leak)
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+
+SELECT ?lsp ?name
+WHERE {
+    ?lsp a ovnk:LogicalSwitchPort ;
+         ovnk:name ?name .
+
+    FILTER NOT EXISTS {
+        ?pod ovnk:mappedTo ?lsp .
+    }
+
+    # Exclude router ports and special ports
+    FILTER(!CONTAINS(?name, "stor-"))
+    FILTER(!CONTAINS(?name, "jtor-"))
+    FILTER(!CONTAINS(?name, "tstor-"))
+}

@@ -1,0 +1,29 @@
+# Basic UserDefinedNetwork: Layer3 Primary Network
+# Complexity: Basic
+# Scenario: Simple secondary network for multi-tenancy
+# Use Case: Isolated network for specific tenant
+
+apiVersion: k8s.ovn.org/v1
+kind: UserDefinedNetwork
+metadata:
+  name: tenant-a-network
+  namespace: tenant-a
+spec:
+  topology: Layer3
+
+  layer3:
+    role: Primary
+    subnets:
+    - cidr: "10.100.0.0/16"
+      hostSubnet: 24  # Each node gets /24
+
+# Expected Result:
+# - All pods in 'tenant-a' namespace automatically attached
+# - Node 1 pods: 10.100.0.0/24
+# - Node 2 pods: 10.100.1.0/24
+# - Layer 3 routing between nodes via Geneve tunnels
+
+# Verification:
+# kubectl get userdefinednetwork -n tenant-a
+# kubectl get pods -n tenant-a -o wide
+# # Check pod IPs are from 10.100.0.0/16 range

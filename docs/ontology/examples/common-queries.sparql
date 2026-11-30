@@ -1,0 +1,853 @@
+# ============================================================================
+# OVN-Kubernetes Ontology - Common SPARQL Queries
+# ============================================================================
+# Description: Example SPARQL queries for querying the ontology
+# Version: 1.1.0
+# Date: 2026-05-05
+# ============================================================================
+
+# Prerequisites:
+# - Load all ontology files into SPARQL endpoint (Apache Jena Fuseki or rdflib)
+# - Files: base.ttl, controller.ttl, crd.ttl, ovn.ttl, traffic-flow.ttl
+
+# ============================================================================
+# SECTION 1: Controller Queries
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# Query 1.1: List All Controllers by Type
+# ----------------------------------------------------------------------------
+# Description: Get all controllers grouped by type (Cluster, Zone, Node)
+# Use Case: Understand controller distribution across deployment tiers
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?type ?controller ?label WHERE {
+    ?controller a ?type .
+    ?type rdfs:subClassOf ovnk:Controller .
+    ?controller rdfs:label ?label .
+}
+ORDER BY ?type ?label
+
+# Expected Results:
+# - 9 ClusterControllers (cluster-manager deployment)
+# - 12 ZoneControllers (master deployment)
+# - 5 NodeControllers (node deployment)
+
+# ----------------------------------------------------------------------------
+# Query 1.2: Which Controllers Watch a Specific CRD?
+# ----------------------------------------------------------------------------
+# Description: Find all controllers that watch EgressIP CRD
+# Use Case: Understand which controllers react to EgressIP changes
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX crd: <http://ovn-kubernetes.io/ontology/crd#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?controller ?label ?location WHERE {
+    ?controller ovnk:watches crd:EgressIP .
+    ?controller rdfs:label ?label .
+    ?controller ovnk:location ?location .
+}
+
+# Expected Results:
+# - egressip-cluster-controller (location: cluster-manager)
+# - egressip-zone-controller (location: master)
+# - egressip-node-controller (location: node)
+
+# ----------------------------------------------------------------------------
+# Query 1.3: What OVN Resources Does a Controller Create?
+# ----------------------------------------------------------------------------
+# Description: List all OVN resources created by egressip-zone-controller
+# Use Case: Understand OVN resource lifecycle for a controller
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX ctrl: <http://ovn-kubernetes.io/ontology/controller#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?resource ?label WHERE {
+    ctrl:egressip-zone-controller ovnk:creates ?resource .
+    ?resource rdfs:label ?label .
+}
+
+# Expected Results:
+# - NAT (EgressIP SNAT rules)
+# - Logical_Router (gateway router modifications)
+
+# ----------------------------------------------------------------------------
+# Query 1.4: Controller Dependency Graph
+# ----------------------------------------------------------------------------
+# Description: Find all dependencies for zone controllers
+# Use Case: Understand controller initialization order
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?controller ?dependency ?depLabel WHERE {
+    ?controller a ovnk:ZoneController .
+    ?controller ovnk:dependsOn ?dependency .
+    ?dependency rdfs:label ?depLabel .
+}
+
+# Expected Results:
+# - All zone controllers depend on watch-factory and nbdb-client
+
+# ----------------------------------------------------------------------------
+# Query 1.5: Controller Management Hierarchy
+# ----------------------------------------------------------------------------
+# Description: Find which zone controllers are managed by cluster controllers
+# Use Case: Understand cluster-to-zone controller coordination
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?clusterController ?zoneController ?zoneLabel WHERE {
+    ?clusterController a ovnk:ClusterController .
+    ?clusterController ovnk:manages ?zoneController .
+    ?zoneController a ovnk:ZoneController .
+    ?zoneController rdfs:label ?zoneLabel .
+}
+
+# Expected Results:
+# - egressip-cluster-controller manages egressip-zone-controller
+# - clusteruserdefinednetwork-cluster-controller manages clusteruserdefinednetwork-zone-controller
+
+# ============================================================================
+# SECTION 2: CRD Queries
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# Query 2.1: List All CRDs by API Version
+# ----------------------------------------------------------------------------
+# Description: Get all CRDs grouped by stability (v1 stable vs v1alpha1)
+# Use Case: Identify alpha/beta CRDs that may change
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?crd ?label ?apiVersion ?stability WHERE {
+    ?crd a ovnk:CRD .
+    ?crd rdfs:label ?label .
+    ?crd ovnk:apiVersion ?apiVersion .
+    ?crd ovnk:stability ?stability .
+}
+ORDER BY ?apiVersion ?label
+
+# Expected Results:
+# - 10 CRDs with apiVersion "k8s.ovn.org/v1" and stability "stable"
+# - 1 CRD with apiVersion "k8s.ovn.org/v1alpha1" (NetworkQoS)
+
+# ----------------------------------------------------------------------------
+# Query 2.2: Find Alpha/Beta CRDs (Unstable APIs)
+# ----------------------------------------------------------------------------
+# Description: Get all CRDs that are not yet stable
+# Use Case: Identify CRDs that should not be used in production
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?crd ?label ?stability WHERE {
+    ?crd a ovnk:CRD .
+    ?crd rdfs:label ?label .
+    ?crd ovnk:stability ?stability .
+    FILTER(?stability != "stable")
+}
+
+# Expected Results:
+# - NetworkQoS (stability: alpha)
+
+# ----------------------------------------------------------------------------
+# Query 2.3: CRD Cross-References
+# ----------------------------------------------------------------------------
+# Description: Find CRDs that reference other CRDs
+# Use Case: Understand CRD dependencies
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?crd ?label ?refCrd ?refLabel WHERE {
+    ?crd ovnk:references ?refCrd .
+    ?crd rdfs:label ?label .
+    ?refCrd rdfs:label ?refLabel .
+}
+
+# Expected Results:
+# - ClusterNetworkConnect references ClusterUserDefinedNetwork
+# - VTEP references ClusterUserDefinedNetwork
+# - RouteAdvertisements references EgressIP
+
+# ----------------------------------------------------------------------------
+# Query 2.4: Egress Priority Hierarchy
+# ----------------------------------------------------------------------------
+# Description: Get all egress CRDs ordered by priority (higher wins)
+# Use Case: Understand which egress rule takes precedence
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?crd ?label ?priority WHERE {
+    ?crd a ovnk:EgressCRD .
+    ?crd rdfs:label ?label .
+    OPTIONAL { ?crd ovnk:priority ?priority }
+}
+ORDER BY DESC(?priority)
+
+# Expected Results:
+# - EgressService (priority 125) - highest
+# - EgressIP (priority 120)
+# - EgressFirewall, EgressQoS (no explicit priority, implicit 100)
+
+# ----------------------------------------------------------------------------
+# Query 2.5: CRD Fields and Validations
+# ----------------------------------------------------------------------------
+# Description: Get all fields and validation rules for EgressIP
+# Use Case: Generate API reference documentation
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX crd: <http://ovn-kubernetes.io/ontology/crd#>
+
+SELECT ?field ?validation WHERE {
+    crd:EgressIP ovnk:hasField ?field .
+    OPTIONAL { crd:EgressIP ovnk:validates ?validation }
+}
+
+# Expected Results:
+# - Fields: spec.egressIPs, spec.namespaceSelector, spec.podSelector, status.items
+# - Validations: "egressIPs must be valid IPv4/IPv6 addresses", "at least one selector required"
+
+# ============================================================================
+# SECTION 3: OVN Resource Queries
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# Query 3.1: List All OVN Resource Types
+# ----------------------------------------------------------------------------
+# Description: Get all NBDB and SBDB resource types
+# Use Case: Understand OVN resource catalog
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?resource ?label ?table ?dbType WHERE {
+    ?resource a ?dbType .
+    {?dbType rdfs:subClassOf ovnk:NBDBResource} UNION {?dbType rdfs:subClassOf ovnk:SBDBResource} .
+    ?resource rdfs:label ?label .
+    ?resource ovnk:ovsdbTable ?table .
+}
+ORDER BY ?dbType ?label
+
+# Expected Results:
+# - ~25 NBDB resources (Logical_Switch, Logical_Router, ACL, etc.)
+# - ~10 SBDB resources (Port_Binding, Chassis, Logical_Flow, etc.)
+
+# ----------------------------------------------------------------------------
+# Query 3.2: Resource Attachment Relationships
+# ----------------------------------------------------------------------------
+# Description: Find what resources are attached to NodeSwitch
+# Use Case: Understand switch topology
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX ovn: <http://ovn-kubernetes.io/ontology/ovn#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?resource ?label WHERE {
+    ?resource ovnk:attachedTo ovn:NodeSwitch .
+    ?resource rdfs:label ?label .
+}
+
+# Expected Results:
+# - PodLogicalSwitchPort
+# - RouterToSwitchPort
+# - ServiceLoadBalancer
+# - EgressFirewallACL
+# - EgressQoSRule
+
+# ----------------------------------------------------------------------------
+# Query 3.3: NAT Rule Types and Priorities
+# ----------------------------------------------------------------------------
+# Description: Get all NAT rule types ordered by priority
+# Use Case: Understand SNAT/DNAT precedence
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?nat ?label ?priority WHERE {
+    ?nat a ovnk:NAT .
+    ?nat rdfs:label ?label .
+    OPTIONAL { ?nat ovnk:priority ?priority }
+}
+ORDER BY DESC(?priority)
+
+# Expected Results:
+# - EgressServiceSNAT (priority 125)
+# - EgressIPSNAT (priority 120)
+# - SNAT (priority 100)
+# - DNAT (no priority field)
+
+# ----------------------------------------------------------------------------
+# Query 3.4: ACL Types and Match Expressions
+# ----------------------------------------------------------------------------
+# Description: Get all ACL types with example match expressions
+# Use Case: Understand OVN ACL patterns
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?acl ?label ?matchExpression WHERE {
+    ?acl a ovnk:ACL .
+    ?acl rdfs:label ?label .
+    OPTIONAL { ?acl ovnk:matchExpression ?matchExpression }
+}
+
+# Expected Results:
+# - EgressFirewallACL (match: "ip4.dst == 10.0.0.0/8")
+# - NetworkPolicyACL (match: "inport == @pg_namespace_default")
+# - AdminNetworkPolicyACL (priority-based)
+# - DefaultDenyACL (low-priority deny)
+
+# ----------------------------------------------------------------------------
+# Query 3.5: Logical Switch and Router Types
+# ----------------------------------------------------------------------------
+# Description: Get all switch and router types with descriptions
+# Use Case: Understand OVN logical topology
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?type ?resource ?label ?comment WHERE {
+    {?resource a ovnk:LogicalSwitch} UNION {?resource a ovnk:LogicalRouter} .
+    ?resource a ?type .
+    ?resource rdfs:label ?label .
+    ?resource rdfs:comment ?comment .
+}
+
+# Expected Results:
+# Switches:
+# - NodeSwitch (per-node pod switch)
+# - JoinSwitch (GR ↔ ClusterRouter)
+# - TransitSwitch (inter-zone)
+# - UDNSwitch (user-defined networks)
+# Routers:
+# - ClusterRouter (distributed cluster-wide)
+# - GatewayRouter (per-node external)
+# - TransitRouter (per-zone interconnect)
+# - UDNRouter (user-defined Layer3)
+
+# ============================================================================
+# SECTION 4: Traffic Flow Queries
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# Query 4.1: List All Traffic Flows by Category
+# ----------------------------------------------------------------------------
+# Description: Get all traffic flows grouped by type
+# Use Case: Understand traffic flow catalog
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?flowType ?flow ?label WHERE {
+    ?flow a ?flowType .
+    ?flowType rdfs:subClassOf ovnk:TrafficFlow .
+    ?flow rdfs:label ?label .
+}
+ORDER BY ?flowType ?label
+
+# Expected Results:
+# - 9 PodTraffic flows
+# - 5 ServiceTraffic flows
+# - 5 EgressTraffic flows
+# - 4 IngressTraffic flows
+
+# ----------------------------------------------------------------------------
+# Query 4.2: Flows by Latency (Performance Analysis)
+# ----------------------------------------------------------------------------
+# Description: Get all flows with latency > 1000µs (1ms)
+# Use Case: Identify slow traffic paths
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?flow ?label ?latency WHERE {
+    ?flow a ovnk:TrafficFlow .
+    ?flow rdfs:label ?label .
+    ?flow ovnk:latency ?latency .
+    FILTER(?latency > 1000.0)
+}
+ORDER BY DESC(?latency)
+
+# Expected Results:
+# - pod-deletion (30400µs = 30s grace period + cleanup)
+# - egressip-allocation (5000µs = 5s CR creation to NAT programmed)
+# - egressip-cross-node (2100µs = cross-node redirect + SNAT)
+
+# ----------------------------------------------------------------------------
+# Query 4.3: Which Flows Use a Specific OVN Resource?
+# ----------------------------------------------------------------------------
+# Description: Find all traffic flows that use ClusterRouter
+# Use Case: Understand router impact on traffic
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX ovn: <http://ovn-kubernetes.io/ontology/ovn#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?flow ?label WHERE {
+    ?flow ovnk:flowsThrough ovn:ClusterRouter .
+    ?flow rdfs:label ?label .
+}
+
+# Expected Results:
+# - clusterip-cross-node (inter-node service traffic)
+# - egressip-cross-node (egress redirect)
+# - pod-to-pod-cross-node-same-zone
+# - pod-to-pod-cross-zone
+
+# ----------------------------------------------------------------------------
+# Query 4.4: Which Controllers Are Involved in a Flow?
+# ----------------------------------------------------------------------------
+# Description: Find all controllers involved in pod-creation flow
+# Use Case: Understand controller coordination for pod lifecycle
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX flow: <http://ovn-kubernetes.io/ontology/flow#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?controller ?label WHERE {
+    flow:pod-creation ovnk:involves ?controller .
+    ?controller rdfs:label ?label .
+}
+
+# Expected Results:
+# - pod-zone-controller (creates LSP)
+# - cni-node-controller (veth setup)
+
+# ----------------------------------------------------------------------------
+# Query 4.5: End-to-End Flow Analysis
+# ----------------------------------------------------------------------------
+# Description: Get complete flow details (source, destination, resources, controllers)
+# Use Case: Generate flow diagram documentation
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX flow: <http://ovn-kubernetes.io/ontology/flow#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?source ?destination ?latency ?resource ?controller WHERE {
+    flow:clusterip-cross-node ovnk:hasSource ?source .
+    flow:clusterip-cross-node ovnk:hasDestination ?destination .
+    flow:clusterip-cross-node ovnk:latency ?latency .
+    OPTIONAL { flow:clusterip-cross-node ovnk:flowsThrough ?resource }
+    OPTIONAL { flow:clusterip-cross-node ovnk:involves ?controller }
+}
+
+# Expected Results:
+# - Source: "Client pod"
+# - Destination: "Backend pod (different node)"
+# - Latency: 100.0µs
+# - Resources: NodeSwitch, ServiceLoadBalancer, ClusterRouter
+# - Controllers: (none for data plane flow)
+
+# ----------------------------------------------------------------------------
+# Query 4.6: Same-Node vs Cross-Node Performance Comparison
+# ----------------------------------------------------------------------------
+# Description: Compare latency of same-node vs cross-node pod traffic
+# Use Case: Quantify cross-node overhead
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX flow: <http://ovn-kubernetes.io/ontology/flow#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?flow ?label ?latency WHERE {
+    VALUES ?flow {flow:pod-to-pod-same-node flow:pod-to-pod-cross-node-same-zone flow:pod-to-pod-cross-zone}
+    ?flow rdfs:label ?label .
+    ?flow ovnk:latency ?latency .
+}
+ORDER BY ?latency
+
+# Expected Results:
+# - same-node: 30µs
+# - cross-node-same-zone: 100µs (3.3x overhead)
+# - cross-zone: 500µs (16.7x overhead)
+
+# ============================================================================
+# SECTION 5: Cross-Domain Queries (Controllers + CRDs + OVN + Flows)
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# Query 5.1: Complete CRD Lifecycle Chain
+# ----------------------------------------------------------------------------
+# Description: For a given CRD, find all controllers, OVN resources, and flows
+# Use Case: Generate comprehensive CRD documentation
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX crd: <http://ovn-kubernetes.io/ontology/crd#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT DISTINCT ?controller ?ovnResource ?flow WHERE {
+    ?controller ovnk:watches crd:EgressIP .
+    OPTIONAL { ?controller ovnk:creates ?ovnResource }
+    OPTIONAL { ?flow ovnk:involves crd:EgressIP }
+}
+
+# Expected Results:
+# Controllers: egressip-cluster-controller, egressip-zone-controller, egressip-node-controller
+# OVN Resources: NAT (EgressIPSNAT)
+# Flows: egressip-allocation, egressip-same-node, egressip-cross-node
+
+# ----------------------------------------------------------------------------
+# Query 5.2: Resource Creation Chain
+# ----------------------------------------------------------------------------
+# Description: Trace which controllers create resources used by a flow
+# Use Case: Understand resource provisioning for traffic flow
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX flow: <http://ovn-kubernetes.io/ontology/flow#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?controller ?resource ?resourceLabel WHERE {
+    flow:clusterip-cross-node ovnk:flowsThrough ?resource .
+    ?resource rdfs:label ?resourceLabel .
+    ?controller ovnk:creates ?resource .
+}
+
+# Expected Results:
+# - service-zone-controller creates ServiceLoadBalancer
+# - node-zone-controller creates NodeSwitch, ClusterRouter
+
+# ----------------------------------------------------------------------------
+# Query 5.3: Find Missing Test Coverage
+# ----------------------------------------------------------------------------
+# Description: Find controllers with no E2E tests
+# Use Case: Identify testing gaps
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?controller ?label WHERE {
+    ?controller a ovnk:Controller .
+    ?controller rdfs:label ?label .
+    FILTER NOT EXISTS { ?controller ovnk:hasE2ETest ?test }
+}
+
+# Note: Updated with test metadata in Week 32 (UDN documentation)
+# Expected Results: Controllers without E2E test coverage
+
+# ----------------------------------------------------------------------------
+# Query 5.4: CRD Stability and Controller Count
+# ----------------------------------------------------------------------------
+# Description: For each CRD, count how many controllers watch it and check stability
+# Use Case: Identify heavily-used vs lightly-used CRDs
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?crd ?label ?stability (COUNT(?controller) AS ?controllerCount) WHERE {
+    ?crd a ovnk:CRD .
+    ?crd rdfs:label ?label .
+    ?crd ovnk:stability ?stability .
+    ?controller ovnk:watches ?crd .
+}
+GROUP BY ?crd ?label ?stability
+ORDER BY DESC(?controllerCount)
+
+# Expected Results:
+# - EgressIP: 3 controllers (cluster, zone, node)
+# - UserDefinedNetwork: 1 controller (zone)
+# - NetworkQoS: 1 controller (zone), stability=alpha
+
+# ----------------------------------------------------------------------------
+# Query 5.5: Priority Conflict Detection
+# ----------------------------------------------------------------------------
+# Description: Find multiple egress CRDs that could apply to same pod
+# Use Case: Validate no priority conflicts in egress configuration
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?crd ?label ?priority WHERE {
+    ?crd a ovnk:EgressCRD .
+    ?crd rdfs:label ?label .
+    ?crd ovnk:priority ?priority .
+}
+ORDER BY DESC(?priority)
+
+# Expected Results:
+# - EgressService (125) always wins over EgressIP (120)
+# - No conflicts: priorities are explicitly ordered
+
+# ----------------------------------------------------------------------------
+# Query 5.6: UDN Controllers Test Coverage Summary
+# ----------------------------------------------------------------------------
+# Description: Get test coverage metrics for UDN controllers
+# Use Case: Compare test coverage across UDN topologies
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX ctrl: <http://ovn-kubernetes.io/ontology/controller#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?controller ?label ?topology ?testCoverage ?unitTestLines ?e2eTestLines WHERE {
+    VALUES ?controller {ctrl:layer2-udn-network-controller ctrl:layer3-udn-network-controller ctrl:localnet-udn-network-controller}
+    ?controller rdfs:label ?label .
+    ?controller ovnk:topology ?topology .
+    ?controller ovnk:testCoverage ?testCoverage .
+    ?controller ovnk:unitTestLines ?unitTestLines .
+    ?controller ovnk:e2eTestLines ?e2eTestLines .
+}
+ORDER BY DESC(?testCoverage)
+
+# Expected Results:
+# - Layer3 UDN: 78% coverage (1,433 unit test lines, 4,878 E2E lines)
+# - Layer2 UDN: 75% coverage (1,251 unit test lines, 4,878 E2E lines)
+# - Localnet UDN: 70% coverage (247 unit test lines, 348 E2E lines)
+
+# ----------------------------------------------------------------------------
+# Query 5.7: Controllers with Complete Documentation
+# ----------------------------------------------------------------------------
+# Description: Find controllers with full documentation (controller doc + traffic flows + examples)
+# Use Case: Identify documentation completeness
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?controller ?label ?controllerDoc ?trafficFlowDoc (COUNT(DISTINCT ?example) AS ?exampleCount) WHERE {
+    ?controller a ovnk:Controller .
+    ?controller rdfs:label ?label .
+    ?controller ovnk:hasDocumentation ?controllerDoc .
+    OPTIONAL { ?controller ovnk:hasTrafficFlowDocumentation ?trafficFlowDoc }
+    OPTIONAL { ?controller ovnk:hasExample ?example }
+}
+GROUP BY ?controller ?label ?controllerDoc ?trafficFlowDoc
+HAVING (?exampleCount > 0)
+ORDER BY DESC(?exampleCount)
+
+# Expected Results:
+# - Layer2 UDN: 2 examples (layer2-basic-nad, layer2-with-persistent-ips)
+# - Layer3 UDN: 2 examples (layer3-basic-nad, layer3-primary-udn)
+# - Localnet UDN: 2 examples (localnet-basic-nad, localnet-external-ipam)
+
+# ============================================================================
+# SECTION 6: Documentation Generation Queries
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# Query 6.1: Generate Controller Reference Table
+# ----------------------------------------------------------------------------
+# Description: Get all controller metadata for reference documentation
+# Use Case: Auto-generate controller catalog table
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+
+SELECT ?controller ?label ?location ?namespace ?definition WHERE {
+    ?controller a ovnk:Controller .
+    ?controller rdfs:label ?label .
+    ?controller ovnk:location ?location .
+    ?controller ovnk:namespace ?namespace .
+    OPTIONAL { ?controller skos:definition ?definition }
+}
+ORDER BY ?location ?label
+
+# Output Format: Markdown table
+# | Controller | Location | Namespace | Description |
+# |------------|----------|-----------|-------------|
+
+# ----------------------------------------------------------------------------
+# Query 6.2: Generate CRD API Reference
+# ----------------------------------------------------------------------------
+# Description: Get all CRD metadata for API documentation
+# Use Case: Auto-generate CRD reference pages
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+
+SELECT ?crd ?label ?kind ?apiVersion ?scope ?definition ?example WHERE {
+    ?crd a ovnk:CRD .
+    ?crd rdfs:label ?label .
+    ?crd ovnk:kind ?kind .
+    ?crd ovnk:apiVersion ?apiVersion .
+    ?crd ovnk:scope ?scope .
+    OPTIONAL { ?crd skos:definition ?definition }
+    OPTIONAL { ?crd skos:example ?example }
+}
+ORDER BY ?apiVersion ?kind
+
+# ----------------------------------------------------------------------------
+# Query 6.3: Generate Traffic Flow Diagram Data
+# ----------------------------------------------------------------------------
+# Description: Get flow topology for diagram generation
+# Use Case: Auto-generate Mermaid/Graphviz diagrams
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX flow: <http://ovn-kubernetes.io/ontology/flow#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?flow ?source ?destination ?resource ?latency WHERE {
+    VALUES ?flow {flow:clusterip-cross-node}
+    ?flow ovnk:hasSource ?source .
+    ?flow ovnk:hasDestination ?destination .
+    ?flow ovnk:flowsThrough ?resource .
+    ?flow ovnk:latency ?latency .
+    ?resource rdfs:label ?resourceLabel .
+}
+
+# Output: Mermaid flowchart syntax
+# graph LR
+#   A[Client pod] -->|DNAT| B[ServiceLoadBalancer]
+#   B --> C[ClusterRouter]
+#   C --> D[Backend pod]
+
+# ============================================================================
+# SECTION 7: Validation Queries (Completeness Checks)
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# Query 7.1: Controllers Without OVSDB Operations
+# ----------------------------------------------------------------------------
+# Description: Find controllers that watch CRDs but don't create/modify/delete OVN resources
+# Use Case: Identify potential metadata gaps
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?controller ?label WHERE {
+    ?controller a ovnk:Controller .
+    ?controller rdfs:label ?label .
+    ?controller ovnk:watches ?crd .
+    FILTER NOT EXISTS {
+        {?controller ovnk:creates ?resource} UNION
+        {?controller ovnk:modifies ?resource} UNION
+        {?controller ovnk:deletes ?resource}
+    }
+}
+
+# Expected Results:
+# - namespace-cluster-controller (tracks namespaces, no direct OVN operations)
+# - admin-network-policy-cluster-controller (coordinates, actual ACLs by zone controller)
+
+# ----------------------------------------------------------------------------
+# Query 7.2: OVN Resources Without Creators
+# ----------------------------------------------------------------------------
+# Description: Find OVN resources not created by any controller
+# Use Case: Identify orphaned resource definitions
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?resource ?label WHERE {
+    ?resource a ovnk:NBDBResource .
+    ?resource rdfs:label ?label .
+    FILTER NOT EXISTS { ?controller ovnk:creates ?resource }
+}
+
+# Expected Results:
+# - AddressSet (created dynamically by multiple controllers)
+# - DHCPOptions (created by IPAM controller)
+# - DNS (optional feature)
+
+# ----------------------------------------------------------------------------
+# Query 7.3: Flows Without Latency Metrics
+# ----------------------------------------------------------------------------
+# Description: Find flows missing performance data
+# Use Case: Identify documentation gaps
+
+PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?flow ?label WHERE {
+    ?flow a ovnk:TrafficFlow .
+    ?flow rdfs:label ?label .
+    FILTER NOT EXISTS { ?flow ovnk:latency ?latency }
+}
+
+# Expected Results:
+# - Flows still being documented (should be minimal after Phase 4)
+
+# ============================================================================
+# Usage Instructions
+# ============================================================================
+
+# Loading ontology into Apache Jena Fuseki:
+# 1. Install Jena Fuseki: https://jena.apache.org/download/
+# 2. Start server: ./fuseki-server --update --mem /ovnk
+# 3. Load data via HTTP POST:
+#    curl -X POST -H "Content-Type: text/turtle" \
+#      --data-binary @base.ttl \
+#      http://localhost:3030/ovnk/data
+# 4. Repeat for controller.ttl, crd.ttl, ovn.ttl, traffic-flow.ttl
+# 5. Query via web UI: http://localhost:3030/
+
+# Loading ontology with rdflib (Python):
+# ```python
+# from rdflib import Graph
+#
+# g = Graph()
+# g.parse("base.ttl", format="turtle")
+# g.parse("controller.ttl", format="turtle")
+# g.parse("crd.ttl", format="turtle")
+# g.parse("ovn.ttl", format="turtle")
+# g.parse("traffic-flow.ttl", format="turtle")
+#
+# # Execute query
+# query = """
+#     PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
+#     SELECT ?controller ?label WHERE {
+#         ?controller a ovnk:ClusterController .
+#         ?controller rdfs:label ?label .
+#     }
+# """
+# results = g.query(query)
+# for row in results:
+#     print(f"{row.controller} - {row.label}")
+# ```
+
+# ============================================================================
+# Query Performance Tips
+# ============================================================================
+
+# 1. Use OPTIONAL for optional properties (e.g., skos:example may not exist for all resources)
+# 2. Use FILTER NOT EXISTS for negation (faster than !BOUND)
+# 3. Use VALUES for testing specific instances
+# 4. Add LIMIT for large result sets during development
+# 5. Use EXPLAIN PLAN (Jena) to analyze query performance
+
+# ============================================================================
+# Changelog
+# ============================================================================
+
+# Version 1.1.0 (2026-05-05):
+# - Added Query 5.6: UDN Controllers Test Coverage Summary
+# - Added Query 5.7: Controllers with Complete Documentation
+# - Updated Query 5.3: Enabled with test metadata from UDN documentation
+# - Added support for new properties:
+#   * ovnk:hasTrafficFlowDocumentation
+#   * ovnk:hasUnitTest
+#   * ovnk:hasE2ETest
+#   * ovnk:hasExample
+#   * ovnk:testCoverage
+#   * ovnk:unitTestLines
+#   * ovnk:e2eTestLines
+
+# Version 1.0.0 (2026-04-20):
+# - Initial query library with 7 sections
+# - Controller, CRD, OVN Resource, Traffic Flow queries
+# - Cross-domain and validation queries
+
+# ============================================================================
+# Future Extensions
+# ============================================================================
+
+# Week 30 (Performance Benchmarks):
+# - Add ovnk:measuredLatency from actual benchmarks
+# - Compare design spec latency vs measured latency
+# - Identify performance regressions
+
+# Week 31 (Web Interface):
+# - Expose these queries via REST API
+# - Add query builder UI
+# - Enable saved query library
+
+# ============================================================================
+# End of Common Queries
+# ============================================================================

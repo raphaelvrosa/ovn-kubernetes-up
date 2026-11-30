@@ -1,0 +1,1644 @@
+# Default Node Network Controller
+
+> **Last Updated**: 2026-04-17
+> **Controller Type**: Node-Level (ovnkube-node)
+> **Architecture Mode**: Interconnect Only
+> **Feature Flags**: None (always active for default network)
+
+---
+
+## Overview
+
+The **Default Node Network Controller** is the primary node-level controller responsible for configuring local pod networking on each node. It manages the management port, gateway, CNI server, OVS bridge configuration, and coordinates several sub-controllers for node-specific networking tasks.
+
+### Purpose
+
+- **Pod Network Setup**: Handle CNI ADD/DEL requests from kubelet to configure pod networking
+- **Management Port**: Create and manage ovn-k8s-mp0 management port for OVN overlay traffic
+- **Gateway Configuration**: Initialize and manage gateway (shared or local) for external connectivity
+- **OVS Configuration**: Set up Open vSwitch (ovs-vswitchd, ovn-controller) for local data plane
+- **Conntrack Management**: Clean up stale conntrack entries for services and external gateways
+- **Sub-Controller Coordination**: Manage node-level EgressIP, EgressService, and APB Route controllers
+- **PMTUD Handling**: Configure Path MTU Discovery blocking for remote nodes
+
+### Key Characteristics
+
+| Property | Value |
+|----------|-------|
+| **Controller Name** | `default-node-network-controller` |
+| **Package** | `go-controller/pkg/node` |
+| **Pod** | `ovnkube-node` |
+| **Container** | `ovnkube-controller` |
+| **Deployment** | DaemonSet (1 per node) |
+| **Scope** | Node-local (configures local interfaces, OVS, management port) |
+| **Sub-Controllers** | EgressIP Node, EgressService Node, APB Route Node |
+| **Metrics Port** | 9107 |
+| **CNI Socket** | `/var/run/ovn-kubernetes/cni/ovn-cni-server.sock` |
+
+---
+
+## Architecture
+
+### High-Level Design
+
+```mermaid
+graph TB
+    subgraph "Kubelet"
+        KUBELET[Kubelet]
+        CNI_SHIM[CNI Shim<br/>ovn-k8s-cni-overlay]
+    end
+
+    subgraph "Default Node Network Controller"
+        CTRL[Controller Core]
+        CNI_SERVER[CNI Server]
+        MGMT_PORT[Management Port Controller]
+        GW[Gateway Controller]
+        SUB_CTRL[Sub-Controllers]
+    end
+
+    subgraph "Sub-Controllers"
+        EIP_NODE[EgressIP Node Controller]
+        ESVC_NODE[EgressService Node Controller]
+        APB_NODE[APB Route Node Controller]
+        UDN_ISO[UDN Host Isolation Manager]
+    end
+
+    subgraph "Local Node Infrastructure"
+        OVS[OVS<br/>br-int, br-ex]
+        VETH[veth pairs<br/>pod interfaces]
+        MGMT_IF[ovn-k8s-mp0<br/>management interface]
+        GW_IF[Gateway Interface<br/>physical NIC]
+        NFT[nftables rules]
+        ROUTES[Routing tables]
+    end
+
+    KUBELET -->|CNI ADD/DEL| CNI_SHIM
+    CNI_SHIM -->|Unix socket| CNI_SERVER
+    CNI_SERVER -->|Create/Delete| VETH
+    CNI_SERVER -->|Configure| OVS
+
+    CTRL -->|Manage| MGMT_PORT
+    CTRL -->|Manage| GW
+    CTRL -->|Coordinate| SUB_CTRL
+
+    MGMT_PORT -->|Create| MGMT_IF
+    MGMT_PORT -->|Configure routes| ROUTES
+    GW -->|Manage| GW_IF
+    GW -->|Configure| OVS
+    GW -->|Configure| NFT
+
+    SUB_CTRL -->|Control| EIP_NODE
+    SUB_CTRL -->|Control| ESVC_NODE
+    SUB_CTRL -->|Control| APB_NODE
+    SUB_CTRL -->|Control| UDN_ISO
+
+    EIP_NODE -->|Configure| GW_IF
+    ESVC_NODE -->|Configure| NFT
+    APB_NODE -->|Configure| ROUTES
+    UDN_ISO -->|Configure| NFT
+
+    classDef controller fill:#326CE5,stroke:#fff,stroke-width:2px,color:#fff
+    classDef infra fill:#FF6F00,stroke:#fff,stroke-width:2px,color:#fff
+    classDef subctrl fill:#AA66CC,stroke:#fff,stroke-width:2px,color:#fff
+
+    class CTRL,CNI_SERVER,MGMT_PORT,GW controller
+    class OVS,VETH,MGMT_IF,GW_IF,NFT,ROUTES infra
+    class EIP_NODE,ESVC_NODE,APB_NODE,UDN_ISO subctrl
+```
+
+### Component Interactions
+
+```mermaid
+sequenceDiagram
+    participant Kubelet
+    participant CNI_Shim as CNI Shim
+    participant CNI_Server as CNI Server
+    participant CTRL as Controller
+    participant MgmtPort as Management Port
+    participant GW as Gateway
+    participant OVS as OVS/OVN
+
+    Note over CTRL,OVS: Controller Initialization
+    CTRL->>CTRL: Init()
+    CTRL->>OVS: bootstrapOVSFlows()
+    CTRL->>OVS: setupOVNNode() (set external_ids)
+    CTRL->>MgmtPort: createNodeManagementPortController()
+    MgmtPort->>OVS: Create ovn-k8s-mp0 port
+    MgmtPort->>OVS: Configure routes to pod subnet
+    CTRL->>GW: initGateway()
+    GW->>OVS: Configure br-ex, flows
+    GW->>OVS: Setup SNAT/masquerade
+
+    Note over CTRL,OVS: Controller Start
+    CTRL->>CTRL: Start()
+    CTRL->>MgmtPort: Start()
+    CTRL->>GW: Start()
+    CTRL->>CNI_Server: Start() (Unix socket)
+    CNI_Server-->>CTRL: Listening on socket
+
+    Note over Kubelet,OVS: Pod Creation (CNI ADD)
+    Kubelet->>CNI_Shim: CNI ADD (pod netns, ifname)
+    CNI_Shim->>CNI_Server: HTTP POST /cni (PodRequest)
+    CNI_Server->>CNI_Server: Validate request
+    CNI_Server->>OVS: Create veth pair
+    CNI_Server->>OVS: Add port to br-int
+    CNI_Server->>OVS: Configure pod IPs, routes
+    CNI_Server-->>CNI_Shim: CNI Result (IPs, routes, DNS)
+    CNI_Shim-->>Kubelet: Success
+
+    Note over Kubelet,OVS: Pod Deletion (CNI DEL)
+    Kubelet->>CNI_Shim: CNI DEL (pod netns, ifname)
+    CNI_Shim->>CNI_Server: HTTP POST /cni (Delete PodRequest)
+    CNI_Server->>OVS: Delete port from br-int
+    CNI_Server->>OVS: Delete veth pair
+    CNI_Server-->>CNI_Shim: Success
+    CNI_Shim-->>Kubelet: Success
+```
+
+---
+
+## Reconciliation Logic
+
+The Default Node Network Controller uses a **two-phase initialization** pattern:
+
+```
+PHASE 1: Init() - Pre-Start Setup
+├─ Configure global forwarding (IPv4/IPv6)
+├─ Bootstrap OVS flows (if missing)
+├─ Wait for node logical switch creation (by master)
+├─ Parse node subnet annotation
+├─ Setup OVN node configuration
+│  ├─ Set external_ids:ovn-encap-type (geneve)
+│  ├─ Set external_ids:ovn-encap-ip (node tunnel IP)
+│  ├─ Set external_ids:ovn-remote-probe-interval
+│  ├─ Set external_ids:ovn-is-interconn
+│  └─ Set flow monitoring targets (NetFlow/SFlow/IPFIX)
+├─ Create Management Port Controller
+│  ├─ Create ovn-k8s-mp0 interface
+│  ├─ Configure routes to pod subnet
+│  └─ Export management port annotation
+├─ Initialize Gateway (pre-start)
+│  ├─ Determine gateway mode (shared/local)
+│  ├─ Configure br-ex (if shared gateway)
+│  ├─ Setup SNAT/masquerade IPs
+│  └─ Initialize OpenFlow manager
+├─ Setup UDN Host Isolation (if network segmentation enabled)
+└─ Validate VTEP interface MTU
+
+PHASE 2: Start() - Controller Activation
+├─ Start Management Port Controller
+├─ Start Gateway
+│  ├─ Configure gateway flows
+│  ├─ Setup SNAT rules
+│  ├─ Configure host routes
+│  └─ Setup service routes
+├─ Start CNI Server (Unix socket)
+├─ Write CNI configuration file (/etc/cni/net.d/10-ovn-kubernetes.conf)
+├─ Start Sub-Controllers
+│  ├─ EgressIP Node Controller (if enabled)
+│  ├─ EgressService Node Controller (if enabled)
+│  ├─ APB Route Node Controller (if enabled)
+│  └─ UDN Host Isolation Manager (if enabled)
+├─ Watch Namespaces (for conntrack cleanup)
+├─ Watch EndpointSlices (for conntrack cleanup)
+├─ Watch Nodes (for PMTUD rules)
+├─ Start EgressIP health check server (if enabled)
+└─ Start CNI operation processing
+```
+
+### State Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> Initializing: Controller Created
+
+    Initializing --> BootstrappingOVS: Init()
+    BootstrappingOVS --> WaitingForLogicalSwitch: OVS flows bootstrapped
+    WaitingForLogicalSwitch --> ConfiguringOVN: Node subnet annotation present
+    ConfiguringOVN --> CreatingManagementPort: OVN external_ids set
+    CreatingManagementPort --> InitializingGateway: ovn-k8s-mp0 created
+    InitializingGateway --> PreStartComplete: Gateway initialized
+
+    PreStartComplete --> Starting: Start()
+    Starting --> StartingManagementPort: Start phase 1
+    StartingManagementPort --> StartingGateway: Management port started
+    StartingGateway --> StartingCNI: Gateway started
+    StartingCNI --> StartingSubControllers: CNI server listening
+    StartingSubControllers --> WatchingResources: Sub-controllers started
+    WatchingResources --> Running: Watches established
+
+    Running --> ProcessingCNIAdd: CNI ADD request
+    ProcessingCNIAdd --> Running: Pod interface created
+
+    Running --> ProcessingCNIDel: CNI DEL request
+    ProcessingCNIDel --> Running: Pod interface deleted
+
+    Running --> CleaningConntrack: Periodic cleanup (1 minute)
+    CleaningConntrack --> Running: Stale entries removed
+
+    Running --> UpdatingPMTUD: Node add/update/delete
+    UpdatingPMTUD --> Running: PMTUD rules updated
+
+    Running --> Shutdown: Stop()
+    Shutdown --> [*]
+```
+
+### Concurrency Model
+
+**Initialization**:
+- Sequential (Init → Start)
+- Waits for dependencies (node logical switch, OVS readiness)
+- Timeout: 300 seconds for logical switch creation
+
+**Runtime**:
+- CNI requests: Serial processing (one request at a time via Unix socket)
+- Sub-controllers: Run independently with own work queues
+- Retry frameworks: Independent retry loops for namespaces, endpoint slices, nodes
+
+**Cleanup Loops**:
+- Conntrack cleanup: Every 60 seconds (periodic goroutine)
+- Node PMTUD updates: Event-driven (watch-based)
+- Gateway reconciliation: On network configuration changes
+
+---
+
+## Detailed Components
+
+### 1. Management Port Controller
+
+**Purpose**: Creates and manages the `ovn-k8s-mp0` management port interface on each node.
+
+**What is ovn-k8s-mp0?**:
+- Virtual interface attached to br-int
+- Node's gateway to the OVN overlay network
+- Assigned an IP from the node's subnet (e.g., 10.244.0.2/24)
+- Used for overlay traffic between node and pods/services
+
+**Creation Process**:
+```go
+func createNodeManagementPortController(
+    node *corev1.Node,
+    subnets []*net.IPNet,  // Node subnet from annotation
+    nodeAnnotator kube.Annotator,
+    routeManager *routemanager.Controller,
+    netInfo util.NetInfo,
+) (managementport.Controller, error) {
+    // Determine netdev name and representor (for DPU mode)
+    netdevName, rep, err := getMgmtPortAndRepName(node)
+
+    // Create management port controller
+    return managementport.NewManagementPortController(
+        node,
+        subnets,       // 10.244.0.0/24
+        netdevName,    // Physical netdev (or empty for OVS internal port)
+        rep,           // Representor (DPU mode only)
+        routeManager,
+        netInfo,
+    )
+}
+```
+
+**Configuration**:
+
+1. **Full Mode** (default):
+   ```
+   ovn-k8s-mp0 (OVS internal port)
+   ├─ Type: internal
+   ├─ Bridge: br-int
+   ├─ MAC: auto-generated
+   ├─ IP: <node-subnet-gw-ip> (e.g., 10.244.0.2/24)
+   ├─ MTU: config.Default.MTU (default: 1400)
+   └─ Routes: to pod subnet via OVN
+   ```
+
+2. **DPU Mode**:
+   ```
+   ovn-k8s-mp0 (VF representor)
+   ├─ Type: representor (SR-IOV VF)
+   ├─ PF: derived from --mgmt-port-netdev
+   ├─ VF: allocated from SR-IOV pool
+   ├─ IP: <node-subnet-gw-ip>
+   └─ Routes: to pod subnet via OVN
+   ```
+
+**Routes Configured**:
+```bash
+# Route to pod subnet via management port
+ip route add 10.244.0.0/24 dev ovn-k8s-mp0 src 10.244.0.2
+
+# Route to service CIDR via management port
+ip route add 10.96.0.0/12 via 10.244.0.1 dev ovn-k8s-mp0
+```
+
+**Annotation Export** (DPU Host mode):
+```yaml
+apiVersion: v1
+kind: Node
+metadata:
+  annotations:
+    k8s.ovn.org/management-port/default: |
+      {
+        "pfId": 0,
+        "funcId": 2,
+        "resourceName": "openshift.io/dpu"
+      }
+```
+
+---
+
+### 2. Gateway Controller
+
+**Purpose**: Manages external connectivity for pods via gateway (shared or local gateway mode).
+
+**Gateway Modes**:
+
+1. **Shared Gateway Mode** (default):
+   - Physical NIC attached to br-ex
+   - All nodes share gateway configuration
+   - SNAT via masquerade IPs
+   - Used for production deployments
+
+2. **Local Gateway Mode**:
+   - No br-ex bridge
+   - Direct routing via physical NIC
+   - Used for single-node or development
+
+**Shared Gateway Initialization**:
+```go
+func (nc *DefaultNodeNetworkController) initGatewayPreStart(
+    subnets []*net.IPNet,
+    nodeAnnotator kube.Annotator,
+    mgmtPortController managementport.Controller,
+) (Gateway, error) {
+    gw, err := newGateway(
+        nc.name,
+        subnets,
+        nc.Kube,
+        nc.watchFactory,
+        nc.routeManager,
+        nc.networkManager,
+    )
+
+    // Initialize gateway (creates br-ex, configures flows)
+    err = gw.Init(waiter)
+
+    return gw, nil
+}
+```
+
+**Gateway Configuration**:
+
+```
+br-ex (external bridge)
+├─ Physical NIC: attached as port
+├─ Masquerade IPs:
+│  ├─ v4HostMasqueradeIP: 169.254.169.2 (SNAT source)
+│  ├─ v6HostMasqueradeIP: fd69::2
+│  ├─ v4DummyNextHopMasqueradeIP: 169.254.169.1 (fake gateway)
+│  └─ v6DummyNextHopMasqueradeIP: fd69::1
+├─ OpenFlow rules:
+│  ├─ Service traffic SNAT
+│  ├─ External traffic forwarding
+│  └─ PMTUD blocking for remote nodes
+└─ iptables/nftables rules:
+   ├─ MASQUERADE for outbound traffic
+   ├─ FORWARD policy
+   └─ Service hairpin NAT
+```
+
+**Service Traffic Routing**:
+```go
+func configureSvcRouteViaInterface(
+    routeManager *routemanager.Controller,
+    iface string,  // br-ex
+    nextHops []net.IP,  // [169.254.169.1]
+) error {
+    // Route service CIDR via br-ex with dummy next hop
+    // 10.96.0.0/12 via 169.254.169.1 dev br-ex
+    // Actual routing handled by OVN Load_Balancers
+}
+```
+
+---
+
+### 3. CNI Server
+
+**Purpose**: Handle CNI ADD/DEL requests from kubelet to configure pod network interfaces.
+
+**Unix Socket Server**:
+```go
+func (s *Server) Start(rundir string) error {
+    socketPath := filepath.Join(rundir, "ovn-cni-server.sock")
+
+    // Remove stale socket
+    os.Remove(socketPath)
+
+    // Create Unix listener
+    listener, err := net.Listen("unix", socketPath)
+
+    // Start HTTP server
+    go http.Serve(listener, s)
+}
+```
+
+**CNI ADD Flow**:
+
+```go
+func (pr *PodRequest) cmdAddWithGetCNIResultFunc(...) (*current.Result, error) {
+    // 1. Parse pod request
+    podUID := pr.PodUID
+    ifName := pr.IfName
+    netns := pr.Netns
+
+    // 2. Get pod from Kubernetes API
+    pod, err := clientset.CoreV1().Pods(pr.PodNamespace).Get(ctx, pr.PodName, metav1.GetOptions{})
+
+    // 3. Retrieve pod network configuration from OVN
+    podInfo, err := getter.GetPodInfo(ctx, pr)
+
+    // 4. Create veth pair
+    hostVethName := fmt.Sprintf("%s_%s", podUID[:15], ifName)
+    contVeth, hostVeth, err := setupVeth(ifName, hostVethName, mtu, podInfo.MAC, netns)
+
+    // 5. Add veth host side to OVS br-int
+    ovs-vsctl add-port br-int <hostVethName> \
+      -- set interface <hostVethName> external_ids:iface-id=<pod-namespace>_<pod-name>
+
+    // 6. Configure pod interface (in pod netns)
+    //    - Assign IPs (from podInfo)
+    //    - Set default route
+    //    - Configure MTU
+
+    // 7. Return CNI result
+    return &current.Result{
+        Interfaces: [...]
+        IPs: [...]
+        Routes: [...]
+        DNS: {...}
+    }
+}
+```
+
+**CNI DEL Flow**:
+```go
+func (pr *PodRequest) CmdDel(...) error {
+    // 1. Delete OVS port
+    ovs-vsctl --if-exists del-port br-int <hostVethName>
+
+    // 2. Delete veth pair (automatic when port deleted)
+
+    // 3. Clean up pod routes
+
+    return nil
+}
+```
+
+**Example veth Configuration**:
+```
+# Host side (on br-int)
+ovs-vsctl show
+Bridge br-int
+    Port 12345678901234_eth0
+        Interface 12345678901234_eth0
+            type: internal
+            external_ids: {iface-id="default_mypod"}
+
+# Pod side (in pod netns)
+ip addr show eth0
+2: eth0@if123: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1400
+    link/ether 0a:58:0a:f4:00:0a
+    inet 10.244.0.10/24 scope global eth0
+    inet6 fd00:10:244::a/64 scope global
+
+ip route
+default via 10.244.0.1 dev eth0
+10.244.0.0/24 dev eth0 proto kernel scope link src 10.244.0.10
+```
+
+---
+
+### 4. OVS Configuration
+
+**Bootstrap Flows**:
+
+Ensures br-int has basic flows to prevent total connectivity loss:
+
+```go
+func bootstrapOVSFlows(nodeName string) error {
+    // Check if only normal flow present
+    stdout, _, err := util.RunOVSOfctl("dump-flows", "br-int")
+    if strings.Contains(stdout, "actions=NORMAL") && flowCount == 1 {
+        // Add default drop rule to force ovn-controller to program flows
+        _, _, err = util.RunOVSOfctl(
+            "add-flow", "br-int",
+            "table=0,priority=0,actions=drop",
+        )
+    }
+}
+```
+
+**OVN Node Configuration**:
+
+```go
+func setupOVNNode(node *corev1.Node) error {
+    // Set OVN external IDs in OVSDB
+    ovs-vsctl set Open_vSwitch . \
+        external_ids:ovn-encap-type=geneve \
+        external_ids:ovn-encap-ip=<node-ip> \
+        external_ids:ovn-remote-probe-interval=100000 \
+        external_ids:ovn-bridge-remote-probe-interval=60000 \
+        external_ids:ovn-is-interconn=true \
+        external_ids:ovn-monitor-all=true \
+        external_ids:hostname=<node-name> \
+        external_ids:ovn-set-local-ip="true"
+}
+```
+
+**Encap Port Configuration**:
+
+```go
+func setEncapPort(ctx context.Context) error {
+    // Set Geneve port (default: 6081)
+    chassisID, err := util.GetNodeChassisID()
+
+    // Wait for chassis registration in SBDB
+    uuid := waitForEncapUUID(chassisID)
+
+    // Set encap port
+    ovn-sbctl set encap <uuid> options:dst_port=6081
+}
+```
+
+**Flow Monitoring** (optional):
+
+```yaml
+# NetFlow/SFlow/IPFIX configuration
+ovs-vsctl set bridge br-int \
+  netflow=@netflow -- \
+  --id=@netflow create netflow \
+  targets="10.0.0.1:2056" \
+  active_timeout=60
+```
+
+---
+
+### 5. Conntrack Management
+
+**Purpose**: Clean up stale conntrack entries when services or external gateways change.
+
+**Periodic Cleanup Loop**:
+```go
+func (nc *DefaultNodeNetworkController) Start() {
+    // Every minute cleanup stale conntrack entries
+    go wait.Until(func() {
+        nc.checkAndDeleteStaleConntrackEntries()
+    }, time.Minute*1, nc.stopChan)
+}
+```
+
+**Service Endpoint Conntrack Cleanup**:
+
+```go
+func (nc *DefaultNodeNetworkController) reconcileConntrackUponEndpointSliceEvents(
+    oldEndpointSlice, newEndpointSlice *discovery.EndpointSlice,
+) error {
+    // Only cleanup for UDP services (TCP has connection tracking)
+    for _, oldPort := range oldEndpointSlice.Ports {
+        if *oldPort.Protocol != corev1.ProtocolUDP {
+            continue
+        }
+
+        for _, oldEndpoint := range oldEndpointSlice.Endpoints {
+            for _, oldIP := range oldEndpoint.Addresses {
+                // Check if IP still in new endpoint slice
+                if newEndpointSlice != nil && containsEndpoint(newEndpointSlice, oldIP) {
+                    continue  // Still present, skip
+                }
+
+                // IP removed, flush conntrack
+                util.DeleteConntrackServicePort(
+                    oldIP,              // backend IP
+                    servicePort.Port,   // service port
+                    corev1.ProtocolUDP,
+                    netlink.ConntrackReplyAnyIP,
+                    nil,
+                )
+
+                // Also flush NodePort conntrack if applicable
+                if util.ServiceTypeHasNodePort(svc) {
+                    util.DeleteConntrackServicePort(
+                        oldIP,
+                        servicePort.NodePort,
+                        corev1.ProtocolUDP,
+                        netlink.ConntrackReplyAnyIP,
+                        nil,
+                    )
+                }
+            }
+        }
+    }
+}
+```
+
+**External Gateway Conntrack Cleanup**:
+
+```go
+func (nc *DefaultNodeNetworkController) syncConntrackForExternalGateways(
+    ns *corev1.Namespace,
+) error {
+    // Gather gateway IPs from annotations
+    gatewayIPs := sets.New[string]()
+
+    // From Admin Policy Based External Route
+    apbIPs, err := nc.apbExternalRouteNodeController.GetAdminPolicyBasedExternalRouteIPsForTargetNamespace(ns.Name)
+    gatewayIPs = gatewayIPs.Insert(apbIPs.UnsortedList()...)
+
+    // From k8s.ovn.org/external-gw-pod-ips annotation
+    gatewayIPs = gatewayIPs.Insert(strings.Split(ns.Annotations[util.ExternalGatewayPodIPsAnnotation], ",")...)
+
+    // From k8s.ovn.org/routing-external-gws annotation
+    gatewayIPs = gatewayIPs.Insert(strings.Split(ns.Annotations[util.RoutingExternalGWsAnnotation], ",")...)
+
+    // Flush conntrack for pods in namespace to removed gateway IPs
+    return util.SyncConntrackForExternalGateways(gatewayIPs, nil, func() ([]*corev1.Pod, error) {
+        return nc.watchFactory.GetPods(ns.Name)
+    })
+}
+```
+
+**Why Conntrack Cleanup?**:
+- UDP services: No connection state, stale entries can blackhole traffic
+- NodePort services: Backend changes require conntrack flush
+- External gateways: Gateway pod deletion leaves stale conntrack entries
+
+---
+
+### 6. PMTUD (Path MTU Discovery) Handling
+
+**Purpose**: Block ICMP "Fragmentation Needed" messages from remote nodes to prevent MTU manipulation attacks.
+
+**Node Add/Update**:
+
+```go
+func (nc *DefaultNodeNetworkController) addOrUpdateNode(node *corev1.Node) error {
+    // Get all node IPs (v4 and v6)
+    ipsv4, ipsv6, err := util.GetNodeAddresses(config.IPv4Mode, config.IPv6Mode, node)
+
+    // Add to nftables sets (for iptables blocking)
+    var nftElems []*knftables.Element
+    for _, nodeIP := range ipsv4 {
+        nftElems = append(nftElems, &knftables.Element{
+            Set: types.NFTRemoteNodeIPsv4,
+            Key: []string{nodeIP.String()},
+        })
+    }
+    for _, nodeIP := range ipsv6 {
+        nftElems = append(nftElems, &knftables.Element{
+            Set: types.NFTRemoteNodeIPsv6,
+            Key: []string{nodeIP.String()},
+        })
+    }
+    nodenft.UpdateNFTElements(nftElems)
+
+    // Add to OpenFlow PMTUD flow cache (for br-ex flows)
+    gw := nc.Gateway.(*gateway)
+    gw.openflowManager.updateBridgePMTUDFlowCache(getPMTUDKey(node.Name), allIPs)
+}
+```
+
+**nftables Rules**:
+
+```bash
+# Drop ICMP "Fragmentation Needed" from remote nodes
+nft add rule ip ovn-kubernetes icmp_drop \
+  icmp type destination-unreachable \
+  icmp code frag-needed \
+  ip saddr @remote_node_ips_v4 drop
+
+nft add rule ip6 ovn-kubernetes icmp6_drop \
+  icmpv6 type packet-too-big \
+  ip6 saddr @remote_node_ips_v6 drop
+```
+
+**OpenFlow Rules** (on br-ex):
+
+```
+table=0,priority=100,icmp,icmp_type=3,icmp_code=4,nw_src=<remote-node-ip>,actions=drop
+table=0,priority=100,icmp6,icmp_type=2,ipv6_src=<remote-node-ip>,actions=drop
+```
+
+**Why Block PMTUD?**:
+- Security: Prevent malicious ICMP messages from manipulating MTU
+- Stability: Avoid MTU black holes in overlay networks
+- Geneve overhead: MTU already reduced by Geneve header size
+
+---
+
+### 7. Sub-Controllers
+
+The Default Node Network Controller coordinates several node-level sub-controllers:
+
+**EgressIP Node Controller**:
+- Configures local gateway interface with EgressIP addresses
+- Updates routing to use EgressIP for selected pods
+- Location: `go-controller/pkg/node/controllers/egressip`
+
+**EgressService Node Controller**:
+- Configures nftables SNAT rules for EgressService
+- Manages per-service SNAT to specific node IP
+- Location: `go-controller/pkg/node/controllers/egressservice`
+
+**APB Route Node Controller**:
+- Configures local routing for Admin Policy Based External Routes
+- Manages routes to external gateway pods
+- Location: `go-controller/pkg/ovn/controller/apbroute` (node-level component)
+
+**UDN Host Isolation Manager**:
+- Enforces network segmentation for User Defined Networks
+- Configures nftables rules to prevent UDN pods from accessing host
+- Location: `go-controller/pkg/node` (udn_host_isolation.go)
+
+---
+
+## Configuration
+
+### Node Mode
+
+**Full Mode** (default):
+```yaml
+args:
+  - --ovnkube-node-mode=full
+```
+- Standard deployment
+- OVS running on node
+- Management port as OVS internal port
+- Gateway on br-ex
+
+**DPU Mode**:
+```yaml
+args:
+  - --ovnkube-node-mode=dpu
+```
+- OVS runs on DPU (Data Processing Unit)
+- Management port as VF representor
+- SR-IOV for pod connectivity
+
+**DPU Host Mode**:
+```yaml
+args:
+  - --ovnkube-node-mode=dpu-host
+```
+- Runs on host with DPU
+- No OVS on host
+- Coordinates with DPU-mode ovnkube-node
+
+### Gateway Configuration
+
+**Shared Gateway**:
+```yaml
+args:
+  - --gateway-mode=shared
+  - --gateway-interface=eth0
+```
+
+**Local Gateway**:
+```yaml
+args:
+  - --gateway-mode=local
+```
+
+**Disable Forwarding**:
+```yaml
+args:
+  - --disable-forwarding=true
+```
+- Sets FORWARD chain policy to DROP
+- Restricts inter-pod communication
+
+### Management Port
+
+**Standard**:
+```yaml
+# Automatic OVS internal port creation
+# No configuration needed
+```
+
+**DPU Mode**:
+```yaml
+args:
+  - --mgmt-port-netdev=ens1f0v0  # VF for management
+  - --mgmt-port-dp-resource-name=openshift.io/dpu
+```
+
+**Derive from Management Port**:
+```yaml
+args:
+  - --gateway-interface=derive-from-mgmt-port
+```
+- Gateway interface = PF of management port VF
+
+### MTU
+
+**Default**:
+```yaml
+args:
+  - --mtu=1400  # Pod MTU (Geneve overhead subtracted from 1500)
+```
+
+**Geneve Encap**:
+- IPv4: 1500 - 100 (Geneve header) = 1400
+- IPv6: 1500 - 120 (Geneve header) = 1380
+
+### Flow Monitoring
+
+**NetFlow**:
+```yaml
+args:
+  - --netflow-targets=10.0.0.1:2056
+```
+
+**SFlow**:
+```yaml
+args:
+  - --sflow-targets=10.0.0.1:6343
+```
+
+**IPFIX**:
+```yaml
+args:
+  - --ipfix-targets=10.0.0.1:2055
+  - --ipfix-sampling=100
+  - --ipfix-cache-active-timeout=60
+  - --ipfix-cache-max-flows=0
+```
+
+---
+
+## Testing
+
+### Unit Tests
+
+**Test File**: `go-controller/pkg/node/default_node_network_controller_test.go`
+
+**Test Scenarios**:
+
+1. **Node Initialization**
+2. **Management Port Creation**
+3. **Gateway Setup**
+4. **CNI ADD/DEL**
+5. **Conntrack Cleanup**
+
+**Running Tests**:
+```bash
+# All node controller tests
+make test GINKGO_FOCUS="Default Node Network Controller"
+
+# Specific test
+go test -v ./go-controller/pkg/node -run TestDefaultNodeNetworkController
+```
+
+### Integration Tests
+
+**Manual Testing**:
+
+1. **Verify Management Port**:
+   ```bash
+   # Check ovn-k8s-mp0 exists
+   ip addr show ovn-k8s-mp0
+
+   # Expected:
+   # ovn-k8s-mp0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1400
+   #     inet 10.244.0.2/24 scope global ovn-k8s-mp0
+   #     inet6 fd00:10:244::2/64 scope global
+
+   # Check routes
+   ip route show dev ovn-k8s-mp0
+   # 10.244.0.0/24 dev ovn-k8s-mp0 proto kernel scope link src 10.244.0.2
+   # 10.96.0.0/12 via 10.244.0.1 dev ovn-k8s-mp0
+   ```
+
+2. **Verify OVS Configuration**:
+   ```bash
+   # Check OVS external IDs
+   ovs-vsctl get Open_vSwitch . external_ids
+
+   # Expected:
+   # {hostname="worker-1", ovn-encap-ip="192.168.1.10", ovn-encap-type=geneve, ...}
+
+   # Check br-int ports
+   ovs-vsctl list-ports br-int
+   # ovn-k8s-mp0
+   # <pod-veth-ports>
+
+   # Check flows
+   ovs-ofctl dump-flows br-int | head -20
+   ```
+
+3. **Test CNI ADD**:
+   ```bash
+   # Create test pod
+   kubectl run test-pod --image=nginx
+
+   # Check veth pair created
+   ovs-vsctl show | grep -A3 "Port.*test-pod"
+
+   # Check pod networking
+   kubectl exec test-pod -- ip addr show eth0
+   kubectl exec test-pod -- ip route
+   kubectl exec test-pod -- ping -c3 10.96.0.1  # Kubernetes service
+   ```
+
+4. **Test CNI DEL**:
+   ```bash
+   # Delete pod
+   kubectl delete pod test-pod
+
+   # Verify port removed from OVS
+   ovs-vsctl show | grep test-pod  # Should be empty
+   ```
+
+5. **Verify Gateway**:
+   ```bash
+   # Check br-ex
+   ovs-vsctl show | grep -A5 "Bridge br-ex"
+
+   # Check physical NIC attached
+   ip link show eth0 | grep master
+   # master br-ex
+
+   # Test external connectivity from pod
+   kubectl run test-pod --image=nginx
+   kubectl exec test-pod -- curl -I https://www.google.com
+   ```
+
+6. **Verify PMTUD Rules**:
+   ```bash
+   # Check nftables sets
+   nft list set ip ovn-kubernetes remote_node_ips_v4
+   # set remote_node_ips_v4 {
+   #   type ipv4_addr
+   #   elements = { 192.168.1.11, 192.168.1.12 }
+   # }
+
+   # Check ICMP drop rules
+   nft list chain ip ovn-kubernetes icmp_drop
+   ```
+
+### E2E Tests
+
+**Connectivity Tests**:
+```bash
+# Pod-to-pod (same node)
+kubectl run pod1 --image=nginx
+kubectl run pod2 --image=nginx
+kubectl exec pod1 -- ping -c3 $(kubectl get pod pod2 -o jsonpath='{.status.podIP}')
+
+# Pod-to-service
+kubectl create deployment nginx --image=nginx
+kubectl expose deployment nginx --port=80
+kubectl exec pod1 -- curl http://nginx
+
+# Pod-to-external
+kubectl exec pod1 -- curl -I https://www.google.com
+```
+
+---
+
+## Metrics & Observability
+
+### Prometheus Metrics
+
+**Metric Endpoint**: `http://<node-ip>:9107/metrics`
+
+**Node-Level Metrics**:
+```
+# CNI operation metrics
+cni_request_duration_seconds{operation="add"} 0.05
+cni_request_duration_seconds{operation="del"} 0.02
+cni_requests_total{operation="add",result="success"} 142
+cni_requests_total{operation="add",result="failure"} 2
+
+# Management port metrics
+management_port_setup_duration_seconds 1.2
+management_port_ready{status="true"} 1
+
+# Gateway metrics
+gateway_ready{status="true"} 1
+gateway_flows_programmed 156
+
+# OVS metrics
+ovs_flows_total{bridge="br-int"} 1247
+ovs_ports_total{bridge="br-int"} 15
+ovs_ports_total{bridge="br-ex"} 2
+```
+
+**Sub-Controller Metrics** (from sub-controllers):
+```
+# EgressIP node controller
+egressip_assignments_total 3
+egressip_interface_configured{ip="192.168.1.100"} 1
+
+# EgressService node controller
+egressservice_rules_total 5
+egressservice_snat_active{service="default/web"} 1
+
+# APB Route node controller
+apbroute_routes_total 7
+apbroute_gateway_reachable{gateway="192.168.2.1"} 1
+```
+
+### Logs
+
+**Log Locations**: Node controller logs in `ovnkube-controller` container
+
+**Startup Logs**:
+```
+I0417 10:00:00.000001       1 default_node_network_controller.go:709] Initializing the default node network controller
+I0417 10:00:01.234567       1 default_node_network_controller.go:777] Node worker-1 ready for ovn initialization with subnet 10.244.1.0/24
+I0417 10:00:02.345678       1 default_node_network_controller.go:943] Gateway and management port readiness took 1.2s
+I0417 10:00:03.456789       1 default_node_network_controller.go:1098] Default node network controller initialized and ready.
+```
+
+**CNI Operation Logs**:
+```
+I0417 10:05:30.123456       1 cniserver.go:250] Handled CNI request ADD pod default/nginx-abc123 (took 45ms)
+I0417 10:06:45.234567       1 cniserver.go:250] Handled CNI request DEL pod default/nginx-abc123 (took 15ms)
+```
+
+**Management Port Logs**:
+```
+I0417 10:00:01.500000       1 port_linux.go:123] Creating management port ovn-k8s-mp0 with IP 10.244.1.2/24
+I0417 10:00:01.700000       1 port_linux.go:156] Management port created and configured
+```
+
+**Gateway Logs**:
+```
+I0417 10:00:02.000000       1 gateway_shared_intf.go:234] Initializing shared gateway on interface eth0
+I0417 10:00:02.300000       1 gateway_shared_intf.go:456] Gateway initialization complete
+```
+
+**Error Logs**:
+```
+E0417 10:05:30.123456       1 cniserver.go:250] Error handling CNI ADD request: failed to create veth pair: operation not permitted
+E0417 10:00:01.234567       1 default_node_network_controller.go:806] Timed out waiting for node's logical switch
+W0417 10:10:00.123456       1 default_node_network_controller.go:1249] Unable to get pods from informer: connection refused
+```
+
+### Kubernetes Events
+
+**Management Port Events**:
+```bash
+kubectl get events --field-selector involvedObject.kind=Node,involvedObject.name=worker-1
+# Normal  ManagementPortReady   ovnkube-node  Management port ovn-k8s-mp0 configured successfully
+```
+
+**Gateway Events**:
+```bash
+# Normal  GatewayReady  ovnkube-node  Gateway initialized on interface eth0
+```
+
+**CNI Errors**:
+```bash
+# Warning  CNIError  ovnkube-node  Failed to configure pod default/nginx: timeout waiting for OVS port
+```
+
+---
+
+## Troubleshooting
+
+### Scenario 1: Management Port Not Created
+
+**Symptoms**:
+- ovn-k8s-mp0 interface missing
+- Pods cannot reach services
+- Node logs show "timed out waiting for node's logical switch"
+
+**Diagnosis**:
+```bash
+# Check if node annotation exists
+kubectl get node worker-1 -o yaml | grep k8s.ovn.org/node-subnets
+
+# Check management port
+ip addr show ovn-k8s-mp0  # Should exist
+
+# Check controller logs
+kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | grep "management port"
+```
+
+**Common Causes**:
+1. Node logical switch not created by cluster manager
+2. OVS not running
+3. Insufficient permissions
+
+**Resolution**:
+```bash
+# 1. Check cluster manager created node logical switch
+kubectl logs -n ovn-kubernetes ovnkube-control-plane-<pod> -c ovnkube-cluster-manager | grep worker-1
+
+# 2. Check OVS running
+systemctl status ovs-vswitchd
+systemctl status ovsdb-server
+
+# 3. Restart ovnkube-node
+kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
+
+# 4. Verify management port created
+ip addr show ovn-k8s-mp0
+```
+
+**Prevention**:
+- Monitor node annotation for subnet allocation
+- Ensure OVS starts before ovnkube-node
+- Check cluster manager logs for errors
+
+---
+
+### Scenario 2: CNI ADD Failures
+
+**Symptoms**:
+- Pods stuck in ContainerCreating
+- Events show "failed to create pod sandbox" or "CNI failed"
+- No veth pairs created
+
+**Diagnosis**:
+```bash
+# Check pod events
+kubectl describe pod <pod-name>
+
+# Check CNI server logs
+kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | grep CNI
+
+# Check CNI socket
+ls -la /var/run/ovn-kubernetes/cni/ovn-cni-server.sock
+
+# Check OVS ports
+ovs-vsctl show | grep -A3 "Port.*<pod-name>"
+```
+
+**Common Causes**:
+1. CNI server not running
+2. OVS port creation failed
+3. Pod network not configured by zone controller
+4. Timeout waiting for LSP creation
+
+**Resolution**:
+```bash
+# 1. Check CNI server running
+kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | grep "Starting CNI server"
+
+# 2. Check zone controller created LSP
+ovn-nbctl show | grep -A5 <pod-namespace>_<pod-name>
+
+# 3. Manually trigger CNI cleanup and retry
+kubectl delete pod <pod-name>
+
+# 4. Check OVS health
+ovs-vsctl show
+ovs-ofctl dump-flows br-int | head -10
+
+# 5. Restart ovnkube-node if needed
+kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
+```
+
+**Prevention**:
+- Monitor CNI request metrics for failures
+- Alert on sustained CNI ADD failures
+- Ensure zone controller is healthy
+
+---
+
+### Scenario 3: Gateway Not Working
+
+**Symptoms**:
+- Pods cannot reach external IPs
+- br-ex bridge missing or misconfigured
+- Physical NIC not attached to br-ex
+
+**Diagnosis**:
+```bash
+# Check br-ex exists
+ovs-vsctl show | grep "Bridge br-ex"
+
+# Check physical NIC attached
+ip link show eth0 | grep master
+# Should show: master br-ex
+
+# Check gateway flows
+ovs-ofctl dump-flows br-ex | head -20
+
+# Check masquerade IPs
+ip addr show br-ex | grep 169.254.169
+```
+
+**Common Causes**:
+1. Gateway interface not found
+2. Interface already in use
+3. Gateway initialization failed
+4. Missing flows or SNAT rules
+
+**Resolution**:
+```bash
+# 1. Check gateway configuration
+kubectl get daemonset ovnkube-node -n ovn-kubernetes -o yaml | grep gateway
+
+# 2. Verify interface exists and not in use
+ip link show eth0
+
+# 3. Check gateway initialization logs
+kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | grep -i gateway
+
+# 4. Manually recreate br-ex (if safe)
+ovs-vsctl del-br br-ex
+kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
+
+# 5. Test external connectivity
+kubectl run test --image=nginx --rm -it -- curl -I https://www.google.com
+```
+
+**Prevention**:
+- Validate gateway interface configuration before deployment
+- Monitor gateway readiness metric
+- Alert on gateway initialization failures
+
+---
+
+### Scenario 4: Stale Conntrack Entries
+
+**Symptoms**:
+- UDP service traffic blackholed after endpoint changes
+- Connections to old backend IPs even after pod deletion
+- Service latency spikes
+
+**Diagnosis**:
+```bash
+# Check conntrack table
+conntrack -L | grep <service-ip>
+
+# Check EndpointSlice
+kubectl get endpointslice -n <namespace>
+
+# Check if cleanup ran
+kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | grep conntrack
+```
+
+**Common Causes**:
+1. Conntrack cleanup disabled
+2. EndpointSlice watch not working
+3. Namespace annotation missing
+4. Cleanup loop not running
+
+**Resolution**:
+```bash
+# 1. Manually flush conntrack for service
+conntrack -D -p udp --dport <service-port>
+
+# 2. Check EndpointSlice watch
+kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | grep "Watch.*EndpointSlice"
+
+# 3. Verify cleanup loop running
+kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | grep "checkAndDeleteStaleConntrackEntries"
+
+# 4. Restart ovnkube-node
+kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
+```
+
+**Prevention**:
+- Monitor conntrack table size
+- Alert on sustained conntrack growth
+- Ensure periodic cleanup runs every 60 seconds
+
+---
+
+### Scenario 5: OVS Not Ready
+
+**Symptoms**:
+- Controller stuck in "Waiting for OVS"
+- No flows in br-int
+- ovn-controller not connected
+
+**Diagnosis**:
+```bash
+# Check OVS daemons running
+systemctl status ovs-vswitchd
+systemctl status ovsdb-server
+
+# Check ovn-controller connection
+ovn-appctl connection-status
+# Should show: connected
+
+# Check br-int exists
+ovs-vsctl br-exists br-int
+echo $?  # Should be 0
+
+# Check flow count
+ovs-ofctl dump-aggregate br-int
+# Should show flow_count > 0
+```
+
+**Common Causes**:
+1. OVS daemons not started
+2. ovn-controller cannot connect to SBDB
+3. br-int not created
+4. ovn-controller crashed
+
+**Resolution**:
+```bash
+# 1. Start OVS daemons
+systemctl start openvswitch
+systemctl start ovn-controller
+
+# 2. Check SBDB connection
+ovn-sbctl show  # Should not error
+
+# 3. Verify OVS external IDs
+ovs-vsctl get Open_vSwitch . external_ids
+
+# 4. Recreate br-int (if missing)
+ovs-vsctl add-br br-int
+
+# 5. Restart ovnkube-node
+kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
+```
+
+**Prevention**:
+- Monitor OVS daemon health
+- Alert on ovn-controller disconnection
+- Ensure OVS starts before ovnkube-node
+
+---
+
+## Performance Characteristics
+
+### Resource Requirements
+
+**CPU**:
+- **Idle**: 50-100m (periodic cleanup, event processing)
+- **Startup**: 200-500m (gateway init, management port setup)
+- **CNI ADD**: 20-50m per operation
+- **Recommendation**: 200m request, 1000m limit
+
+**Memory**:
+- **Base**: 200-300 MB (controller + caches)
+- **Per Pod**: ~1 KB (CNI state tracking)
+- **Per Node**: ~10 KB (PMTUD flow cache)
+- **Example**: 100 pods/node = ~300 MB
+- **Recommendation**: 512Mi request, 2Gi limit
+
+**Network**:
+- **CNI Operations**: ~10 KB per ADD, ~1 KB per DEL
+- **OVS Transactions**: ~1 KB per port add/delete
+- **Typical Load**: 10-50 KB/s
+
+### Scalability
+
+**Pod Scale**:
+- **Maximum Pods/Node**: Limited by node subnet size (typically /24 = 254 pods)
+- **Typical Deployment**: 110 pods/node (Kubernetes default)
+- **CNI Throughput**: 10-20 pod creations/second
+
+**Performance Metrics**:
+| Operation | Latency (p50) | Latency (p99) | Notes |
+|-----------|---------------|---------------|-------|
+| CNI ADD | 50-100ms | 200ms | Includes veth creation, OVS port add |
+| CNI DEL | 20-50ms | 100ms | OVS port delete, veth cleanup |
+| Management Port Setup | 500ms-1s | 2s | One-time on startup |
+| Gateway Init | 1-2s | 5s | One-time on startup |
+| Conntrack Cleanup | 100-500ms | 1s | Every 60 seconds |
+
+---
+
+## Interconnect Mode Specifics
+
+### Zone-Local Operation
+
+**SBDB Access**:
+- Controller connects to **zone-local SBDB** (ovn-sbctl)
+- No cross-zone SBDB access
+- Chassis registration in local SBDB only
+
+**Management Port**:
+- Created in **local NBDB** (by zone controller)
+- Controller waits for LSP creation by zone controller
+- IP allocated from node subnet (annotated by cluster manager)
+
+**Gateway**:
+- Zone-local gateway configuration
+- No coordination with other zones
+- Shared gateway if multiple nodes in same zone
+
+### Example Multi-Zone Deployment
+
+```
+Zone 1 (worker-1, worker-2):
+  worker-1:
+    - Management Port: ovn-k8s-mp0 (10.244.1.2/24)
+    - Gateway: br-ex (eth0 attached)
+    - SBDB: local (zone 1)
+  worker-2:
+    - Management Port: ovn-k8s-mp0 (10.244.2.2/24)
+    - Gateway: br-ex (eth0 attached)
+    - SBDB: local (zone 1)
+
+Zone 2 (worker-3):
+  worker-3:
+    - Management Port: ovn-k8s-mp0 (10.244.3.2/24)
+    - Gateway: br-ex (eth0 attached)
+    - SBDB: local (zone 2)
+```
+
+**No Cross-Zone Dependencies**:
+- Each node operates independently
+- Management port, gateway, CNI fully local
+- Sub-controllers (EgressIP, EgressService) coordinate via Kubernetes API (cluster-wide)
+
+---
+
+## Code-Level Details
+
+### Data Structures
+
+**DefaultNodeNetworkController**:
+```go
+type DefaultNodeNetworkController struct {
+    BaseNodeNetworkController
+
+    // Management port controller
+    mgmtPortController managementport.Controller
+
+    // Gateway (shared or local)
+    Gateway Gateway
+
+    // Node healthcheck server for cloud load balancers
+    healthzServer *proxierHealthUpdater
+
+    // Route manager for configuring routes
+    routeManager *routemanager.Controller
+
+    // Link manager for tracking interface MAC changes
+    linkManager *linkmanager.Controller
+
+    // Retry frameworks for conntrack cleanup
+    retryNamespaces     *retry.RetryFramework
+    retryEndpointSlices *retry.RetryFramework
+    retryNodes          *retry.RetryFramework
+
+    // APB Route node controller
+    apbExternalRouteNodeController *apbroute.ExternalGatewayNodeController
+
+    // CNI server (Unix socket)
+    cniServer *cni.Server
+
+    // UDN host isolation manager
+    udnHostIsolationManager *UDNHostIsolationManager
+
+    // Node address (primary IP)
+    nodeAddress net.IP
+
+    // SB zone name
+    sbZone string
+
+    // OVS client (libovsdb)
+    ovsClient client.Client
+}
+```
+
+**CNI Server**:
+```go
+type Server struct {
+    // Unix socket listener
+    listener net.Listener
+
+    // HTTP server
+    http.Server
+
+    // Kubernetes clientset
+    clientset *kubernetes.Clientset
+
+    // Network manager
+    networkManager networkmanager.Interface
+
+    // OVS client
+    ovsClient client.Client
+}
+```
+
+### Key Methods
+
+**Init** (Phase 1):
+```go
+func (nc *DefaultNodeNetworkController) Init(ctx context.Context) error {
+    // 1. Configure global forwarding
+    configureGlobalForwarding()
+
+    // 2. Bootstrap OVS flows
+    bootstrapOVSFlows(nc.name)
+
+    // 3. Wait for node logical switch
+    wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, 300*time.Second, ...)
+
+    // 4. Setup OVN node configuration
+    setupOVNNode(node)
+
+    // 5. Create management port controller
+    nc.mgmtPortController, err = createNodeManagementPortController(...)
+
+    // 6. Initialize gateway (pre-start)
+    nc.Gateway, err = nc.initGatewayPreStart(...)
+
+    // 7. Setup UDN host isolation
+    if nc.udnHostIsolationManager != nil {
+        nc.udnHostIsolationManager.Start(ctx)
+    }
+
+    return nil
+}
+```
+
+**Start** (Phase 2):
+```go
+func (nc *DefaultNodeNetworkController) Start(ctx context.Context) error {
+    // 1. Complete gateway initialization
+    nc.initGatewayMainStart(gw, waiter)
+
+    // 2. Wait for gateway and management port readiness
+    waiter.Wait()
+    nc.Gateway.Start()
+
+    // 3. Configure service routes
+    configureSvcRouteViaInterface(nc.routeManager, nc.Gateway.GetGatewayIface(), DummyNextHopIPs())
+
+    // 4. Start management port controller
+    nc.mgmtPortController.Start(nc.stopChan)
+
+    // 5. Start CNI server
+    nc.cniServer.Start(cni.ServerRunDir)
+
+    // 6. Write CNI config file
+    config.WriteCNIConfig()
+
+    // 7. Start sub-controllers
+    egressip.NewController(...).Run(nc.stopChan, nc.wg, 1)
+    egressservice.NewController(...).Run(nc.wg, 1)
+    nc.apbExternalRouteNodeController.Run(nc.wg, 1)
+
+    // 8. Watch resources
+    nc.WatchNamespaces()
+    nc.WatchEndpointSlices()
+    nc.WatchNodes()
+
+    // 9. Periodic conntrack cleanup
+    go wait.Until(func() {
+        nc.checkAndDeleteStaleConntrackEntries()
+    }, time.Minute*1, nc.stopChan)
+
+    return nil
+}
+```
+
+---
+
+## References
+
+### Related Controllers
+
+**Tier 1: Cluster-Level**:
+- **Default Network Cluster Controller**: Allocates node subnets (consumed by management port)
+
+**Tier 2: Zone-Level**:
+- **Default Network Controller**: Creates node logical switch and management LSP
+
+**Tier 3: Node-Level** (Sub-Controllers):
+- **EgressIP Node Controller**: [doc](egressip-node-controller.md) - Local EgressIP interface configuration
+- **EgressService Node Controller**: [doc](egressservice-node-controller.md) - Local EgressService iptables rules
+- **APB Route Node Controller**: [doc](apbroute-node-controller.md) - Local policy routing configuration
+
+### Architecture Documentation
+
+**C4 Diagrams**:
+- **C3: Node Infrastructure**: [diagram](../../architecture/c4/components/node.md) - Node-level components
+- **C2: Container Diagram**: [overview](../../architecture/c4/container.md) - ovnkube-node container architecture
+
+### External Documentation
+
+**OVN Documentation**:
+- [OVN Geneve](https://www.ovn.org/support/dist-docs/ovn-architecture.7.html#Tunnel_Encapsulations) - Geneve encapsulation
+- [ovn-controller](https://www.ovn.org/support/dist-docs/ovn-controller.8.html) - OVN controller daemon
+
+**Kubernetes Documentation**:
+- [CNI Specification](https://github.com/containernetworking/cni/blob/main/SPEC.md) - CNI plugin interface
+- [Network Plugins](https://kubernetes.io/docs/concepts/extend-kubernetes/compute-storage-net/network-plugins/) - Kubernetes network plugin types
+
+---
+
+## Document Control
+
+| Version | Date | Author | Changes |
+|---------|------|--------|---------|
+| 1.0 | 2026-04-17 | Documentation Team | Initial Default Node Network Controller documentation |
+
+---
+
+**Navigation**:
+- **Previous**: [UDN Enabled Services Controller](../ovn-controller/udnenabledsvc-controller.md)
+- **Next**: [User Defined Node Network Controller](userdefinednode-network-controller.md)
+- **Up**: [Node-Level Controllers](../index.md#node-level-controllers-ovnkube-node)

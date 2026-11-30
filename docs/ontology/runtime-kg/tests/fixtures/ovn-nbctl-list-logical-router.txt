@@ -1,0 +1,6 @@
+_uuid               : d4e5f6g7-1234-5678-90ab-cdef12345678
+name                : "ovn_cluster_router"
+ports               : [e5f6g7h8-1234-5678-90ab-cdef12345678, f6g7h8i9-1234-5678-90ab-cdef12345678]
+policies            : []
+external_ids        : {k8s-cluster-id="cluster-1"}
+options             : {chassis="worker-1"}

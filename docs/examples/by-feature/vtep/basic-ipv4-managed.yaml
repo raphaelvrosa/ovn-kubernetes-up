@@ -1,0 +1,48 @@
+# VTEP: Basic IPv4 VTEP for EVPN
+# Complexity: Basic
+# Scenario: EVPN tunnel endpoint configuration
+# Use Case: Enable EVPN connectivity for User Defined Networks
+
+apiVersion: k8s.ovn.org/v1
+kind: VTEP
+metadata:
+  name: cluster-vtep
+spec:
+  # IPv4 CIDR for VTEP IP allocation
+  cidrs:
+  - "100.64.0.0/24"
+
+  # Managed mode: OVN-Kubernetes assigns IPs automatically
+  mode: Managed
+
+# Expected Result:
+# - Each node gets a VTEP IP from 100.64.0.0/24
+#   - Node 1: 100.64.0.1
+#   - Node 2: 100.64.0.2
+#   - Node 3: 100.64.0.3
+# - VXLAN tunnels use these IPs as endpoints for EVPN traffic
+# - Enables EVPN-based UDNs to connect to external EVPN fabric
+
+# VTEP IP Allocation:
+# Mode: Managed
+#   - OVN-Kubernetes allocates one IP per node from CIDR
+#   - Automatic assignment, no manual configuration needed
+#
+# Mode: Unmanaged (alternative)
+#   - External system assigns IPs (e.g., MetalLB, cloud provider)
+#   - OVN-Kubernetes discovers IPs via ovn-encap-ip configuration
+
+# Verification:
+# # Check VTEP resource:
+# kubectl get vtep cluster-vtep -o yaml
+#
+# # On each node, check assigned VTEP IP:
+# ssh <node> "ovs-vsctl get Open_vSwitch . external_ids:ovn-encap-ip"
+# # Should show: "100.64.0.X"
+#
+# # Check VXLAN tunnel ports:
+# ssh <node> "ovs-vsctl show | grep -A5 vxlan"
+# # Should show VXLAN interfaces with local_ip=100.64.0.X
+#
+# # Verify EVPN readiness:
+# # VTEP is ready for use with ClusterUserDefinedNetwork (EVPN transport)

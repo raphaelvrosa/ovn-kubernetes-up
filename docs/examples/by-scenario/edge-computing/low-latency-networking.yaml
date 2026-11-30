@@ -1,0 +1,199 @@
+# Edge Computing: Low-latency networking with QoS and NoOverlay
+# Complexity: Advanced
+# Scenario: Edge cluster requiring ultra-low latency
+# Use Case: Real-time processing (IoT, video analytics, industrial automation)
+
+---
+# Step 1: User Defined Network with NoOverlay transport
+apiVersion: k8s.ovn.org/v1
+kind: UserDefinedNetwork
+metadata:
+  name: edge-low-latency-network
+  namespace: edge-processing
+spec:
+  topology: Layer3
+  transport: NoOverlay  # No encapsulation overhead
+
+  layer3:
+    role: Primary
+    subnets:
+    - cidr: "100.64.0.0/16"
+      hostSubnet: 24
+
+  noOverlay:
+    outboundSNAT: Disabled  # Direct routing, no NAT overhead
+    routing: Managed        # OVN-K manages routing via BGP
+
+---
+# Step 2: NetworkQoS for real-time traffic
+apiVersion: k8s.ovn.org/v1alpha1
+kind: NetworkQoS
+metadata:
+  name: edge-qos
+  namespace: edge-processing
+spec:
+  priority: 100  # Highest priority
+
+  egress:
+  # Tier 1: Real-time control traffic (highest priority, no limit)
+  - dscp: 46  # EF - Expedited Forwarding
+    classifier:
+      to:
+      - podSelector:
+          matchLabels:
+            app: realtime-controller
+    # No bandwidth limit for critical control traffic
+
+  # Tier 2: Video analytics (high priority, generous limit)
+  - dscp: 34  # AF41
+    classifier:
+      to:
+      - podSelector:
+          matchLabels:
+            app: video-analytics
+    bandwidth:
+      rate: 500000  # 500 Mbps
+      burst: 50000  # 50 Mb burst
+
+  # Tier 3: Sensor data (medium priority, moderate limit)
+  - dscp: 26  # AF31
+    classifier:
+      to:
+      - podSelector:
+          matchLabels:
+            app: sensor-aggregator
+    bandwidth:
+      rate: 100000  # 100 Mbps
+      burst: 10000
+
+---
+# Step 3: EgressIP for edge gateway
+apiVersion: k8s.ovn.org/v1
+kind: EgressIP
+metadata:
+  name: edge-gateway-egressip
+spec:
+  egressIPs:
+  - 203.0.113.50  # Edge site public IP
+
+  namespaceSelector:
+    matchLabels:
+      site: edge-location-1
+
+  podSelector:
+    matchLabels:
+      egress: cloud  # Only pods communicating with cloud
+
+---
+# Step 4: RouteAdvertisements for BGP
+apiVersion: k8s.ovn.org/v1
+kind: RouteAdvertisements
+metadata:
+  name: edge-bgp-routes
+spec:
+  networkSelectors:
+  - networkSelectionType: DefaultNetwork
+
+  nodeSelector: {}
+
+  frrConfigurationSelector:
+    matchLabels:
+      bgp-config: edge-site
+
+  advertisements:
+  - PodNetwork
+
+---
+# Step 5: FRRConfiguration for local routing
+apiVersion: frrk8s.metallb.io/v1beta1
+kind: FRRConfiguration
+metadata:
+  name: edge-site-bgp
+  labels:
+    bgp-config: edge-site
+spec:
+  bgp:
+    routers:
+    - asn: 64600                    # Edge site AS
+      id: 192.168.100.1             # Edge router ID
+      neighbors:
+      - asn: 65000                  # Upstream network AS
+        address: 192.168.100.254    # Local gateway
+        port: 179
+
+---
+# Step 6: Create namespace
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: edge-processing
+  labels:
+    site: edge-location-1
+
+# Expected Result:
+# Low-Latency Networking:
+# - NoOverlay transport: No Geneve encapsulation overhead
+# - Direct routing via BGP
+# - No SNAT overhead for intra-cluster traffic
+# - Latency reduction: ~200-500µs vs Geneve overlay
+#
+# QoS Hierarchy:
+# 1. Realtime control: DSCP 46, no bandwidth limit (highest priority)
+# 2. Video analytics: DSCP 34, 500 Mbps limit
+# 3. Sensor data: DSCP 26, 100 Mbps limit
+#
+# Egress Optimization:
+# - Cloud-bound traffic uses EgressIP for return routing
+# - Local traffic uses direct routing (no NAT)
+# - BGP advertises pod network to local infrastructure
+#
+# Performance Characteristics:
+# - Pod-to-pod latency: <100µs (same node), <500µs (different node)
+# - DSCP marking overhead: ~10µs
+# - BGP convergence: ~1s on topology change
+
+# Edge Computing Use Cases:
+#
+# 1. Industrial Automation:
+#    - Realtime controller pods: DSCP 46 (PLC control, <10ms latency requirement)
+#    - Sensor aggregation: DSCP 26 (data collection)
+#    - Cloud sync: EgressIP for remote monitoring
+#
+# 2. Video Analytics:
+#    - Camera ingestion: NoOverlay for minimal latency
+#    - AI inference pods: DSCP 34 (high priority, bandwidth limited)
+#    - Cloud upload: EgressIP with rate limiting
+#
+# 3. IoT Gateway:
+#    - Device management: DSCP 46 (control plane)
+#    - Telemetry: DSCP 26 (data plane)
+#    - Cloud integration: EgressIP for device provisioning
+
+# Verification:
+# # Check NoOverlay network (no Geneve tunnels):
+# ovs-vsctl show | grep geneve
+# # Should NOT show Geneve tunnels for edge-low-latency-network
+#
+# # Check BGP routes:
+# kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp summary"
+# # Should show: 192.168.100.254, State: Established
+#
+# # Test low-latency (from realtime-controller pod):
+# kubectl exec -n edge-processing <controller-pod> -- ping -c 10 <sensor-pod-ip>
+# # Check latency: should be <500µs for different nodes
+#
+# # Verify QoS marking:
+# tcpdump -i eth0 -nn -v -c 5 src <controller-pod-ip>
+# # Look for: tos 0xb8 (DSCP 46)
+#
+# # Check bandwidth limiting:
+# # Deploy iperf3 server in destination pod:
+# iperf3 -s
+#
+# # From video-analytics pod:
+# kubectl exec -n edge-processing <video-pod> -- iperf3 -c <dest> -b 600M
+# # Should be limited to ~500 Mbps
+#
+# # Verify EgressIP for cloud traffic:
+# kubectl exec -n edge-processing <pod-with-egress-cloud-label> -- curl -s https://ifconfig.me
+# # Should return: 203.0.113.50

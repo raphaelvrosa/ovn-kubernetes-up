@@ -1,0 +1,147 @@
+# Multi-Tenancy: Complete tenant isolation with dedicated networks
+# Complexity: Advanced
+# Scenario: Isolated networks for multiple tenants
+# Use Case: SaaS platform with strict tenant isolation
+
+---
+# Tenant A: Finance Department
+apiVersion: k8s.ovn.org/v1
+kind: ClusterUserDefinedNetwork
+metadata:
+  name: tenant-a-network
+spec:
+  namespaceSelector:
+    matchLabels:
+      tenant: tenant-a
+
+  network:
+    topology: Layer3
+    layer3:
+      role: Primary
+      subnets:
+      - cidr: "10.100.0.0/16"
+        hostSubnet: 24
+
+---
+# Tenant B: HR Department
+apiVersion: k8s.ovn.org/v1
+kind: ClusterUserDefinedNetwork
+metadata:
+  name: tenant-b-network
+spec:
+  namespaceSelector:
+    matchLabels:
+      tenant: tenant-b
+
+  network:
+    topology: Layer3
+    layer3:
+      role: Primary
+      subnets:
+      - cidr: "10.200.0.0/16"
+        hostSubnet: 24
+
+---
+# Tenant A Namespace
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: finance
+  labels:
+    tenant: tenant-a
+
+---
+# Tenant B Namespace
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hr
+  labels:
+    tenant: tenant-b
+
+---
+# Tenant A EgressIP (for external service allowlisting)
+apiVersion: k8s.ovn.org/v1
+kind: EgressIP
+metadata:
+  name: tenant-a-egressip
+spec:
+  egressIPs:
+  - 203.0.113.10
+  namespaceSelector:
+    matchLabels:
+      tenant: tenant-a
+
+---
+# Tenant B EgressIP
+apiVersion: k8s.ovn.org/v1
+kind: EgressIP
+metadata:
+  name: tenant-b-egressip
+spec:
+  egressIPs:
+  - 203.0.113.20
+  namespaceSelector:
+    matchLabels:
+      tenant: tenant-b
+
+---
+# Tenant A Egress Firewall (restrict egress)
+apiVersion: k8s.ovn.org/v1
+kind: EgressFirewall
+metadata:
+  name: tenant-a-firewall
+  namespace: finance
+spec:
+  egress:
+  # Allow specific external services
+  - type: Allow
+    to:
+      cidrSelector: 198.51.100.0/24  # Partner API
+    ports:
+    - protocol: TCP
+      port: 443
+
+  # Deny all other egress
+  - type: Deny
+    to:
+      cidrSelector: 0.0.0.0/0
+
+---
+# Tenant A QoS (high-priority traffic)
+apiVersion: k8s.ovn.org/v1
+kind: EgressQoS
+metadata:
+  name: tenant-a-qos
+  namespace: finance
+spec:
+  egress:
+  - dscp: 46  # EF - Expedited Forwarding
+    podSelector:
+      matchLabels:
+        priority: critical
+
+# Expected Result:
+# - Tenant A (finance):
+#   - Isolated network: 10.100.0.0/16
+#   - Egress IP: 203.0.113.10
+#   - Firewall: Only 198.51.100.0/24:443 allowed
+#   - QoS: Critical pods marked DSCP 46
+# - Tenant B (hr):
+#   - Isolated network: 10.200.0.0/16
+#   - Egress IP: 203.0.113.20
+#   - No firewall (all egress allowed)
+#   - No QoS
+# - Complete isolation: Tenant A cannot reach Tenant B
+
+# Verification:
+# # Check isolation:
+# kubectl exec -n finance <pod> -- ping 10.200.0.5  # Should fail (different UDN)
+#
+# # Check egress IPs:
+# kubectl exec -n finance <pod> -- curl -s https://ifconfig.me  # Returns 203.0.113.10
+# kubectl exec -n hr <pod> -- curl -s https://ifconfig.me      # Returns 203.0.113.20
+#
+# # Check firewall (from finance namespace):
+# kubectl exec -n finance <pod> -- curl -s https://198.51.100.10  # Allowed
+# kubectl exec -n finance <pod> -- curl -s https://8.8.8.8        # Denied

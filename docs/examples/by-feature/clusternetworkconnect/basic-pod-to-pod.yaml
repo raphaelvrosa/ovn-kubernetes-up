@@ -1,0 +1,87 @@
+# Basic ClusterNetworkConnect: Connect two UDNs for pod-to-pod communication
+# Complexity: Intermediate
+# Scenario: Inter-UDN communication
+# Use Case: Microservices across different tenant networks need to communicate
+
+---
+# UDN 1: Frontend Network
+apiVersion: k8s.ovn.org/v1
+kind: ClusterUserDefinedNetwork
+metadata:
+  name: frontend-network
+spec:
+  namespaceSelector:
+    matchLabels:
+      tier: frontend
+
+  network:
+    topology: Layer3
+    layer3:
+      role: Primary
+      subnets:
+      - cidr: "10.100.0.0/16"
+        hostSubnet: 24
+
+---
+# UDN 2: Backend Network
+apiVersion: k8s.ovn.org/v1
+kind: ClusterUserDefinedNetwork
+metadata:
+  name: backend-network
+spec:
+  namespaceSelector:
+    matchLabels:
+      tier: backend
+
+  network:
+    topology: Layer3
+    layer3:
+      role: Primary
+      subnets:
+      - cidr: "10.200.0.0/16"
+        hostSubnet: 24
+
+---
+# ClusterNetworkConnect: Connect frontend and backend
+apiVersion: k8s.ovn.org/v1
+kind: ClusterNetworkConnect
+metadata:
+  name: frontend-backend-connect
+spec:
+  # Connect subnet for routing between UDNs
+  connectSubnet:
+    cidr: "172.16.0.0/24"
+    networkPrefix: 29  # Each UDN gets /29 (6 usable IPs)
+
+  # Networks to connect
+  networks:
+  - clusterUserDefinedNetworks:
+      matchLabels:
+        kubernetes.io/metadata.name: frontend-network
+  - clusterUserDefinedNetworks:
+      matchLabels:
+        kubernetes.io/metadata.name: backend-network
+
+# Expected Result:
+# - Frontend UDN: 10.100.0.0/16
+# - Backend UDN: 10.200.0.0/16
+# - Connect subnet allocations:
+#   - frontend-network: 172.16.0.0/29
+#   - backend-network: 172.16.0.8/29
+# - Static routes installed between UDN routers
+# - Frontend pods can reach backend pods and vice versa
+
+# Capacity Planning:
+# Formula: CIDR should contain 2*((L3 networks * max nodes) + L2 networks) IPs
+# Example: 2 L3 UDNs, 5 nodes max → 2*(2*5 + 0) = 20 IPs → /27 or larger
+
+# Verification:
+# # From frontend pod:
+# kubectl exec -n frontend <pod> -- ping <backend-pod-ip>  # Should succeed
+#
+# # From backend pod:
+# kubectl exec -n backend <pod> -- ping <frontend-pod-ip>  # Should succeed
+#
+# # Check routes in UDN routers:
+# ovn-nbctl lr-route-list ovn_cluster_router_frontend-network
+# # Should show route to 10.200.0.0/16 via connect subnet

@@ -1,0 +1,73 @@
+# Complete EVPN Setup: VTEP + ClusterUserDefinedNetwork
+# Complexity: Advanced
+# Scenario: EVPN integration with external fabric
+# Use Case: Connect Kubernetes UDNs to external EVPN datacenter fabric
+
+---
+# Step 1: Create VTEP for EVPN tunnel endpoints
+apiVersion: k8s.ovn.org/v1
+kind: VTEP
+metadata:
+  name: datacenter-vtep
+spec:
+  cidrs:
+  - "100.64.0.0/24"  # VTEP IP range
+  mode: Managed       # OVN-K manages VTEP IP allocation
+
+---
+# Step 2: Create EVPN-enabled ClusterUserDefinedNetwork
+apiVersion: k8s.ovn.org/v1
+kind: ClusterUserDefinedNetwork
+metadata:
+  name: finance-evpn-network
+spec:
+  namespaceSelector:
+    matchLabels:
+      department: finance
+
+  network:
+    topology: Layer2
+    transport: EVPN
+
+    layer2:
+      role: Primary
+      subnets:
+      - "10.200.0.0/24"
+      defaultGatewayIPs:
+      - "10.200.0.1"
+
+    evpn:
+      vtep: datacenter-vtep  # Reference to VTEP above
+      macVRF:
+        vni: 2000
+        routeTarget: "65000:2000"
+      ipVRF:
+        vni: 2001
+        routeTarget: "65000:2001"
+
+---
+# Step 3: Create namespace with matching label
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: finance-dept
+  labels:
+    department: finance
+
+# Expected Result:
+# - VTEP IPs allocated to nodes (100.64.0.1, 100.64.0.2, ...)
+# - Finance network uses VXLAN (VNI 2000 for MAC-VRF, 2001 for IP-VRF)
+# - Finance pods can communicate with external EVPN network via BGP/EVPN
+# - Layer 2 stretching allows VM migration from external network
+
+# Verification:
+# kubectl get vtep datacenter-vtep
+# kubectl get cudn finance-evpn-network
+# kubectl get namespace finance-dept --show-labels
+#
+# # On node, check VTEP IP:
+# ovs-vsctl get Open_vSwitch . external_ids:ovn-encap-ip
+# # Should show: "100.64.0.X"
+#
+# # Check FRR EVPN configuration:
+# kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp l2vpn evpn summary"

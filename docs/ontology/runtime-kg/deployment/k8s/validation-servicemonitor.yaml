@@ -1,0 +1,71 @@
+---
+# Service for validation pods metrics endpoint
+apiVersion: v1
+kind: Service
+metadata:
+  name: ovnk-validator-metrics
+  namespace: ovn-kubernetes
+  labels:
+    app: ovnk-validator
+    component: validation
+spec:
+  selector:
+    app: ovnk-validator
+    component: validation
+  ports:
+  - name: metrics
+    port: 8000
+    targetPort: 8000
+    protocol: TCP
+  clusterIP: None  # Headless service for direct pod access
+  type: ClusterIP
+
+---
+# ServiceMonitor for Prometheus Operator
+# Tells Prometheus to scrape validation pods
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ovnk-validator
+  namespace: ovn-kubernetes
+  labels:
+    app: ovnk-validator
+    component: validation
+    prometheus: k8s  # Match your Prometheus instance label
+spec:
+  # Select service to scrape
+  selector:
+    matchLabels:
+      app: ovnk-validator
+      component: validation
+
+  # Endpoint configuration
+  endpoints:
+  - port: metrics
+    interval: 30s      # Scrape every 30 seconds
+    scrapeTimeout: 10s # Timeout after 10 seconds
+    path: /metrics     # Metrics endpoint path
+    scheme: http
+
+    # Relabeling to add cluster name
+    relabelings:
+    - sourceLabels: [__meta_kubernetes_namespace]
+      targetLabel: namespace
+    - sourceLabels: [__meta_kubernetes_pod_name]
+      targetLabel: pod
+    - sourceLabels: [__meta_kubernetes_pod_node_name]
+      targetLabel: node
+
+    # Metric relabeling (optional - filter or transform metrics)
+    metricRelabelings:
+    - sourceLabels: [__name__]
+      regex: 'ovnk_validation_.*'
+      action: keep  # Only keep ovnk_validation_* metrics
+
+  # Which namespaces to monitor
+  namespaceSelector:
+    matchNames:
+    - ovn-kubernetes
+
+  # Job label (will appear as 'job' label in metrics)
+  jobLabel: app

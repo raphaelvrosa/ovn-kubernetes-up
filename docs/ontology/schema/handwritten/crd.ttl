@@ -1,0 +1,282 @@
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix ovnk: <http://ovn-kubernetes.io/ontology#> .
+@prefix crd: <http://ovn-kubernetes.io/ontology/crd#> .
+
+# ============================================================================
+# OVN-Kubernetes CRD Ontology
+# ============================================================================
+# Description: Ontology defining the 11 CRDs in OVN-Kubernetes
+# Version: 1.0.0
+# Date: 2026-04-20
+# ============================================================================
+
+# Import base ontology
+<http://ovn-kubernetes.io/ontology/crd>
+    a owl:Ontology ;
+    owl:imports <http://ovn-kubernetes.io/ontology> ;
+    rdfs:label "OVN-Kubernetes CRD Ontology" ;
+    rdfs:comment "Defines the 11 Custom Resource Definitions and their properties" .
+
+# ============================================================================
+# Egress CRDs (4 CRDs)
+# ============================================================================
+
+crd:EgressIP
+    a ovnk:EgressCRD ;
+    ovnk:kind "EgressIP" ;
+    ovnk:apiVersion "k8s.ovn.org/v1" ;
+    ovnk:scope "Cluster" ;
+    ovnk:stability "stable" ;
+    rdfs:label "EgressIP" ;
+    rdfs:comment "Assigns predictable source IPs to namespace/pod egress traffic" ;
+    skos:definition "CRD for assigning static egress IPs to pods for external service allowlisting" ;
+    skos:example "Assign 203.0.113.10 as source IP for all pods in namespace=backend" ;
+    ovnk:hasField "spec.egressIPs" ;
+    ovnk:hasField "spec.namespaceSelector" ;
+    ovnk:hasField "spec.podSelector" ;
+    ovnk:hasField "status.items" ;
+    ovnk:validates "egressIPs must be valid IPv4/IPv6 addresses" ;
+    ovnk:validates "at least one selector (namespace or pod) required" .
+
+crd:EgressFirewall
+    a ovnk:EgressCRD ;
+    ovnk:kind "EgressFirewall" ;
+    ovnk:apiVersion "k8s.ovn.org/v1" ;
+    ovnk:scope "Namespaced" ;
+    ovnk:stability "stable" ;
+    rdfs:label "EgressFirewall" ;
+    rdfs:comment "Namespace-level egress ACLs with DNS support" ;
+    skos:definition "CRD for restricting egress traffic from namespaces" ;
+    skos:example "Block all egress except specific CIDR ranges and DNS names" ;
+    ovnk:hasField "spec.egress" ;
+    ovnk:hasField "spec.egress[].type" ;
+    ovnk:hasField "spec.egress[].to.cidrSelector" ;
+    ovnk:hasField "spec.egress[].to.dnsName" ;
+    ovnk:hasField "spec.egress[].ports" ;
+    ovnk:validates "type must be Allow or Deny" ;
+    ovnk:validates "cidrSelector or dnsName required" ;
+    ovnk:validates "rules evaluated in order, first match wins" .
+
+crd:EgressQoS
+    a ovnk:EgressCRD ;
+    ovnk:kind "EgressQoS" ;
+    ovnk:apiVersion "k8s.ovn.org/v1" ;
+    ovnk:scope "Namespaced" ;
+    ovnk:stability "stable" ;
+    rdfs:label "EgressQoS" ;
+    rdfs:comment "DSCP marking for traffic prioritization" ;
+    skos:definition "CRD for marking egress traffic with DSCP values" ;
+    skos:example "Mark VoIP traffic with DSCP 46 (EF)" ;
+    ovnk:hasField "spec.egress" ;
+    ovnk:hasField "spec.egress[].dscp" ;
+    ovnk:hasField "spec.egress[].podSelector" ;
+    ovnk:hasField "spec.egress[].dstCIDR" ;
+    ovnk:validates "dscp must be 0-63" ;
+    ovnk:validates "podSelector optional (default: all pods in namespace)" .
+
+crd:EgressService
+    a ovnk:EgressCRD ;
+    ovnk:kind "EgressService" ;
+    ovnk:apiVersion "k8s.ovn.org/v1" ;
+    ovnk:scope "Namespaced" ;
+    ovnk:stability "stable" ;
+    rdfs:label "EgressService" ;
+    rdfs:comment "Service-level source IP (overrides EgressIP)" ;
+    skos:definition "CRD for using Service LoadBalancer IP as egress source" ;
+    skos:example "Use Service LoadBalancer IP as source for backend pods" ;
+    ovnk:hasField "spec.sourceIPBy" ;
+    ovnk:hasField "spec.nodeSelector" ;
+    ovnk:hasField "status.host" ;
+    ovnk:validates "sourceIPBy must be LoadBalancerIP or Network" ;
+    ovnk:priority 125 ;
+    rdfs:comment "Priority 125 overrides EgressIP (priority 120)" .
+
+# ============================================================================
+# Network CRDs (4 CRDs)
+# ============================================================================
+
+crd:UserDefinedNetwork
+    a ovnk:NetworkCRD ;
+    ovnk:kind "UserDefinedNetwork" ;
+    ovnk:apiVersion "k8s.ovn.org/v1" ;
+    ovnk:scope "Namespaced" ;
+    ovnk:stability "stable" ;
+    rdfs:label "UserDefinedNetwork" ;
+    rdfs:comment "Namespace-scoped secondary networks (Layer2/Layer3/Localnet)" ;
+    skos:definition "CRD for creating isolated secondary networks within a namespace" ;
+    skos:example "Create Layer3 network with 10.100.0.0/16 for tenant isolation" ;
+    ovnk:hasField "spec.topology" ;
+    ovnk:hasField "spec.layer2" ;
+    ovnk:hasField "spec.layer3" ;
+    ovnk:hasField "spec.localnet" ;
+    ovnk:hasField "spec.layer3.role" ;
+    ovnk:hasField "spec.layer3.subnets" ;
+    ovnk:validates "topology must be Layer2, Layer3, or Localnet" ;
+    ovnk:validates "role must be Primary or Secondary" .
+
+crd:ClusterUserDefinedNetwork
+    a ovnk:NetworkCRD ;
+    ovnk:kind "ClusterUserDefinedNetwork" ;
+    ovnk:apiVersion "k8s.ovn.org/v1" ;
+    ovnk:scope "Cluster" ;
+    ovnk:stability "stable" ;
+    rdfs:label "ClusterUserDefinedNetwork" ;
+    rdfs:comment "Cluster-scoped shared networks across namespaces" ;
+    skos:definition "CRD for creating shared networks accessible from multiple namespaces" ;
+    skos:example "Create shared monitoring network for multi-tenant cluster" ;
+    ovnk:hasField "spec.namespaceSelector" ;
+    ovnk:hasField "spec.network.topology" ;
+    ovnk:hasField "spec.network.layer3" ;
+    ovnk:hasField "spec.network.transport" ;
+    ovnk:validates "namespaceSelector selects which namespaces can use this network" ;
+    ovnk:validates "transport can be Geneve (default), NoOverlay, or EVPN" .
+
+crd:ClusterNetworkConnect
+    a ovnk:NetworkCRD ;
+    ovnk:kind "ClusterNetworkConnect" ;
+    ovnk:apiVersion "k8s.ovn.org/v1" ;
+    ovnk:scope "Cluster" ;
+    ovnk:stability "stable" ;
+    rdfs:label "ClusterNetworkConnect" ;
+    rdfs:comment "UDN interconnection via connect subnets" ;
+    skos:definition "CRD for connecting isolated user-defined networks" ;
+    skos:example "Connect tenant-a network to tenant-b network for service mesh" ;
+    ovnk:hasField "spec.networkA" ;
+    ovnk:hasField "spec.networkB" ;
+    ovnk:hasField "spec.connectSubnet" ;
+    ovnk:validates "networkA and networkB must reference ClusterUserDefinedNetworks" ;
+    ovnk:validates "connectSubnet allocates IPs for inter-network routing" ;
+    ovnk:references crd:ClusterUserDefinedNetwork .
+
+crd:NetworkQoS
+    a ovnk:NetworkCRD ;
+    ovnk:kind "NetworkQoS" ;
+    ovnk:apiVersion "k8s.ovn.org/v1alpha1" ;
+    ovnk:scope "Namespaced" ;
+    ovnk:stability "alpha" ;
+    rdfs:label "NetworkQoS" ;
+    rdfs:comment "DSCP marking + bandwidth policing (Alpha)" ;
+    skos:definition "CRD for advanced QoS with rate limiting and DSCP marking" ;
+    skos:example "Limit S3 uploads to 10 Mbps with DSCP 8" ;
+    ovnk:hasField "spec.priority" ;
+    ovnk:hasField "spec.egress" ;
+    ovnk:hasField "spec.egress[].dscp" ;
+    ovnk:hasField "spec.egress[].bandwidth.rate" ;
+    ovnk:hasField "spec.egress[].bandwidth.burst" ;
+    ovnk:validates "priority must be 0-100" ;
+    ovnk:validates "dscp must be 0-63" ;
+    ovnk:validates "rate and burst in kbps and kilobits" ;
+    rdfs:comment "⚠️ Alpha API - may change without notice, not production-ready" .
+
+# ============================================================================
+# Routing CRDs (2 CRDs)
+# ============================================================================
+
+crd:RouteAdvertisements
+    a ovnk:RoutingCRD ;
+    ovnk:kind "RouteAdvertisements" ;
+    ovnk:apiVersion "k8s.ovn.org/v1" ;
+    ovnk:scope "Cluster" ;
+    ovnk:stability "stable" ;
+    rdfs:label "RouteAdvertisements" ;
+    rdfs:comment "BGP advertisement of pod networks and EgressIPs" ;
+    skos:definition "CRD for advertising routes via BGP (requires FRR/MetalLB)" ;
+    skos:example "Advertise pod network and EgressIPs to TOR switches" ;
+    ovnk:hasField "spec.networkSelectors" ;
+    ovnk:hasField "spec.nodeSelector" ;
+    ovnk:hasField "spec.frrConfigurationSelector" ;
+    ovnk:hasField "spec.advertisements" ;
+    ovnk:validates "advertisements can include PodNetwork, EgressIP" ;
+    ovnk:validates "requires FRRConfiguration from MetalLB" .
+
+crd:AdminPolicyBasedExternalRoute
+    a ovnk:RoutingCRD ;
+    ovnk:kind "AdminPolicyBasedExternalRoute" ;
+    ovnk:apiVersion "k8s.ovn.org/v1" ;
+    ovnk:scope "Cluster" ;
+    ovnk:stability "stable" ;
+    rdfs:label "AdminPolicyBasedExternalRoute" ;
+    rdfs:comment "Namespace-based external gateway routing with BFD" ;
+    skos:definition "CRD for routing traffic via external gateways with health checks" ;
+    skos:example "Route namespace traffic via 192.168.1.1 with BFD monitoring" ;
+    ovnk:hasField "spec.from.namespaceSelector" ;
+    ovnk:hasField "spec.nextHops.static" ;
+    ovnk:hasField "spec.nextHops.dynamic" ;
+    ovnk:hasField "spec.nextHops.bfdEnabled" ;
+    ovnk:validates "static or dynamic nextHops required" ;
+    ovnk:validates "BFD provides gateway health monitoring" .
+
+# ============================================================================
+# EVPN CRDs (1 CRD)
+# ============================================================================
+
+crd:VTEP
+    a ovnk:NetworkCRD ;
+    ovnk:kind "VTEP" ;
+    ovnk:apiVersion "k8s.ovn.org/v1" ;
+    ovnk:scope "Cluster" ;
+    ovnk:stability "stable" ;
+    rdfs:label "VTEP" ;
+    rdfs:comment "VXLAN tunnel endpoints for EVPN" ;
+    skos:definition "CRD for integrating with external EVPN fabric via VXLAN" ;
+    skos:example "Create VTEP for connecting to datacenter EVPN spine-leaf" ;
+    ovnk:hasField "spec.ipAddressPool" ;
+    ovnk:hasField "spec.ipMode" ;
+    ovnk:hasField "spec.hostNetwork" ;
+    ovnk:validates "ipMode can be Manual or Managed" ;
+    ovnk:validates "Managed mode auto-allocates IPs from pool" ;
+    rdfs:comment "Used with ClusterUserDefinedNetwork transport=EVPN" ;
+    ovnk:references crd:ClusterUserDefinedNetwork .
+
+# ============================================================================
+# CRD Relationships and Interactions
+# ============================================================================
+
+# EgressService overrides EgressIP
+crd:EgressService rdfs:comment "Overrides EgressIP for matching pods (priority 125 > 120)" .
+
+# ClusterNetworkConnect references ClusterUserDefinedNetwork
+crd:ClusterNetworkConnect ovnk:references crd:ClusterUserDefinedNetwork .
+
+# VTEP is used with ClusterUserDefinedNetwork EVPN transport
+crd:VTEP ovnk:references crd:ClusterUserDefinedNetwork .
+
+# RouteAdvertisements can advertise EgressIP
+crd:RouteAdvertisements ovnk:references crd:EgressIP .
+
+# ============================================================================
+# CRD API Version Summary
+# ============================================================================
+# v1 (stable): 10 CRDs
+#   - EgressIP, EgressFirewall, EgressQoS, EgressService
+#   - UserDefinedNetwork, ClusterUserDefinedNetwork, ClusterNetworkConnect
+#   - RouteAdvertisements, AdminPolicyBasedExternalRoute
+#   - VTEP
+#
+# v1alpha1 (alpha): 1 CRD
+#   - NetworkQoS
+# ============================================================================
+
+# ============================================================================
+# CRD Priority Hierarchy
+# ============================================================================
+# EgressService: 125 (highest - service-level)
+# EgressIP: 120 (namespace/pod-level)
+# Default: 100 (no egress configuration)
+# ============================================================================
+
+# ============================================================================
+# CRD Scope Summary
+# ============================================================================
+# Cluster-scoped (8 CRDs):
+#   - EgressIP, ClusterUserDefinedNetwork, ClusterNetworkConnect
+#   - RouteAdvertisements, AdminPolicyBasedExternalRoute, VTEP
+#
+# Namespace-scoped (5 CRDs):
+#   - EgressFirewall, EgressQoS, EgressService
+#   - UserDefinedNetwork, NetworkQoS
+# ============================================================================

@@ -1,0 +1,9 @@
+_uuid               : dp1-1234-5678-90ab-cdef12345678
+tunnel_key          : 1
+external_ids        : {logical-switch="e5f6g7h8-1234-5678-90ab-cdef12345678", name="worker-1"}
+load_balancers      : [i9j0k1l2-1234-5678-90ab-cdef12345678]
+
+_uuid               : dp2-1234-5678-90ab-cdef12345678
+tunnel_key          : 2
+external_ids        : {logical-router="d4e5f6g7-1234-5678-90ab-cdef12345678", name="ovn_cluster_router"}
+load_balancers      : []

@@ -1,0 +1,48 @@
+# EgressFirewall: Allow specific CIDR, deny all else
+# Complexity: Basic
+# Scenario: Restrict namespace egress to approved external services
+# Use Case: Compliance requirement to block unauthorized egress
+
+apiVersion: k8s.ovn.org/v1
+kind: EgressFirewall
+metadata:
+  name: compliance-firewall
+  namespace: secure-app
+spec:
+  egress:
+  # Rule 1: Allow corporate network
+  - type: Allow
+    to:
+      cidrSelector: 10.0.0.0/8
+
+  # Rule 2: Allow specific cloud provider services
+  - type: Allow
+    to:
+      cidrSelector: 203.0.113.0/24
+    ports:
+    - protocol: TCP
+      port: 443
+
+  # Rule 3: Allow DNS
+  - type: Allow
+    to:
+      cidrSelector: 0.0.0.0/0
+    ports:
+    - protocol: UDP
+      port: 53
+
+  # Rule 4: Deny everything else
+  - type: Deny
+    to:
+      cidrSelector: 0.0.0.0/0
+
+# Expected Result:
+# - Pods can reach 10.0.0.0/8 (corporate network)
+# - Pods can reach 203.0.113.0/24 on port 443 (approved service)
+# - Pods can perform DNS queries
+# - All other egress traffic is blocked
+
+# Verification:
+# kubectl exec -n secure-app <pod> -- curl -s http://10.1.2.3  # Allowed
+# kubectl exec -n secure-app <pod> -- curl -s https://203.0.113.10  # Allowed
+# kubectl exec -n secure-app <pod> -- curl -s https://8.8.8.8  # Denied

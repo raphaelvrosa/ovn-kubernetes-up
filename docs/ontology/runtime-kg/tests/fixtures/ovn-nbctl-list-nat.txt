@@ -1,0 +1,7 @@
+_uuid               : g7h8i9j0-1234-5678-90ab-cdef12345678
+type                : "snat"
+logical_ip          : "10.128.0.45"
+external_ip         : "192.168.10.100"
+external_mac        : ""
+logical_port        : ""
+external_ids        : {egressip="egressip-prod"}

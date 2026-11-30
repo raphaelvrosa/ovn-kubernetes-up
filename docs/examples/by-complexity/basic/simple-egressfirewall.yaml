@@ -1,0 +1,43 @@
+# Simple EgressFirewall: Block all egress except specific service
+# Complexity: Basic
+# Scenario: Restrict namespace egress to specific external service
+# Use Case: Security compliance, prevent data exfiltration
+
+apiVersion: k8s.ovn.org/v1
+kind: EgressFirewall
+metadata:
+  name: simple-firewall
+  namespace: restricted-app
+spec:
+  egress:
+  # Rule 1: Allow specific external API
+  - type: Allow
+    to:
+      cidrSelector: 203.0.113.0/24
+    ports:
+    - protocol: TCP
+      port: 443
+
+  # Rule 2: Allow DNS
+  - type: Allow
+    to:
+      cidrSelector: 0.0.0.0/0
+    ports:
+    - protocol: UDP
+      port: 53
+
+  # Rule 3: Deny everything else (evaluated last)
+  - type: Deny
+    to:
+      cidrSelector: 0.0.0.0/0
+
+# Expected Result:
+# - Pods in 'restricted-app' namespace can only:
+#   1. Connect to 203.0.113.0/24 on port 443 (HTTPS)
+#   2. Perform DNS lookups (UDP port 53)
+# - All other egress traffic is blocked
+
+# Verification:
+# kubectl exec -n restricted-app <pod> -- curl -s https://203.0.113.10  # Allowed
+# kubectl exec -n restricted-app <pod> -- curl -s https://8.8.8.8       # Denied
+# kubectl exec -n restricted-app <pod> -- nslookup google.com           # Allowed (DNS)

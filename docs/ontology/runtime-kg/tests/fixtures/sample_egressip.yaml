@@ -1,0 +1,20 @@
+apiVersion: k8s.ovn.org/v1
+kind: EgressIP
+metadata:
+  name: egressip-prod
+spec:
+  egressIPs:
+  - 192.168.10.100
+  - 192.168.10.101
+  namespaceSelector:
+    matchLabels:
+      environment: prod
+  podSelector:
+    matchLabels:
+      needs-egress: "true"
+status:
+  items:
+  - egressIP: 192.168.10.100
+    node: worker-1
+  - egressIP: 192.168.10.101
+    node: worker-2

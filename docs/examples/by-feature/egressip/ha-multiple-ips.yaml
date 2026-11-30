@@ -1,0 +1,38 @@
+# High-Availability EgressIP: Multiple IPs for failover
+# Complexity: Intermediate
+# Scenario: High-availability with automatic failover
+# Use Case: Mission-critical applications requiring HA
+
+apiVersion: k8s.ovn.org/v1
+kind: EgressIP
+metadata:
+  name: production-ha-egressip
+spec:
+  # Multiple egress IPs for HA
+  egressIPs:
+  - 203.0.113.10
+  - 203.0.113.11
+  - 203.0.113.12
+
+  # Target production namespace
+  namespaceSelector:
+    matchLabels:
+      env: production
+
+  # Optional: Target specific pods
+  podSelector:
+    matchLabels:
+      tier: frontend
+
+# Expected Result:
+# - Three egress IPs assigned across eligible nodes
+# - Load distribution across nodes
+# - Automatic failover if node fails (~30s reassignment)
+# - Only frontend pods in production namespace affected
+
+# Verification:
+# kubectl get egressip production-ha-egressip -o yaml | grep -A20 'status:'
+# # Check 'items' for IP assignments:
+# # - egressIP: 203.0.113.10, node: node1
+# # - egressIP: 203.0.113.11, node: node2
+# # - egressIP: 203.0.113.12, node: node3

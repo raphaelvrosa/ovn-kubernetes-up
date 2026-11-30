@@ -1,0 +1,11 @@
+_uuid               : mb1-1234-5678-90ab-cdef12345678
+logical_port        : "rtos-worker-1"
+mac                 : "0a:58:0a:80:00:2d"
+ip                  : "10.128.0.45"
+datapath            : dp2-1234-5678-90ab-cdef12345678
+
+_uuid               : mb2-1234-5678-90ab-cdef12345678
+logical_port        : "rtos-worker-2"
+mac                 : "0a:58:0a:80:00:3e"
+ip                  : "10.129.0.1"
+datapath            : dp2-1234-5678-90ab-cdef12345678

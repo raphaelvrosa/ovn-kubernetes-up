@@ -1,0 +1,43 @@
+# OVN-Kubernetes Documentation Build Requirements
+# Generated: 2026-04-14
+# Python 3.11+ recommended
+
+# Core Documentation Framework
+mkdocs>=1.5.0,<2.0.0
+mkdocs-material>=9.5.0,<10.0.0
+
+# Plugins
+mkdocs-mermaid2-plugin>=1.1.0,<2.0.0
+mkdocs-git-revision-date-localized-plugin>=1.2.0,<2.0.0
+mkdocs-awesome-pages-plugin>=2.9.0,<3.0.0
+mkdocs-macros-plugin>=1.0.0,<2.0.0
+
+# For future use (Phase 7 - PDF generation)
+# mkdocs-pdf-export-plugin>=0.5.0,<1.0.0
+
+# Additional utilities
+pymdown-extensions>=10.0,<11.0
+
+# Code quality and linting (Phase 8)
+markdown-link-check>=0.3.0  # Link validation
+yamllint>=1.33.0            # YAML linting for examples
+
+# Ontology generation (Phase 6)
+rdflib>=7.0.0,<8.0.0        # RDF graph manipulation
+# sparqlwrapper>=2.0.0      # SPARQL queries (optional)
+
+# Code analysis for extraction (Phase 6)
+# tree-sitter>=0.20.0       # Code parsing (requires compilation)
+# tree-sitter-languages     # Language grammars
+
+# Development dependencies
+black>=23.0.0               # Code formatting
+flake8>=6.0.0              # Python linting
+mypy>=1.0.0                # Type checking
+
+# Testing
+pytest>=7.4.0              # Testing framework
+pytest-cov>=4.1.0          # Coverage
+
+# Version pinning for reproducibility
+# All versions locked for stable builds

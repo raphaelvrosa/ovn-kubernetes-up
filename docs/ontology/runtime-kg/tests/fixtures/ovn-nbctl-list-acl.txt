@@ -1,0 +1,8 @@
+_uuid               : h8i9j0k1-1234-5678-90ab-cdef12345678
+action              : "allow-related"
+direction           : "from-lport"
+match               : "ip4.src == 10.128.0.0/23"
+priority            : 1001
+log                 : false
+severity            : ""
+external_ids        : {k8s-networkpolicy="default/allow-frontend"}

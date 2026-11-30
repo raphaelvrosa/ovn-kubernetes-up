@@ -1,0 +1,225 @@
+---
+# PrometheusRule for OVN-Kubernetes validation alerts
+# Defines alert rules based on validation metrics
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ovnk-validation-alerts
+  namespace: ovn-kubernetes
+  labels:
+    app: ovnk-validator
+    component: validation
+    prometheus: k8s
+    role: alert-rules
+spec:
+  groups:
+  - name: ovnk-validation
+    interval: 30s
+    rules:
+
+    # Alert: Validation run failed
+    - alert: OVNKValidationRunFailed
+      expr: ovnk_validation_run_status == 0
+      for: 5m
+      labels:
+        severity: warning
+        component: ovn-kubernetes
+        category: validation
+      annotations:
+        summary: "OVN-Kubernetes validation run failed on {{ $labels.cluster }}"
+        description: |
+          Validation run status is 0 (failure) on cluster {{ $labels.cluster }}.
+          This indicates validation queries failed or errored.
+
+          Current status: {{ $value }}
+
+          Check validation pod logs:
+            oc logs -l app=ovnk-validator -n ovn-kubernetes --tail=100
+        runbook_url: "https://github.com/ovn-org/ovn-kubernetes/blob/master/docs/ontology/runtime-kg/deployment/README.md#troubleshooting"
+
+    # Alert: High violation count
+    - alert: OVNKHighViolationCount
+      expr: ovnk_validation_total_violations > 50
+      for: 10m
+      labels:
+        severity: warning
+        component: ovn-kubernetes
+        category: validation
+      annotations:
+        summary: "High violation count detected: {{ $value }} violations on {{ $labels.cluster }}"
+        description: |
+          Total violations exceeds 50 on cluster {{ $labels.cluster }}.
+
+          Current violations: {{ $value }}
+
+          This may indicate:
+          - Cluster state degradation
+          - Controller failures
+          - Network policy misconfigurations
+
+          Check individual query violations for details.
+        runbook_url: "https://github.com/ovn-org/ovn-kubernetes/blob/master/docs/ontology/runtime-kg/queries/validation/README.md"
+
+    # Alert: Critical violations detected
+    - alert: OVNKCriticalViolations
+      expr: sum by (cluster) (ovnk_validation_violations_total{severity="CRITICAL"}) > 0
+      for: 5m
+      labels:
+        severity: critical
+        component: ovn-kubernetes
+        category: validation
+      annotations:
+        summary: "Critical violations detected on {{ $labels.cluster }}"
+        description: |
+          Critical severity violations detected on cluster {{ $labels.cluster }}.
+
+          Critical violations: {{ $value }}
+
+          Critical violations indicate severe issues:
+          - Pods without network connectivity (orphaned_pods)
+          - IP address conflicts (duplicate_ips)
+          - Network policies not enforced (acl_policy_mismatch)
+          - Missing datapaths (datapath_binding)
+
+          Immediate investigation required.
+        runbook_url: "https://github.com/ovn-org/ovn-kubernetes/blob/master/docs/ontology/runtime-kg/queries/validation/README.md"
+
+    # Alert: Validation query taking too long
+    - alert: OVNKValidationQuerySlow
+      expr: ovnk_validation_query_duration_seconds{quantile="0.99"} > 60
+      for: 15m
+      labels:
+        severity: info
+        component: ovn-kubernetes
+        category: validation
+      annotations:
+        summary: "Validation query {{ $labels.query }} is slow on {{ $labels.cluster }}"
+        description: |
+          Query {{ $labels.query }} p99 latency exceeds 60 seconds on cluster {{ $labels.cluster }}.
+
+          P99 latency: {{ $value }}s
+
+          This may indicate:
+          - Large cluster scale (increase timeout)
+          - Neo4j performance issues (check indexes)
+          - Query needs optimization
+
+          Consider increasing timeout for this query in ConfigMap.
+        runbook_url: "https://github.com/ovn-org/ovn-kubernetes/blob/master/docs/ontology/runtime-kg/queries/validation/README.md#configuration"
+
+    # Alert: Multiple validation queries failing
+    - alert: OVNKMultipleQueriesFailing
+      expr: ovnk_validation_queries_failed > 3
+      for: 10m
+      labels:
+        severity: warning
+        component: ovn-kubernetes
+        category: validation
+      annotations:
+        summary: "Multiple validation queries failing on {{ $labels.cluster }}"
+        description: |
+          {{ $value }} validation queries are failing on cluster {{ $labels.cluster }}.
+
+          This may indicate:
+          - Widespread cluster state issues
+          - Neo4j connectivity problems
+          - Query timeout configuration too aggressive
+
+          Check validation pod logs and Neo4j status.
+        runbook_url: "https://github.com/ovn-org/ovn-kubernetes/blob/master/docs/ontology/runtime-kg/deployment/README.md#troubleshooting"
+
+    # Alert: Validation queries erroring
+    - alert: OVNKValidationQueriesErroring
+      expr: ovnk_validation_queries_errors > 0
+      for: 5m
+      labels:
+        severity: warning
+        component: ovn-kubernetes
+        category: validation
+      annotations:
+        summary: "{{ $value }} validation queries errored on {{ $labels.cluster }}"
+        description: |
+          {{ $value }} validation queries encountered errors on cluster {{ $labels.cluster }}.
+
+          Common error causes:
+          - Query timeout (increase timeout_seconds in config)
+          - Neo4j connection lost
+          - Query syntax error
+          - Database corruption
+
+          Check validation pod logs:
+            oc logs -l app=ovnk-validator -n ovn-kubernetes | grep ERROR
+        runbook_url: "https://github.com/ovn-org/ovn-kubernetes/blob/master/docs/ontology/runtime-kg/deployment/README.md#troubleshooting"
+
+    # Alert: No validation run in 24 hours
+    - alert: OVNKValidationStale
+      expr: time() - ovnk_validation_run_timestamp > 86400
+      for: 1h
+      labels:
+        severity: warning
+        component: ovn-kubernetes
+        category: validation
+      annotations:
+        summary: "No validation run in 24 hours on {{ $labels.cluster }}"
+        description: |
+          Last validation run on cluster {{ $labels.cluster }} was more than 24 hours ago.
+
+          Last run: {{ $value | humanizeDuration }} ago
+
+          This may indicate:
+          - CronJob suspended
+          - CronJob failing to schedule
+          - All jobs failing (check history limit)
+
+          Check CronJob status:
+            oc get cronjob ovnk-validation -n ovn-kubernetes
+            oc get jobs -l app=ovnk-validator -n ovn-kubernetes
+        runbook_url: "https://github.com/ovn-org/ovn-kubernetes/blob/master/docs/ontology/runtime-kg/deployment/README.md#operational-guide"
+
+    # Alert: Orphaned pods detected (critical invariant)
+    - alert: OVNKOrphanedPodsDetected
+      expr: ovnk_validation_violations_total{query="orphaned_pods_validation"} > 0
+      for: 10m
+      labels:
+        severity: critical
+        component: ovn-kubernetes
+        category: validation
+      annotations:
+        summary: "{{ $value }} pods without network connectivity on {{ $labels.cluster }}"
+        description: |
+          Orphaned pods detected on cluster {{ $labels.cluster }}.
+
+          Affected pods: {{ $value }}
+
+          These pods have no LogicalSwitchPort in OVN NBDB, meaning they have NO network connectivity.
+          This is a critical issue requiring immediate investigation.
+
+          Possible causes:
+          - ovnkube-node failed to create LSP
+          - Race condition during pod creation
+          - Database synchronization issue
+
+          Investigation:
+            oc get pods -A | grep -v Running
+            oc logs -n ovn-kubernetes ovnkube-node-xxxxx
+        runbook_url: "https://github.com/ovn-org/ovn-kubernetes/blob/master/docs/ontology/runtime-kg/queries/validation/invariant/orphaned_pods.py"
+
+    # Alert: NBDB-SBDB sync issues
+    - alert: OVNKNBDBSBDBSyncIssue
+      expr: ovnk_validation_violations_total{query="nbdb_sbdb_sync_validation"} > 10
+      for: 15m
+      labels:
+        severity: warning
+        component: ovn-kubernetes
+        category: validation
+      annotations:
+        summary: "NBDB-SBDB sync issues on {{ $labels.cluster }}: {{ $value }} ports"
+        description: |
+          {{ $value }} LogicalSwitchPorts are marked 'up' in NBDB but have no PortBinding in SBDB.
+
+          This indicates ovn-northd or ovn-controller synchronization issues.
+
+          Investigation:
+            oc logs -n ovn-kubernetes ovnkube-master-xxxxx | grep northd
+            oc exec ovnkube-master-xxxxx -- ovn-sbctl show
+        runbook_url: "https://github.com/ovn-org/ovn-kubernetes/blob/master/docs/ontology/runtime-kg/queries/validation/consistency/nbdb_sbdb_sync.py"

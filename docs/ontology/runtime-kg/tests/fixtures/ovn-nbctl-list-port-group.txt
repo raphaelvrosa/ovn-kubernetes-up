@@ -1,0 +1,5 @@
+_uuid               : j0k1l2m3-1234-5678-90ab-cdef12345678
+name                : "pg_default_allow-frontend"
+ports               : [a1b2c3d4-1234-5678-90ab-cdef12345678]
+acls                : [h8i9j0k1-1234-5678-90ab-cdef12345678]
+external_ids        : {k8s-networkpolicy="default/allow-frontend"}

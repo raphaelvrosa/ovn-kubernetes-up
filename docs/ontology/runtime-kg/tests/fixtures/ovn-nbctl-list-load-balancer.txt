@@ -1,0 +1,6 @@
+_uuid               : i9j0k1l2-1234-5678-90ab-cdef12345678
+name                : "Service_default/web-service_TCP_cluster"
+vips                : {"10.96.0.100:80"="10.128.0.45:8080"}
+protocol            : "tcp"
+external_ids        : {k8s-service="default/web-service"}
+options             : {}

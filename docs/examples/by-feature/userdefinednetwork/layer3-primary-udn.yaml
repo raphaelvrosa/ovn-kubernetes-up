@@ -1,0 +1,60 @@
+# Layer3 Primary UDN with Join Switch
+#
+# Description: Primary Layer3 UDN with Join Switch for network segmentation
+# Topology: Layer3 Primary (includes Join Switch for GR connectivity)
+# Use Case: Primary network isolation with dedicated topology
+#
+# Feature: Join Switch created for primary UDNs (network segmentation support)
+# Documentation: docs/features/user-defined-networks/user-defined-networks.md
+
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: isolated-network
+  namespace: secure-tenant
+spec:
+  config: |
+    {
+      "cniVersion": "0.4.0",
+      "name": "isolated-network",
+      "type": "ovn-k8s-cni-overlay",
+      "topology": "layer3",
+      "role": "Primary",
+      "subnets": "10.200.0.0/16",
+      "mtu": 1400,
+      "netAttachDefName": "secure-tenant/isolated-network"
+    }
+
+# NOTE: Primary role means pods get ONLY this network (no default cluster network)
+# Join Switch is automatically created when network segmentation is enabled
+
+---
+# Example Pod using Primary UDN (no default network interface)
+apiVersion: v1
+kind: Pod
+metadata:
+  name: isolated-pod
+  namespace: secure-tenant
+  annotations:
+    k8s.v1.cni.cncf.io/networks: |
+      [
+        {
+          "name": "isolated-network",
+          "interface": "eth0"
+        }
+      ]
+  labels:
+    app: isolated-app
+    security: high
+spec:
+  containers:
+  - name: app
+    image: alpine:3.16
+    command: ["sleep", "infinity"]
+
+# Traffic flow for Primary UDN:
+# Pod → Node Switch → Cluster Router → Join Switch → Gateway Router → External
+#
+# Verification:
+# kubectl exec -n secure-tenant isolated-pod -- ip addr
+# Expected: Only eth0 with IP from 10.200.x.x/24 (no default network)

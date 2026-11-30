@@ -1,0 +1,40 @@
+# EgressQoS: VoIP traffic prioritization
+# Complexity: Basic
+# Scenario: High-priority DSCP marking for VoIP
+# Use Case: Ensure low latency for real-time voice traffic
+
+apiVersion: k8s.ovn.org/v1
+kind: EgressQoS
+metadata:
+  name: voip-qos
+  namespace: communications
+spec:
+  egress:
+  # High-priority DSCP for VoIP pods
+  - dscp: 46  # EF - Expedited Forwarding
+    podSelector:
+      matchLabels:
+        app: voip-server
+
+# Expected Result:
+# - All egress traffic from pods with label `app: voip-server` marked with DSCP 46
+# - Network devices prioritize this traffic (low latency, low jitter)
+# - Non-VoIP pods in namespace have default DSCP 0
+
+# DSCP 46 (EF - Expedited Forwarding):
+# - Highest priority for real-time traffic
+# - Recommended for VoIP, video conferencing
+# - TOS byte value: 0xB8 (184 decimal)
+
+# Verification:
+# # Deploy VoIP pod:
+# kubectl run voip-server -n communications --labels="app=voip-server" \
+#   --image=nicolaka/netshoot --rm -it -- bash
+#
+# # On node, capture traffic:
+# tcpdump -i eth0 -nn -v -c 10 src <voip-pod-ip>
+# # Look for: tos 0xb8 (DSCP 46)
+#
+# # Check QoS programming in OVN:
+# ovn-nbctl find QoS external_ids:egressqos=communications
+# # Should show: action={dscp=46}

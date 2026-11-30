@@ -1,0 +1,125 @@
+# Comprehensive QoS: Multi-tier traffic prioritization with bandwidth limits
+# Complexity: Advanced
+# Scenario: Complete QoS policy for different traffic types
+# Use Case: Production cluster with mixed workload types requiring traffic prioritization
+
+---
+# NetworkQoS: DSCP + Bandwidth policing (Alpha)
+apiVersion: k8s.ovn.org/v1alpha1
+kind: NetworkQoS
+metadata:
+  name: comprehensive-qos
+  namespace: production
+spec:
+  priority: 90  # High priority QoS policy
+
+  egress:
+  # Tier 1: VoIP - Highest priority, no rate limit
+  - dscp: 46  # EF - Expedited Forwarding
+    classifier:
+      to:
+      - podSelector:
+          matchLabels:
+            app: voip-server
+    # No bandwidth limit for VoIP
+
+  # Tier 2: Video streaming - High priority, generous limit
+  - dscp: 34  # AF41
+    classifier:
+      to:
+      - podSelector:
+          matchLabels:
+            app: video-streaming
+    bandwidth:
+      rate: 100000  # 100 Mbps
+      burst: 10000  # 10 Mb burst
+
+  # Tier 3: Database - Medium priority, moderate limit
+  - dscp: 26  # AF31
+    classifier:
+      to:
+      - podSelector:
+          matchLabels:
+            app: postgres
+      ports:
+      - protocol: TCP
+        port: 5432
+    bandwidth:
+      rate: 50000  # 50 Mbps
+      burst: 5000
+
+  # Tier 4: Web traffic - Medium-low priority
+  - dscp: 18  # AF21
+    classifier:
+      to:
+      - ipBlock:
+          cidr: 0.0.0.0/0
+      ports:
+      - protocol: TCP
+        port: 80
+      - protocol: TCP
+        port: 443
+    bandwidth:
+      rate: 30000  # 30 Mbps
+      burst: 3000
+
+  # Tier 5: Backup/bulk data - Lowest priority, strict limit
+  - dscp: 8  # CS1 - Background
+    classifier:
+      to:
+      - podSelector:
+          matchLabels:
+            app: backup-service
+    bandwidth:
+      rate: 5000   # 5 Mbps
+      burst: 1000
+
+---
+# EgressQoS: Additional DSCP marking (stable API)
+apiVersion: k8s.ovn.org/v1
+kind: EgressQoS
+metadata:
+  name: critical-app-qos
+  namespace: production
+spec:
+  egress:
+  # Mark critical API traffic
+  - dscp: 46  # EF
+    podSelector:
+      matchLabels:
+        criticality: mission-critical
+    dstCIDR: "203.0.113.0/24"  # Critical external service
+
+# Expected Result:
+# Traffic prioritization hierarchy:
+#   1. VoIP (DSCP 46, no limit)
+#   2. Video (DSCP 34, 100 Mbps limit)
+#   3. Database (DSCP 26, 50 Mbps limit)
+#   4. Web (DSCP 18, 30 Mbps limit)
+#   5. Backup (DSCP 8, 5 Mbps limit)
+#   6. Critical API (DSCP 46 via EgressQoS)
+#
+# Bandwidth policing:
+#   - Traffic exceeding rate+burst is dropped
+#   - Token bucket allows short bursts above sustained rate
+
+# Verification:
+# # Check DSCP marking:
+# tcpdump -i eth0 -nn -v -c 10 src <pod-ip>
+# # Look for: tos 0xb8 (DSCP 46), tos 0x88 (DSCP 34), etc.
+#
+# # Check bandwidth limits (use iperf3):
+# # On destination:
+# iperf3 -s
+#
+# # From video pod (should max at ~100 Mbps):
+# kubectl exec -n production <video-pod> -- iperf3 -c <destination> -b 150M
+# # Actual throughput: ~100 Mbps (rate limited)
+#
+# # From backup pod (should max at ~5 Mbps):
+# kubectl exec -n production <backup-pod> -- iperf3 -c <destination> -b 10M
+# # Actual throughput: ~5 Mbps (rate limited)
+#
+# # Check OVN meters:
+# ovn-nbctl list meter
+# # Shows rate and burst values for each bandwidth limit

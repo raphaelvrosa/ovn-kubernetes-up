@@ -106,3 +106,21 @@ For more details, please see the following:
   in our project
 - [Meet the Community](governance/MEETINGS.md) for details on community
   meeting details.
+
+## 📖 Living Documentation Initiative
+
+We are undertaking a comprehensive documentation initiative to create living, maintainable documentation that accelerates onboarding and knowledge sharing. This 32-week initiative will produce:
+
+- **C4 Architecture Diagrams** - Multi-level system architecture visualization
+- **Controller Deep Dives** - Comprehensive documentation for all 25+ controllers
+- **Traffic Flow Diagrams** - Sequence diagrams for critical network paths
+- **Enhanced API Reference** - Auto-generated schemas with validated examples
+- **Testing Documentation** - Test coverage tracking and guides
+- **Ontology Generation** - Runtime validation and impact analysis tools
+
+**Learn More**:
+- [Documentation Roadmap](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/docs/planning/roadmap/DOCUMENTATION_ROADMAP.md) - Complete 8-phase plan
+- [Documentation Schedule](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/docs/planning/roadmap/DOCUMENTATION_SCHEDULE.md) - Detailed task tracking
+- [Risk Analysis](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/docs/planning/roadmap/RISK_ANALYSIS.md) - Risks and mitigation strategies
+
+**Status**: Environment prepared, awaiting approval to begin Phase 1.

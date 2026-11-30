@@ -1,0 +1,28 @@
+# Basic EgressIP: Single IP for namespace
+# Complexity: Basic
+# Scenario: Simple egress IP assignment
+# Use Case: External services with IP allowlisting
+
+apiVersion: k8s.ovn.org/v1
+kind: EgressIP
+metadata:
+  name: backend-egressip
+spec:
+  # Single egress IP
+  egressIPs:
+  - 203.0.113.10
+
+  # Target all pods in namespace
+  namespaceSelector:
+    matchLabels:
+      name: backend
+
+# Expected Result:
+# - Pods in 'backend' namespace use 203.0.113.10 as source IP
+# - One node with 'k8s.ovn.org/egress-assignable' annotation selected
+# - SNAT rule created in gateway router (priority 120)
+
+# Verification:
+# kubectl get egressip backend-egressip -o yaml
+# kubectl exec -n backend <pod> -- curl -s https://ifconfig.me
+# # Should return: 203.0.113.10

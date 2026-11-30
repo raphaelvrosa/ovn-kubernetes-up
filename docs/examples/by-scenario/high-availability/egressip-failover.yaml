@@ -1,0 +1,71 @@
+# High-Availability: EgressIP with automatic failover
+# Complexity: Intermediate
+# Scenario: HA egress with node failure resilience
+# Use Case: Production workloads requiring guaranteed egress IP
+
+---
+# Node labels (prerequisite - applied by cluster admin)
+# kubectl label node node1 k8s.ovn.org/egress-assignable=""
+# kubectl label node node2 k8s.ovn.org/egress-assignable=""
+# kubectl label node node3 k8s.ovn.org/egress-assignable=""
+
+---
+# EgressIP with multiple IPs for HA
+apiVersion: k8s.ovn.org/v1
+kind: EgressIP
+metadata:
+  name: production-ha-egressip
+spec:
+  # Three egress IPs distributed across nodes
+  egressIPs:
+  - 203.0.113.10  # Assigned to node1
+  - 203.0.113.11  # Assigned to node2
+  - 203.0.113.12  # Assigned to node3
+
+  namespaceSelector:
+    matchLabels:
+      env: production
+
+# Expected Result:
+# Normal operation:
+#   - IP 203.0.113.10 assigned to node1
+#   - IP 203.0.113.11 assigned to node2
+#   - IP 203.0.113.12 assigned to node3
+#   - Pods distributed across nodes use respective egress IPs
+#
+# Node failure scenario (node1 fails):
+#   - IP 203.0.113.10 reassigned to node2 or node3 (~30s)
+#   - GARP sent to update external routers
+#   - Pods on node1 migrate to other nodes (via Kubernetes)
+#   - Zero egress IP downtime for running pods
+
+# Failover Timeline:
+# T+0s: Node1 becomes unreachable
+# T+10s: Node failure detected (kubelet heartbeat timeout)
+# T+30s: EgressIP reassignment complete
+# T+31s: GARP sent, external routers updated
+# T+60s: Pods rescheduled on healthy nodes
+
+# Verification (simulate node failure):
+# # Step 1: Check initial allocation
+# kubectl get egressip production-ha-egressip -o yaml
+# # status:
+# #   items:
+# #   - egressIP: 203.0.113.10, node: node1
+# #   - egressIP: 203.0.113.11, node: node2
+# #   - egressIP: 203.0.113.12, node: node3
+#
+# # Step 2: Simulate node1 failure (drain or cordon)
+# kubectl drain node1 --ignore-daemonsets --delete-emptydir-data
+#
+# # Step 3: Wait ~30s and check reassignment
+# kubectl get egressip production-ha-egressip -o yaml
+# # status:
+# #   items:
+# #   - egressIP: 203.0.113.10, node: node2  # Reassigned!
+# #   - egressIP: 203.0.113.11, node: node2
+# #   - egressIP: 203.0.113.12, node: node3
+#
+# # Step 4: Verify pods on node2/node3 still have egress connectivity
+# kubectl exec -n production <pod-on-node2> -- curl -s https://ifconfig.me
+# # Should still return one of: 203.0.113.10, 203.0.113.11, or 203.0.113.12

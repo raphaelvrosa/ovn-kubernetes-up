@@ -1,0 +1,26 @@
+# yamllint configuration for OVN-Kubernetes documentation
+# See: https://yamllint.readthedocs.io/en/stable/configuration.html
+
+extends: default
+
+rules:
+  # Line length - allow longer lines for readability
+  line-length:
+    max: 120
+    level: warning
+
+  # Indentation - 2 spaces
+  indentation:
+    spaces: 2
+    indent-sequences: true
+
+  # Comments - allow comments starting at any column
+  comments:
+    min-spaces-from-content: 1
+
+  # Document start - don't require ---
+  document-start: disable
+
+  # Truthy values - allow yes/no, true/false
+  truthy:
+    allowed-values: ['true', 'false', 'yes', 'no']

@@ -1,0 +1,16 @@
+{
+  "query_id": "test-coverage-vs-usage",
+  "category": "unified",
+  "severity": "high",
+  "auto_fix": false,
+  "description": "Find controllers with high production usage but no E2E test coverage",
+  "cypher_file": "test-coverage-vs-usage.cypher",
+  "validation_tier": 2,
+  "enabled": true,
+  "use_case": "Prioritize E2E test development based on actual production usage",
+  "value_proposition": "Data-driven testing - test what matters most in production",
+  "references": {
+    "proposal_section": "3.4 - Developer Use Case 6",
+    "example": "Test coverage gap detection - controllers without E2E tests for critical operations"
+  }
+}

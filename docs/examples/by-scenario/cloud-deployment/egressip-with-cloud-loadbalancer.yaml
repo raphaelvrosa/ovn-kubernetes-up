@@ -1,0 +1,156 @@
+# Cloud Deployment: EgressIP with Cloud LoadBalancer
+# Complexity: Intermediate
+# Scenario: Cloud-based cluster with predictable egress IPs
+# Use Case: AWS/Azure/GCP cluster requiring IP allowlisting for external SaaS
+
+---
+# Prerequisite: Cloud provider assigns LoadBalancer IPs
+# - Cloud LoadBalancer IPs: 203.0.113.10, 203.0.113.11 (assigned by cloud provider)
+# - These IPs can be used as EgressIPs
+
+---
+# Step 1: EgressIP for production workloads
+apiVersion: k8s.ovn.org/v1
+kind: EgressIP
+metadata:
+  name: cloud-production-egressip
+spec:
+  # Use cloud-provider assigned IPs
+  egressIPs:
+  - 203.0.113.10  # Cloud LoadBalancer IP 1
+  - 203.0.113.11  # Cloud LoadBalancer IP 2
+
+  namespaceSelector:
+    matchLabels:
+      env: production
+
+---
+# Step 2: EgressFirewall to restrict egress
+apiVersion: k8s.ovn.org/v1
+kind: EgressFirewall
+metadata:
+  name: production-firewall
+  namespace: production
+spec:
+  egress:
+  # Allow approved SaaS providers
+  - type: Allow
+    to:
+      cidrSelector: 198.51.100.0/24  # SaaS Provider 1
+    ports:
+    - protocol: TCP
+      port: 443
+
+  - type: Allow
+    to:
+      cidrSelector: 203.0.113.0/24  # SaaS Provider 2
+    ports:
+    - protocol: TCP
+      port: 443
+
+  # Allow AWS services (metadata, S3, etc.)
+  - type: Allow
+    to:
+      cidrSelector: 169.254.169.254/32  # AWS metadata
+    ports:
+    - protocol: TCP
+      port: 80
+
+  # Allow DNS
+  - type: Allow
+    to:
+      cidrSelector: 0.0.0.0/0
+    ports:
+    - protocol: UDP
+      port: 53
+
+  # Deny all other egress
+  - type: Deny
+    to:
+      cidrSelector: 0.0.0.0/0
+
+---
+# Step 3: EgressQoS for critical traffic
+apiVersion: k8s.ovn.org/v1
+kind: EgressQoS
+metadata:
+  name: production-qos
+  namespace: production
+spec:
+  egress:
+  # High priority for SaaS API calls
+  - dscp: 46  # EF - Expedited Forwarding
+    podSelector:
+      matchLabels:
+        tier: critical
+    dstCIDR: "198.51.100.0/24"
+
+---
+# Step 4: Create production namespace
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: production
+  labels:
+    env: production
+
+# Expected Result:
+# Cloud Integration:
+# - EgressIPs use cloud provider LoadBalancer IPs
+# - Cloud provider routes traffic correctly (no additional BGP needed)
+# - IPs are static and can be allowlisted by external SaaS providers
+#
+# Security:
+# - EgressFirewall restricts egress to approved destinations only
+# - Prevents data exfiltration to unauthorized services
+# - DNS allowed for name resolution
+#
+# QoS:
+# - Critical traffic marked with DSCP 46 for priority handling
+# - Cloud provider network may honor DSCP for traffic prioritization
+#
+# High Availability:
+# - Two EgressIPs distributed across availability zones
+# - Automatic failover if node fails
+
+# Cloud Provider Specific Notes:
+#
+# AWS:
+# - Use Elastic IPs or NLB IPs as EgressIPs
+# - Configure security groups to allow egress from pod CIDR
+# - VPC routing tables automatically updated
+#
+# Azure:
+# - Use Public IPs assigned to LoadBalancer
+# - Configure NSG rules for egress traffic
+# - Azure routes traffic based on LoadBalancer configuration
+#
+# GCP:
+# - Use external IPs assigned to LoadBalancer
+# - Configure VPC firewall rules
+# - Cloud NAT not needed when using EgressIP
+
+# Verification:
+# # Check EgressIP assignment:
+# kubectl get egressip cloud-production-egressip -o yaml
+# # status.items should show:
+# #   - egressIP: 203.0.113.10, node: <cloud-node-1>
+# #   - egressIP: 203.0.113.11, node: <cloud-node-2>
+#
+# # Test egress IP from production pod:
+# kubectl run test -n production --image=nicolaka/netshoot --rm -it -- curl -s https://ifconfig.me
+# # Should return: 203.0.113.10 or 203.0.113.11
+#
+# # Test firewall (allowed):
+# kubectl exec -n production <pod> -- curl -s https://198.51.100.10  # Allowed
+#
+# # Test firewall (denied):
+# kubectl exec -n production <pod> -- curl -s https://8.8.8.8  # Denied
+#
+# # Verify QoS (on node):
+# tcpdump -i eth0 -nn -v -c 5 dst 198.51.100.0/24
+# # Look for: tos 0xb8 (DSCP 46) on critical pod traffic
+#
+# # Check cloud provider LoadBalancer:
+# kubectl get svc -A | grep LoadBalancer
+# # Verify IPs match EgressIP configuration

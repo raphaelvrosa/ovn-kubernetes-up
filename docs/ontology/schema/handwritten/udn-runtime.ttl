@@ -1,0 +1,342 @@
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix ovnk: <http://ovn-kubernetes.io/ontology#> .
+@prefix udn: <http://ovn-kubernetes.io/ontology/udn#> .
+
+# ============================================================================
+# User Defined Network Runtime Ontology
+# ============================================================================
+# Description: Runtime relationships and infrastructure for UDN
+# Version: 1.0.0
+# Date: 2026-05-10
+# ============================================================================
+
+<http://ovn-kubernetes.io/ontology/udn>
+    a owl:Ontology ;
+    owl:imports <http://ovn-kubernetes.io/ontology> ,
+                <http://ovn-kubernetes.io/ontology/ovn> ,
+                <http://ovn-kubernetes.io/ontology/crd> ;
+    rdfs:label "UDN Runtime Ontology" ;
+    rdfs:comment "Defines runtime infrastructure and relationships for User Defined Networks" .
+
+# ============================================================================
+# UDN Node Types (Runtime Instances)
+# ============================================================================
+
+udn:UserDefinedNetworkInstance
+    a owl:Class ;
+    rdfs:subClassOf ovnk:NetworkResource ;
+    rdfs:label "User Defined Network Instance" ;
+    rdfs:comment "Runtime instance of a namespace-scoped UDN" ;
+    skos:definition "Active UDN with logical switches, routers, and NAD configuration" ;
+    ovnk:hasProperty udn:udnName ;
+    ovnk:hasProperty udn:udnNamespace ;
+    ovnk:hasProperty udn:udnTopology ;
+    ovnk:hasProperty udn:udnRole ;
+    ovnk:hasProperty udn:udnSubnets .
+
+udn:ClusterUserDefinedNetworkInstance
+    a owl:Class ;
+    rdfs:subClassOf ovnk:NetworkResource ;
+    rdfs:label "Cluster User Defined Network Instance" ;
+    rdfs:comment "Runtime instance of a cluster-scoped UDN" ;
+    skos:definition "Shared UDN accessible from multiple namespaces via selector" ;
+    ovnk:hasProperty udn:udnName ;
+    ovnk:hasProperty udn:udnTopology ;
+    ovnk:hasProperty udn:udnRole ;
+    ovnk:hasProperty udn:udnSubnets ;
+    ovnk:hasProperty udn:namespaceSelector .
+
+udn:NetworkAttachmentDefinitionInstance
+    a owl:Class ;
+    rdfs:subClassOf ovnk:CNIResource ;
+    rdfs:label "Network Attachment Definition Instance" ;
+    rdfs:comment "CNI configuration for UDN pod attachment" ;
+    skos:definition "Multus NAD providing CNI config for secondary network attachment" ;
+    ovnk:hasProperty udn:nadName ;
+    ovnk:hasProperty udn:nadNamespace ;
+    ovnk:hasProperty udn:networkName ;
+    ovnk:hasProperty udn:networkId ;
+    ovnk:hasProperty udn:cniType ;
+    ovnk:hasProperty udn:joinSubnet .
+
+# ============================================================================
+# UDN Properties
+# ============================================================================
+
+udn:udnName
+    a owl:DatatypeProperty ;
+    rdfs:domain udn:UserDefinedNetworkInstance ;
+    rdfs:range xsd:string ;
+    rdfs:label "UDN Name" ;
+    rdfs:comment "Name of the UserDefinedNetwork resource" .
+
+udn:udnNamespace
+    a owl:DatatypeProperty ;
+    rdfs:domain udn:UserDefinedNetworkInstance ;
+    rdfs:range xsd:string ;
+    rdfs:label "UDN Namespace" ;
+    rdfs:comment "Namespace where UDN is defined (namespace-scoped only)" .
+
+udn:udnTopology
+    a owl:DatatypeProperty ;
+    rdfs:domain udn:UserDefinedNetworkInstance ;
+    rdfs:range xsd:string ;
+    rdfs:label "UDN Topology" ;
+    rdfs:comment "Network topology: Layer2, Layer3, or Localnet" ;
+    ovnk:validValues "Layer2, Layer3, Localnet" .
+
+udn:udnRole
+    a owl:DatatypeProperty ;
+    rdfs:domain udn:UserDefinedNetworkInstance ;
+    rdfs:range xsd:string ;
+    rdfs:label "UDN Role" ;
+    rdfs:comment "Network role: Primary or Secondary" ;
+    ovnk:validValues "Primary, Secondary" .
+
+udn:udnSubnets
+    a owl:DatatypeProperty ;
+    rdfs:domain udn:UserDefinedNetworkInstance ;
+    rdfs:range xsd:string ;
+    rdfs:label "UDN Subnets" ;
+    rdfs:comment "CIDR blocks allocated to this UDN" ;
+    skos:example "103.103.0.0/16, 203.203.0.0/16" .
+
+udn:namespaceSelector
+    a owl:DatatypeProperty ;
+    rdfs:domain udn:ClusterUserDefinedNetworkInstance ;
+    rdfs:range xsd:string ;
+    rdfs:label "Namespace Selector" ;
+    rdfs:comment "Label selector for namespaces that can use this cluster-scoped UDN" ;
+    skos:example "matchExpressions: key=environment, operator=In, values=[prod,staging]" .
+
+udn:networkName
+    a owl:DatatypeProperty ;
+    rdfs:domain udn:NetworkAttachmentDefinitionInstance ;
+    rdfs:range xsd:string ;
+    rdfs:label "Network Name" ;
+    rdfs:comment "Internal OVN network name (e.g., blue_blue-network)" .
+
+udn:networkId
+    a owl:DatatypeProperty ;
+    rdfs:domain udn:NetworkAttachmentDefinitionInstance ;
+    rdfs:range xsd:string ;
+    rdfs:label "Network ID" ;
+    rdfs:comment "Unique network identifier for this UDN" .
+
+udn:cniType
+    a owl:DatatypeProperty ;
+    rdfs:domain udn:NetworkAttachmentDefinitionInstance ;
+    rdfs:range xsd:string ;
+    rdfs:label "CNI Type" ;
+    rdfs:comment "CNI plugin type (ovn-k8s-cni-overlay for UDN)" ;
+    ovnk:validValues "ovn-k8s-cni-overlay, ovn-k8s-cni-localnet" .
+
+udn:joinSubnet
+    a owl:DatatypeProperty ;
+    rdfs:domain udn:NetworkAttachmentDefinitionInstance ;
+    rdfs:range xsd:string ;
+    rdfs:label "Join Subnet" ;
+    rdfs:comment "Subnet for cross-node tunnel encapsulation (e.g., 100.65.0.0/16)" .
+
+# ============================================================================
+# UDN Relationships
+# ============================================================================
+
+udn:hasNetworkAttachmentDefinition
+    a owl:ObjectProperty ;
+    rdfs:domain udn:UserDefinedNetworkInstance ;
+    rdfs:range udn:NetworkAttachmentDefinitionInstance ;
+    rdfs:label "has Network Attachment Definition" ;
+    rdfs:comment "UDN has a corresponding NAD for CNI configuration" ;
+    skos:definition "One-to-one relationship: each UDN creates a NAD" .
+
+udn:belongsToUDN
+    a owl:ObjectProperty ;
+    rdfs:domain ovnk:LogicalSwitch ;
+    rdfs:range udn:NetworkAttachmentDefinitionInstance ;
+    rdfs:label "belongs to UDN" ;
+    rdfs:comment "LogicalSwitch is part of a UDN's infrastructure" ;
+    skos:definition "Multiple logical switches per UDN (join, transit, per-node switches)" .
+
+udn:attachedToUDN
+    a owl:ObjectProperty ;
+    rdfs:domain ovnk:Pod ;
+    rdfs:range udn:UserDefinedNetworkInstance ;
+    rdfs:label "attached to UDN" ;
+    rdfs:comment "Pod has secondary network interface on this UDN" ;
+    skos:definition "Pods can attach to multiple UDNs (multi-network pods)" .
+
+udn:routesTrafficVia
+    a owl:ObjectProperty ;
+    rdfs:domain udn:UserDefinedNetworkInstance ;
+    rdfs:range ovnk:LogicalRouter ;
+    rdfs:label "routes traffic via" ;
+    rdfs:comment "UDN uses these logical routers for traffic routing" ;
+    skos:definition "Layer3 UDNs have dedicated routers; Layer2 UDNs may have simplified routing" .
+
+udn:connectsNetworks
+    a owl:ObjectProperty ;
+    rdfs:domain ovnk:ClusterNetworkConnect ;
+    rdfs:range udn:ClusterUserDefinedNetworkInstance ;
+    rdfs:label "connects networks" ;
+    rdfs:comment "ClusterNetworkConnect resource enables inter-UDN routing" ;
+    skos:definition "Allows controlled traffic flow between isolated UDNs" .
+
+# ============================================================================
+# UDN Infrastructure Patterns
+# ============================================================================
+
+udn:JoinSwitchPattern
+    a owl:Class ;
+    rdfs:subClassOf ovnk:LogicalSwitch ;
+    rdfs:label "UDN Join Switch" ;
+    rdfs:comment "Switch connecting UDN to cluster network" ;
+    skos:definition "Provides connectivity between UDN and default cluster network" ;
+    skos:example "blue_blue.network_join" .
+
+udn:TransitSwitchPattern
+    a owl:Class ;
+    rdfs:subClassOf ovnk:LogicalSwitch ;
+    rdfs:label "UDN Transit Switch" ;
+    rdfs:comment "Switch for cross-node pod communication within UDN" ;
+    skos:definition "Connects remote tunnel ports across nodes" ;
+    skos:example "blue_blue.network_transit_switch" .
+
+udn:NodeSwitchPattern
+    a owl:Class ;
+    rdfs:subClassOf ovnk:LogicalSwitch ;
+    rdfs:label "UDN Node Switch" ;
+    rdfs:comment "Per-node switch for local pods in UDN" ;
+    skos:definition "Each node gets a dedicated switch with a subnet from UDN CIDR" ;
+    skos:example "blue_blue.network_worker-0" .
+
+udn:ExternalSwitchPattern
+    a owl:Class ;
+    rdfs:subClassOf ovnk:LogicalSwitch ;
+    rdfs:label "UDN External Switch" ;
+    rdfs:comment "Switch for UDN external connectivity" ;
+    skos:definition "Provides bridge to external network via localnet port" ;
+    skos:example "ext_blue_blue.network_worker-0" .
+
+# ============================================================================
+# UDN Router Types
+# ============================================================================
+
+udn:JoinToRouterPort
+    a owl:Class ;
+    rdfs:subClassOf ovnk:LogicalRouterPort ;
+    rdfs:label "Join-to-Router Port (jtor)" ;
+    rdfs:comment "Router port connecting join switch to cluster router" ;
+    skos:example "jtor-blue_blue.network_ovn_cluster_router" .
+
+udn:SwitchToRouterPort
+    a owl:Class ;
+    rdfs:subClassOf ovnk:LogicalRouterPort ;
+    rdfs:label "Switch-to-Router Port (stor)" ;
+    rdfs:comment "Router port connecting local switch to UDN router" ;
+    skos:example "stor-blue_blue.network_worker-1" .
+
+udn:ExternalGatewayRouterPort
+    a owl:Class ;
+    rdfs:subClassOf ovnk:LogicalRouterPort ;
+    rdfs:label "External Gateway Router Port (etor-GR)" ;
+    rdfs:comment "Gateway router port for external connectivity" ;
+    skos:example "etor-GR_blue_blue.network_worker-1" .
+
+udn:TransitSwitchRouterPort
+    a owl:Class ;
+    rdfs:subClassOf ovnk:LogicalRouterPort ;
+    rdfs:label "Transit Switch Router Port (tstor)" ;
+    rdfs:comment "Router port on transit switch for cross-node routing" ;
+    skos:example "blue_blue.network_tstor-worker-1" .
+
+# ============================================================================
+# UDN Validation Invariants
+# ============================================================================
+
+udn:Layer3UDNMustHaveRouter
+    a ovnk:ValidationRule ;
+    rdfs:label "Layer3 UDN Must Have Router" ;
+    rdfs:comment "Every Layer3 UDN must have at least one logical router" ;
+    ovnk:severity "CRITICAL" ;
+    ovnk:query "MATCH (udn:UserDefinedNetworkInstance {topology: 'Layer3'}) WHERE NOT EXISTS((udn)-[:routesTrafficVia]->(:LogicalRouter))" .
+
+udn:UDNMustHaveNAD
+    a ovnk:ValidationRule ;
+    rdfs:label "UDN Must Have NAD" ;
+    rdfs:comment "Every UDN must have a corresponding NetworkAttachmentDefinition" ;
+    ovnk:severity "CRITICAL" ;
+    ovnk:query "MATCH (udn:UserDefinedNetworkInstance) WHERE NOT EXISTS((udn)-[:hasNetworkAttachmentDefinition]->(:NetworkAttachmentDefinitionInstance))" .
+
+udn:UDNSubnetsMustNotOverlap
+    a ovnk:ValidationRule ;
+    rdfs:label "UDN Subnets Must Not Overlap" ;
+    rdfs:comment "UDN subnet ranges should not overlap to prevent routing conflicts" ;
+    ovnk:severity "WARNING" ;
+    rdfs:comment "Check requires CIDR overlap calculation logic" .
+
+udn:TransitSwitchMustExistForMultiNodeUDN
+    a ovnk:ValidationRule ;
+    rdfs:label "Transit Switch Required for Multi-Node UDN" ;
+    rdfs:comment "UDNs with pods on multiple nodes must have a transit switch" ;
+    ovnk:severity "CRITICAL" ;
+    rdfs:comment "Enables cross-node pod communication via GENEVE tunnels" .
+
+# ============================================================================
+# UDN Topology Patterns
+# ============================================================================
+
+# Layer3 UDN Pattern (most common)
+udn:Layer3UDNPattern
+    rdfs:label "Layer3 UDN Pattern" ;
+    rdfs:comment """
+    Infrastructure for Layer3 UDN (e.g., blue network):
+
+    1. Per-Node Switches:
+       - blue_blue.network_ip-{node} (one per cluster node)
+       - Pods get IPs from node-specific /24 subnet
+
+    2. Transit Infrastructure:
+       - blue_blue.network_transit_switch
+       - Remote ports (type=remote) on each node
+       - GENEVE tunnels with join subnet IPs
+
+    3. Join Infrastructure:
+       - blue_blue.network_join (connects to cluster router)
+       - jtor (join-to-router port)
+
+    4. Routing:
+       - stor (switch-to-router ports)
+       - etor-GR (gateway router for external)
+       - k8s-blue (Kubernetes API connectivity)
+
+    5. External:
+       - br-ex_blue (localnet bridge)
+       - ext_blue switches
+    """ .
+
+# Layer2 UDN Pattern (simpler)
+udn:Layer2UDNPattern
+    rdfs:label "Layer2 UDN Pattern" ;
+    rdfs:comment """
+    Infrastructure for Layer2 UDN (e.g., colored-enterprise):
+
+    1. Shared Layer2 Switch:
+       - cluster_udn_colored.enterprise_ovn_layer2_switch
+       - All pods across all nodes share one switch
+
+    2. Simplified Routing:
+       - stotr (switch-to-router, minimal routing)
+       - etor-GR (gateway router only for external access)
+
+    3. No Transit Switch:
+       - Layer2 switching, no complex cross-node routing
+    """ .
+
+# ============================================================================
+# End of UDN Runtime Ontology
+# ============================================================================

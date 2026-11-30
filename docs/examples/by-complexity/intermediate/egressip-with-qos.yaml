@@ -1,0 +1,82 @@
+# EgressIP + EgressQoS: Predictable source IP with traffic prioritization
+# Complexity: Intermediate
+# Scenario: External service integration with QoS
+# Use Case: API calls to external partner service requiring IP allowlisting and priority
+
+---
+# EgressIP for predictable source IP
+apiVersion: k8s.ovn.org/v1
+kind: EgressIP
+metadata:
+  name: partner-api-egressip
+spec:
+  egressIPs:
+  - 203.0.113.50  # IP allowlisted by partner
+
+  namespaceSelector:
+    matchLabels:
+      integration: partner-api
+
+  podSelector:
+    matchLabels:
+      app: api-client
+
+---
+# EgressQoS for high-priority traffic
+apiVersion: k8s.ovn.org/v1
+kind: EgressQoS
+metadata:
+  name: partner-api-qos
+  namespace: integration-services
+spec:
+  egress:
+  # High-priority DSCP for API calls
+  - dscp: 46  # EF - Expedited Forwarding
+    podSelector:
+      matchLabels:
+        app: api-client
+    dstCIDR: "198.51.100.0/24"  # Partner API subnet
+
+---
+# Namespace
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: integration-services
+  labels:
+    integration: partner-api
+
+# Expected Result:
+# - Pods with label `app: api-client` in `integration-services` namespace:
+#   - Use source IP: 203.0.113.50 (EgressIP)
+#   - Traffic to 198.51.100.0/24 marked with DSCP 46 (highest priority)
+# - Partner API allowlists IP 203.0.113.50
+# - Network prioritizes API traffic (low latency, low jitter)
+
+# Use Case:
+# Integration with external partner API that requires:
+# 1. IP allowlisting (EgressIP provides predictable source IP)
+# 2. SLA guarantees (EgressQoS ensures traffic priority)
+
+# Verification:
+# # Deploy API client pod:
+# kubectl run api-client -n integration-services \
+#   --image=nicolaka/netshoot \
+#   --labels="app=api-client" \
+#   --rm -it -- bash
+#
+# # Inside pod, check source IP:
+# curl -s https://ifconfig.me
+# # Should return: 203.0.113.50
+#
+# # On node, capture traffic to verify DSCP:
+# tcpdump -i eth0 -nn -v -c 5 dst 198.51.100.0/24
+# # Look for: tos 0xb8 (DSCP 46)
+#
+# # Check EgressIP status:
+# kubectl get egressip partner-api-egressip -o yaml
+# # status.items should show assigned node
+#
+# # Check QoS:
+# ovn-nbctl find QoS external_ids:egressqos=integration-services
+# # Should show DSCP 46 for matching traffic

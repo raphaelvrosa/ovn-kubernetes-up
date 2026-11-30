@@ -1,0 +1,87 @@
+# RouteAdvertisements: Advertise EgressIPs via BGP
+# Complexity: Basic
+# Scenario: BGP advertisement of EgressIP for return traffic routing
+# Use Case: External routers need to route return traffic to EgressIP
+
+---
+# Step 1: FRRConfiguration for BGP peering
+apiVersion: frrk8s.metallb.io/v1beta1
+kind: FRRConfiguration
+metadata:
+  name: cluster-bgp
+  labels:
+    bgp-config: main
+spec:
+  bgp:
+    routers:
+    - asn: 64512
+      id: 192.168.1.10
+      neighbors:
+      - asn: 65000
+        address: 192.168.1.1  # TOR switch
+        port: 179
+
+---
+# Step 2: RouteAdvertisements for EgressIP
+apiVersion: k8s.ovn.org/v1
+kind: RouteAdvertisements
+metadata:
+  name: advertise-egressips
+spec:
+  networkSelectors:
+  - networkSelectionType: DefaultNetwork
+
+  # Only nodes with EgressIPs advertise
+  nodeSelector:
+    matchLabels:
+      k8s.ovn.org/egress-assignable: ""
+
+  frrConfigurationSelector:
+    matchLabels:
+      bgp-config: main
+
+  advertisements:
+  - EgressIP
+
+---
+# Step 3: Create EgressIP
+apiVersion: k8s.ovn.org/v1
+kind: EgressIP
+metadata:
+  name: backend-egressip
+spec:
+  egressIPs:
+  - 203.0.113.10
+  namespaceSelector:
+    matchLabels:
+      name: backend
+
+# Expected Result:
+# - BGP session established with TOR switch (192.168.1.1)
+# - EgressIP 203.0.113.10/32 advertised via BGP from assigned node
+# - External routers learn route to 203.0.113.10 → node IP
+# - Return traffic for EgressIP correctly routed to cluster
+
+# BGP Advertisement:
+# From node1 (if EgressIP assigned to node1):
+#   NLRI: 203.0.113.10/32
+#   Next Hop: 192.168.1.10 (node1 IP)
+#   AS Path: 64512
+
+# Verification:
+# # Check BGP session:
+# kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp summary"
+# # Should show: 192.168.1.1, State: Established
+#
+# # Check advertised routes:
+# kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp neighbor 192.168.1.1 advertised-routes"
+# # Should include: 203.0.113.10/32
+#
+# # Check EgressIP assignment:
+# kubectl get egressip backend-egressip -o yaml
+# # status.items should show which node has the IP
+#
+# # On external router, verify route received:
+# # (router-specific command, example for Cisco):
+# show ip bgp neighbor 192.168.1.10 received-routes
+# # Should include: 203.0.113.10/32 via 192.168.1.10

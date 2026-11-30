@@ -1,0 +1,13 @@
+_uuid               : ch1-1234-5678-90ab-cdef12345678
+name                : "worker-1"
+hostname            : "worker-1"
+encaps              : [enc1-1234-5678-90ab-cdef12345678]
+other_config        : {datapath-type="system", iface-types="geneve,vxlan"}
+external_ids        : {ovn-bridge-mappings=""}
+
+_uuid               : ch2-1234-5678-90ab-cdef12345678
+name                : "worker-2"
+hostname            : "worker-2"
+encaps              : [enc2-1234-5678-90ab-cdef12345678]
+other_config        : {datapath-type="system"}
+external_ids        : {}
