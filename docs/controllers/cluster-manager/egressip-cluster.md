@@ -13,14 +13,6 @@ render_macros: false
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Manages cluster-wide Egress IP assignment to egress-capable nodes, including node selection, health monitoring, and cloud provider integration for secondary IP allocation.
@@ -38,7 +30,7 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 - Event Handler: [`go-controller/pkg/clustermanager/egressip_event_handler.go`](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/egressip_event_handler.go)
 - Tests: [`go-controller/pkg/clustermanager/egressip_controller_test.go`](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/egressip_controller_test.go)
 
-**Metrics Endpoint**: `:9109/metrics`
+**Metrics Endpoint**: address given with `--metrics-bind-address` (no built-in default); `<node IP>:9411` when started by `ovnkube.sh ovn-cluster-manager` (helm deployment; the port is fixed in the script)
 
 ---
 
@@ -370,77 +362,27 @@ kubectl exec -n ovn-kubernetes $(kubectl get pods -n ovn-kubernetes -l name=ovnk
 
 **Location**: [`go-controller/pkg/clustermanager/egressip_controller_test.go`](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/egressip_controller_test.go)
 
-**Coverage**: ~80% (allocation logic, health checks, cloud integration)
-
 **Key Test Scenarios**:
 
 1. **EgressIP Assignment to Eligible Node**
    - File: `egressip_controller_test.go` (Context "WatchEgressNodes running with WatchEgressIP")
    - Description: Tests assignment to labeled, ready, reachable node
 
-2. **EgressIP Reassignment on Node Failure**
+2. **EgressIP Reassignment on Node Removal**
    - File: `egressip_controller_test.go` (Context "WatchEgressNodes running with WatchEgressIP")
-   - Description: Tests automatic reassignment when node becomes unreachable
+   - Description: Tests re-balancing of EgressIPs when their node is removed
 
 3. **Load Balancing Across Nodes**
-   - File: `egressip_controller_test.go` (Contexts "IPv4 assignment", "IPv6 assignment", "Dual-stack assignment")
+   - File: `egressip_controller_test.go` (Context "IPv6 assignment")
    - Description: Tests least-loaded node selection
 
 4. **Cloud Integration**
-   - File: `egressip_controller_test.go` (Context "CloudPrivateIPConfig operations")
-   - Description: Tests CloudPrivateIPConfig creation/update/delete
+   - File: `egressip_controller_test.go` (Contexts "syncEgressIP for IPv4", "cloud provider interaction")
+   - Description: Tests that EgressIP status stays in sync with CloudPrivateIPConfig and that a CloudPrivateIPConfig is created only for the node matching `egressNodeSelector`
 
 5. **Node Label Changes**
    - File: `egressip_controller_test.go` (Context "On node ADD/UPDATE/DELETE")
    - Description: Tests reassignment when egress-assignable label removed
-
-**Example Test**:
-```go
-Describe("EgressIP Cluster Controller", func() {
-    Context("when EgressIP is created", func() {
-        It("should assign to eligible node", func() {
-            // Create egress node
-            node := &corev1.Node{
-                ObjectMeta: metav1.ObjectMeta{
-                    Name: "node1",
-                    Labels: map[string]string{
-                        "k8s.ovn.org/egress-assignable": "",
-                    },
-                },
-                Status: corev1.NodeStatus{
-                    Conditions: []corev1.NodeCondition{{
-                        Type:   corev1.NodeReady,
-                        Status: corev1.ConditionTrue,
-                    }},
-                },
-            }
-
-            // Create EgressIP
-            egressIP := &egressipv1.EgressIP{
-                ObjectMeta: metav1.ObjectMeta{Name: "eip1"},
-                Spec: egressipv1.EgressIPSpec{
-                    EgressIPs: []string{"192.168.1.100"},
-                },
-            }
-
-            err := eIPC.reconcileEgressIP(nil, egressIP)
-            Expect(err).NotTo(HaveOccurred())
-
-            // Verify assignment
-            egressIP, _ = fakeClient.EgressIPs().Get(context.TODO(), "eip1", metav1.GetOptions{})
-            Expect(egressIP.Status.Items).To(HaveLen(1))
-            Expect(egressIP.Status.Items[0].Node).To(Equal("node1"))
-            Expect(egressIP.Status.Items[0].EgressIP).To(Equal("192.168.1.100"))
-        })
-    })
-})
-```
-
-### Integration Tests
-
-**OVSDB Harness Usage**: No (cluster-manager does not access OVN databases)
-
-**Test Files**: N/A (integration tests focus on zone controllers)
 
 ### E2E Tests
 
@@ -449,21 +391,20 @@ Describe("EgressIP Cluster Controller", func() {
 **Scenarios Covered**:
 - EgressIP assignment to egress node
 - Traffic egresses from assigned EgressIP
-- Reassignment on node failure
-- Cloud platform integration (AWS, Azure, GCP)
-- Multiple EgressIPs on single node
-- EgressIP with namespace/pod selectors
+- Reassignment when node readiness or reachability goes down and up
+- Multiple EgressIP objects hosted on the same secondary host interface
+- Reassignment on namespace and pod label updates
 
 **Running Tests**:
 ```bash
-# Run all EgressIP tests
-make test GINKGO_FOCUS="EgressIP Cluster Controller"
+# Run all EgressIP unit tests (from go-controller/)
+go test ./pkg/clustermanager/ -ginkgo.focus="OVN cluster-manager EgressIP Operations"
 
-# Run specific test
-make test GINKGO_FOCUS="EgressIP Assignment"
+# Run specific tests (from go-controller/)
+go test ./pkg/clustermanager/ -ginkgo.focus="OVN cluster-manager EgressIP Operations IPv4 assignment"
 
-# Run E2E tests for EgressIP
-make test-e2e GINKGO_FOCUS="Egress IP"
+# Run E2E tests for EgressIP (from test/, against a KIND cluster)
+make control-plane WHAT="e2e egress IP validation"
 ```
 
 ---
@@ -558,6 +499,7 @@ metadata:
 spec:
   egressIPs:
     - 192.168.1.100
+  namespaceSelector: {}
 status:
   items:
     - node: worker-1
@@ -810,7 +752,7 @@ kubectl logs -n ovn-kubernetes -l name=ovnkube-control-plane -c ovnkube-cluster-
 **Symptoms**:
 - EgressIP assignment changes frequently between nodes
 - Events: `Node X is detected as unreachable, reassigning EgressIP`
-- Metric `ovnkube_egressip_unreachable_node_total` increasing rapidly
+- Metric `ovnkube_clustermanager_egress_ips_node_unreachable_total` increasing rapidly
 
 **Diagnosis**:
 ```bash
@@ -889,7 +831,7 @@ nc -zv <node-management-ip> 9107  # gRPC health check port
 **Prevention**:
 - Use stable, reliable management network
 - Set appropriate health check timeout (5-10 seconds for WAN, 1-2 for LAN)
-- Monitor node health metrics: `ovnkube_egressip_unreachable_node_total`
+- Monitor node health metrics: `ovnkube_clustermanager_egress_ips_node_unreachable_total`
 - Enable gRPC health checks on all egress nodes
 
 ---
@@ -986,9 +928,10 @@ kubectl get lease -n ovn-kubernetes ovn-kubernetes-cluster-manager -o jsonpath='
 # Check cluster-manager logs (EgressIP)
 kubectl logs -n ovn-kubernetes -l name=ovnkube-control-plane -c ovnkube-cluster-manager --tail=100 | grep -i egressip
 
-# Check cluster-manager metrics
-kubectl port-forward -n ovn-kubernetes deployment/ovnkube-control-plane 9109:9109
-curl localhost:9109/metrics | grep ovnkube_egressip
+# Check cluster-manager metrics. `ovnkube.sh ovn-cluster-manager` binds --metrics-bind-address to
+# <node IP>:9411 (the pod is host-networked; METRICS_IP / helm global.metricsIp overrides the IP)
+kubectl get pods -n ovn-kubernetes -l name=ovnkube-control-plane -o wide   # note the NODE IP
+curl -s http://<node IP>:9411/metrics | grep ovnkube_clustermanager_.*egress_ips
 ```
 
 **Check Resource State**:
@@ -1008,12 +951,11 @@ kubectl get cloudprivateipconfig -o wide
 
 **Check Allocator State**:
 ```bash
-# Get EgressIP allocation count per node (via metrics)
-kubectl port-forward -n ovn-kubernetes deployment/ovnkube-control-plane 9109:9109
-curl localhost:9109/metrics | grep ovnkube_egressip_allocations_total
+# Number of defined egress IPs (via metrics; <node IP> is the node hosting ovnkube-control-plane, port 9411)
+curl -s http://<node IP>:9411/metrics | grep ovnkube_clustermanager_num_egress_ips
 
 # Check health status
-curl localhost:9109/metrics | grep ovnkube_egressip_unreachable_node_total
+curl -s http://<node IP>:9411/metrics | grep ovnkube_clustermanager_egress_ips_node_unreachable_total
 
 # Watch EgressIP status changes
 kubectl get egressip -A -w
@@ -1037,18 +979,21 @@ grpcurl -plaintext <node-mgmt-ip>:9107 grpc.health.v1.Health/Check
 
 ### Prometheus Metrics
 
+Defined in `go-controller/pkg/metrics/cluster_manager.go`; registered only when EgressIP is enabled:
+
 | Metric | Type | Description |
 |--------|------|-------------|
-| `ovnkube_egressip_allocations_total` | Gauge | Total number of EgressIP allocations across all nodes |
-| `ovnkube_egressip_unreachable_node_total` | Counter | Total number of times a node was detected as unreachable |
+| `ovnkube_clustermanager_num_egress_ips` | Gauge | The number of defined egress IP addresses |
+| `ovnkube_clustermanager_egress_ips_node_unreachable_total` | Counter | Total number of times assigned egress IP(s) were unreachable |
+| `ovnkube_clustermanager_egress_ips_rebalance_total` | Counter | Total number of times assigned egress IP(s) needed to be moved to a different node |
 
 **Example Queries**:
 ```promql
-# EgressIP allocation count
-ovnkube_egressip_allocations_total
+# Number of defined egress IPs
+ovnkube_clustermanager_num_egress_ips
 
-# Rate of unreachable node detections
-rate(ovnkube_egressip_unreachable_node_total[5m])
+# Rate of unreachable egress node detections
+rate(ovnkube_clustermanager_egress_ips_node_unreachable_total[5m])
 
 # Nodes with EgressIP assignments (from kube-state-metrics)
 count(kube_node_labels{label_k8s_ovn_org_egress_assignable=""})
@@ -1375,7 +1320,7 @@ func (eIPC *egressIPClusterController) executeCloudPrivateIPConfigChange(ctx con
 - [C4: EgressIP Allocation](../../architecture/c4/code/egressip-allocation.md)
 
 ### External Documentation
-- [OVN-Kubernetes EgressIP Design](https://github.com/ovn-org/ovn-kubernetes/../design/egress-ip.md)
+- [OVN-Kubernetes EgressIP Design](../../features/cluster-egress-controls/egress-ip.md)
 - [AWS Secondary IP Addresses](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/MultipleIP.html)
 
 ### Source Code
@@ -1394,4 +1339,4 @@ func (eIPC *egressIPClusterController) executeCloudPrivateIPConfigChange(ctx con
 
 **Feedback**: [Open an issue](https://github.com/ovn-org/ovn-kubernetes/issues/new?labels=documentation&template=documentation-feedback.md) for documentation feedback
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

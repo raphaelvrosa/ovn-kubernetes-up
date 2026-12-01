@@ -673,17 +673,6 @@ metadata:
 
 ---
 
-## Performance Metrics
-
-| Metric | Value | Notes |
-|--------|-------|-------|
-| **Policy creation** | ~1-2s | Route programming in gateway routers |
-| **BFD detection time** | ~3s | 3x probe interval (1s default) |
-| **Failover time** | ~3-5s | BFD detection + route update |
-| **Max static hops** | 1000 | API bound per policy (`MaxItems`), not a dataplane capacity guarantee |
-
----
-
 ## Related Resources
 
 - **EgressIP**: [EgressIP API](egressip.md) - Pod-level source IP (different use case)
@@ -708,4 +697,4 @@ metadata:
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial AdminPolicyBasedExternalRoute API reference (Phase 5, Week 21) |
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

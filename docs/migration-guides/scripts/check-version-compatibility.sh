@@ -1,10 +1,12 @@
 #!/bin/bash
 # check-version-compatibility.sh
-# Checks OVN-Kubernetes CRD API version compatibility with cluster
+# Compares the k8s.ovn.org CRD API versions served by a cluster with the
+# versions defined in this repository (helm/ovn-kubernetes/crds). Read-only.
 #
 # Usage:
 #   ./check-version-compatibility.sh
 #   ./check-version-compatibility.sh --detailed
+#   ./check-version-compatibility.sh -n <namespace>
 #
 # Requirements:
 #   - kubectl (with cluster access)
@@ -20,8 +22,9 @@ NC='\033[0m'
 
 # Flags
 DETAILED=false
+OVNK_NAMESPACE="ovn-kubernetes"
 
-# Expected API versions
+# Expected API versions. Keep in sync with helm/ovn-kubernetes/crds.
 declare -A EXPECTED_VERSIONS=(
     ["egressips"]="k8s.ovn.org/v1"
     ["egressfirewalls"]="k8s.ovn.org/v1"
@@ -29,6 +32,8 @@ declare -A EXPECTED_VERSIONS=(
     ["egressservices"]="k8s.ovn.org/v1"
     ["networkqoses"]="k8s.ovn.org/v1alpha1"
     ["routeadvertisements"]="k8s.ovn.org/v1"
+    ["uplinks"]="k8s.ovn.org/v1alpha1"
+    ["uplinkstates"]="k8s.ovn.org/v1alpha1"
     ["vteps"]="k8s.ovn.org/v1"
     ["userdefinednetworks"]="k8s.ovn.org/v1"
     ["clusteruserdefinednetworks"]="k8s.ovn.org/v1"
@@ -41,17 +46,19 @@ usage() {
     cat <<EOF
 Usage: $0 [OPTIONS]
 
-Checks OVN-Kubernetes CRD API version compatibility.
+Compares the k8s.ovn.org CRD API versions served by the cluster with the
+versions defined in this repository. Does not modify the cluster.
 
 OPTIONS:
-  --detailed    Show detailed information for each CRD
-  -h, --help    Show this help message
+  --detailed                   Show served versions and object counts for each CRD
+  -n, --namespace <namespace>  Namespace of the OVN-Kubernetes pods (default: ovn-kubernetes)
+  -h, --help                   Show this help message
 
 Features:
   - Verifies all OVN-Kubernetes CRDs are installed
-  - Checks installed API versions match expected versions
-  - Detects deprecated or alpha API usage
-  - Displays OVN-Kubernetes and Kubernetes versions
+  - Checks each CRD serves the expected API version
+  - Flags CRDs whose expected version is an alpha version
+  - Displays Kubernetes, ovnkube and OVN versions
 
 Examples:
   $0                  # Quick check
@@ -61,11 +68,11 @@ Requirements:
   - kubectl with cluster access
 
 Exit codes:
-  0 - All versions compatible
-  1 - Version incompatibility found
-  2 - Missing dependencies or no cluster access
+  0 - Every CRD is installed and serves the expected version
+  1 - A CRD is missing or does not serve the expected version
+  2 - Missing dependencies, no cluster access, or invalid option
 EOF
-    exit 0
+    exit "${1:-0}"
 }
 
 # Check dependencies
@@ -91,21 +98,21 @@ get_cluster_versions() {
     echo
 
     # Kubernetes version
-    local k8s_version=$(kubectl version --short 2>/dev/null | grep "Server Version" | awk '{print $3}')
+    local k8s_version=$(kubectl version 2>/dev/null | grep "Server Version" | awk '{print $3}')
     echo -e "Kubernetes version: ${GREEN}$k8s_version${NC}"
 
-    # OVN-Kubernetes version (from ovnkube-node pod)
-    local ovnk_pod=$(kubectl get pods -n ovn-kubernetes -l app=ovnkube-node -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || echo "")
+    # OVN-Kubernetes version (from the ovnkube-controller container of an ovnkube-node pod)
+    local ovnk_pod=$(kubectl get pods -n "$OVNK_NAMESPACE" -l app=ovnkube-node -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || echo "")
     if [[ -n "$ovnk_pod" ]]; then
-        local ovnk_version=$(kubectl exec -n ovn-kubernetes "$ovnk_pod" -- ovnkube --version 2>/dev/null | head -1 || echo "Unknown")
+        local ovnk_version=$(kubectl exec -n "$OVNK_NAMESPACE" "$ovnk_pod" -c ovnkube-controller -- ovnkube --version 2>/dev/null | head -1 || echo "Unknown")
         echo -e "OVN-Kubernetes version: ${GREEN}$ovnk_version${NC}"
     else
-        echo -e "OVN-Kubernetes version: ${YELLOW}Not found (ovnkube-node pod not running)${NC}"
+        echo -e "OVN-Kubernetes version: ${YELLOW}Not found (no ovnkube-node pod in namespace $OVNK_NAMESPACE)${NC}"
     fi
 
     # OVN version
     if [[ -n "$ovnk_pod" ]]; then
-        local ovn_version=$(kubectl exec -n ovn-kubernetes "$ovnk_pod" -- ovn-nbctl --version 2>/dev/null | head -1 || echo "Unknown")
+        local ovn_version=$(kubectl exec -n "$OVNK_NAMESPACE" "$ovnk_pod" -c ovnkube-controller -- ovn-nbctl --version 2>/dev/null | head -1 || echo "Unknown")
         echo -e "OVN version: ${GREEN}$ovn_version${NC}"
     fi
 
@@ -124,15 +131,18 @@ check_crd_versions() {
     local version_mismatch=0
     local alpha_crds=0
 
-    for crd_name in "${!EXPECTED_VERSIONS[@]}"; do
-        ((total_crds++))
+    local crd_name
+    for crd_name in $(printf '%s\n' "${!EXPECTED_VERSIONS[@]}" | sort); do
+        # Reason: ((var++)) returns a non-zero status when var is 0, which
+        # would terminate the script under "set -e".
+        total_crds=$((total_crds + 1))
         local expected_version="${EXPECTED_VERSIONS[$crd_name]}"
         local full_crd_name="${crd_name}.k8s.ovn.org"
 
         # Check if CRD exists
         if ! kubectl get crd "$full_crd_name" &> /dev/null; then
             echo -e "${RED}✗ $crd_name: NOT INSTALLED${NC}"
-            ((missing_crds++))
+            missing_crds=$((missing_crds + 1))
             continue
         fi
 
@@ -149,12 +159,12 @@ check_crd_versions() {
         # Check if expected version is served
         if [[ ! " $installed_versions " =~ " ${expected_version#k8s.ovn.org/} " ]]; then
             echo -e "${RED}✗ $crd_name: Version mismatch (expected $expected_version, got $installed_versions)${NC}"
-            ((version_mismatch++))
+            version_mismatch=$((version_mismatch + 1))
         else
             # Check if it's alpha
             if [[ "$expected_version" =~ v1alpha ]]; then
                 echo -e "${YELLOW}⚠  $crd_name: Alpha API ($expected_version) - not recommended for production${NC}"
-                ((alpha_crds++))
+                alpha_crds=$((alpha_crds + 1))
             else
                 if [[ "$DETAILED" == true ]]; then
                     echo -e "  ${GREEN}✓ Compatible${NC}"
@@ -201,14 +211,14 @@ check_crd_versions() {
         echo "Next steps:"
         echo "  1. Verify OVN-Kubernetes is installed correctly"
         echo "  2. Check if CRD versions match your OVN-Kubernetes release"
-        echo "  3. Review compatibility matrix: docs/migration-guides/compatibility-matrix.md"
+        echo "  3. Review the expected versions: docs/migration-guides/api-versions.md"
         exit 1
     elif [[ $alpha_crds -gt 0 ]]; then
         echo -e "${YELLOW}⚠ Compatibility check passed with warnings${NC}"
         echo
         echo "Warnings:"
         echo "  - $alpha_crds alpha API(s) detected (not recommended for production)"
-        echo "  - See docs/migration-guides/api-versions.md for stability guarantees"
+        echo "  - See docs/migration-guides/api-versions.md"
         exit 0
     else
         echo -e "${GREEN}✓ All CRD versions are compatible${NC}"
@@ -227,8 +237,9 @@ check_resource_usage() {
     echo -e "${BLUE}╚════════════════════════════════════════════════╝${NC}"
     echo
 
-    for crd_name in "${!EXPECTED_VERSIONS[@]}"; do
-        local resource_count=$(kubectl get "$crd_name" --all-namespaces --no-headers 2>/dev/null | wc -l || echo "0")
+    local crd_name
+    for crd_name in $(printf '%s\n' "${!EXPECTED_VERSIONS[@]}" | sort); do
+        local resource_count=$(kubectl get "${crd_name}.k8s.ovn.org" --all-namespaces --no-headers 2>/dev/null | wc -l || echo "0")
         if [[ $resource_count -gt 0 ]]; then
             echo -e "  $crd_name: ${GREEN}$resource_count resources${NC}"
         fi
@@ -244,12 +255,20 @@ while [[ $# -gt 0 ]]; do
             DETAILED=true
             shift
             ;;
+        -n|--namespace)
+            if [[ $# -lt 2 ]]; then
+                echo -e "${RED}Option $1 requires a namespace${NC}"
+                usage 2
+            fi
+            OVNK_NAMESPACE="$2"
+            shift 2
+            ;;
         -h|--help)
             usage
             ;;
         *)
             echo -e "${RED}Unknown option: $1${NC}"
-            usage
+            usage 2
             ;;
     esac
 done
@@ -263,8 +282,10 @@ main() {
 
     check_dependencies
     get_cluster_versions
-    check_crd_versions
+    # Reason: check_crd_versions exits with the final status, so the optional
+    # object counts are printed first.
     check_resource_usage
+    check_crd_versions
 }
 
 main

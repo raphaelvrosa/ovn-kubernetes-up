@@ -845,18 +845,6 @@ kubectl get clusternetworkconnect -o yaml | \
 
 ---
 
-## Performance Metrics
-
-| Metric | Value | Notes |
-|--------|-------|-------|
-| **ClusterNetworkConnect creation** | ~2s | Network selection + subnet allocation + route programming |
-| **Cross-network latency (same-node)** | ~300µs | Connect subnet routing overhead |
-| **Cross-network latency (cross-node)** | ~2.5ms | Transit + connect subnet overhead |
-| **Max connected networks** | ~32K | OVN tunnel key limit |
-| **Route programming per network** | ~500ms | Adds routes to all connected networks |
-
----
-
 ## Related Resources
 
 - **Traffic Flow Documentation**: [Network Connect Flow](../../traffic-flows/advanced-flows/network-connect.md)
@@ -882,4 +870,4 @@ kubectl get clusternetworkconnect -o yaml | \
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial ClusterNetworkConnect API reference (Phase 5, Week 21) |
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

@@ -6,21 +6,20 @@ render_macros: false
 
 # EgressFirewall Traffic Flow
 
-> **Last Updated**: 2026-04-20
-> **Architecture Mode**: Interconnect Mode (Distributed)
+> **Architecture Mode**: Interconnect (one zone per node)
 > **Purpose**: Document EgressFirewall rule evaluation and ACL programming
 
 ---
 
 ## Overview
 
-EgressFirewall provides namespace-level firewall rules that control which external destinations pods can access. Rules are evaluated in order and can Allow or Deny traffic based on destination CIDR, DNS name, or port.
+EgressFirewall provides namespace-level firewall rules that control which external destinations pods can access. Rules are evaluated in order and can Allow or Deny traffic based on destination CIDR, DNS name, node selector, and port.
 
 **Key Concepts**:
-- **Namespace-Scoped**: One EgressFirewall per namespace
+- **Namespace-Scoped**: One EgressFirewall per namespace; the CRD only accepts the name `default`
 - **ACL Programming**: Rules translated to OVN ACLs attached to the namespace port group
 - **Rule Ordering**: First match wins (priority-based evaluation)
-- **Deny by Default**: If no Allow rule matches, traffic is denied (optional default policy)
+- **Allow by Default**: If no rule matches (or the namespace has no EgressFirewall), traffic is allowed. No implicit deny ACL is created; to deny everything else, end the rule list with an explicit `Deny` rule for `0.0.0.0/0`
 - **DNS Resolution**: DNS names are resolved into an OVN address set that the ACL references; only the address set changes when the IPs change
 
 ---
@@ -33,7 +32,7 @@ EgressFirewall provides namespace-level firewall rules that control which extern
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
-  name: default-egressfirewall
+  name: default
   namespace: backend
 spec:
   egress:
@@ -71,10 +70,13 @@ spec:
 **Selector Types**:
 - **cidrSelector**: IP CIDR (e.g., `192.168.1.0/24`)
 - **dnsName**: DNS name (e.g., `api.example.com`) - dynamically resolved to IPs
+- **nodeSelector**: label selector; matches the host addresses of the selected nodes
+
+Exactly one of the three is set per rule.
 
 **Ports** (optional):
-- **protocol**: TCP or UDP
-- **port**: Port number
+- **protocol**: TCP, UDP or SCTP
+- **port**: Port number (1-65535)
 
 ---
 
@@ -101,7 +103,7 @@ spec:
 │          │                                                       │
 │          │ 1. Parse rules                                       │
 │          │ 2. Build ACLs (priority-based)                       │
-│          │ 3. Resolve DNS names → IPs                           │
+│          │ 3. DNS names → address sets                          │
 │          │ 4. Program ACLs on namespace port group              │
 │          │                                                       │
 │          ▼                                                       │
@@ -117,7 +119,7 @@ spec:
 │ │                    │                                           │
 │ │ priority=9999,     │                                           │
 │ │   match=ip4.dst==  │                                           │
-│ │     198.51.100.10  │                                           │
+│ │     $<address-set> │                                           │
 │ │     && tcp.dst==   │                                           │
 │ │     443,           │                                           │
 │ │   action=allow     │                                           │
@@ -144,14 +146,13 @@ kubectl apply -f egressfirewall.yaml -n backend
 
 **Step 1.2**: API server validates CR
 
-- **Validation**: Only one EgressFirewall per namespace
-- **Conflict check**: Rejects if namespace already has EgressFirewall
+The CRD schema requires `metadata.name` to be `default`, which is what limits a namespace to one EgressFirewall. The other schema rules are listed in the [EgressFirewall CRD reference](../../api-reference/crds/egressfirewall.md).
 
 ```bash
 # Check existing EgressFirewall
 kubectl get egressfirewall -n backend
-NAME                      AGE
-default-egressfirewall    5s
+NAME      AGE
+default   5s
 ```
 
 ### Phase 2: Zone Controller Watches EgressFirewall
@@ -261,7 +262,7 @@ Rule 3 (Allow CIDR):       priority=9998
 Rule 4 (Deny all):         priority=9997 (lowest)
 ```
 
-Priorities below `MinimumReservedEgressFirewallPriority` (2000) are reserved, which caps the number of rules per EgressFirewall at 8000.
+Priorities below `MinimumReservedEgressFirewallPriority` (2000) are reserved. `buildEgressFirewallConstruct` rejects the whole EgressFirewall with `has too many rules, max allowed number is 8000` once a rule index exceeds 8000.
 
 **Step 3.2**: Build match expression
 
@@ -293,7 +294,9 @@ The destinations (`matchTarget`) come from the rule type:
 
 - **cidrSelector**: `ip4.dst == <cidr>` / `ip6.dst == <cidr>`. If the CIDR overlaps the network's pod subnets, `matchTarget.toExpr` appends `ip4.dst != <cluster subnet>` so pod-to-pod traffic is never affected.
 - **dnsName**: `ip4.dst == $<address-set>` / `ip6.dst == $<address-set>`, where the address set is maintained by the DNS name resolver (Phase 4). The resolved IPs are not written into the ACL.
-- **nodeSelector**: one `ip4.dst`/`ip6.dst` term per host address of each matching node.
+- **nodeSelector**: one `ip4.dst`/`ip6.dst` term per host address of each matching node. The node controller (`updateEgressFirewallForNode`) re-syncs these rules when nodes change.
+
+A rule that ends up with no destination (for example a node selector that matches no node) is skipped and its ACL is removed.
 
 **Example Match Expressions** (`<nsPG>` is the hashed name of the namespace port group, cluster subnet `10.128.0.0/14`):
 
@@ -324,8 +327,10 @@ if rule.access == egressfirewallapi.EgressFirewallRuleAllow {
 }
 ```
 
+The ACLs are created in the default ACL tier (`types.DefaultACLTier`, 2) with direction `to-lport`. Logging follows the namespace's `k8s.ovn.org/acl-logging` annotation.
+
 **Actions**:
-- **allow**: Allow matching traffic (stateless `allow`, not `allow-related`)
+- **allow**: Allow matching traffic (`allow`, not `allow-related`)
 - **drop**: Drop matching traffic
 
 ### Phase 4: DNS Resolution (for dnsName rules)
@@ -405,11 +410,11 @@ func (oc *EFController) createEgressFirewallACLOps(ops []ovsdb.Operation, egress
 
 **Step 6.2**: NBDB ACL state
 
-ACLs are indexed by the `k8s.ovn.org/owner-type=EgressFirewall` and `k8s.ovn.org/name=<namespace>` external IDs (see `GetEgressFirewallACLDbIDs`). `<nsPG>` below stands for the hashed name of the namespace port group.
+ACLs are indexed by the `k8s.ovn.org/owner-type=EgressFirewall` and `k8s.ovn.org/name=<namespace>` external IDs, plus the rule index (see `GetEgressFirewallACLDbIDs`). The output below is abridged. `<nsPG>` below stands for the hashed name of the namespace port group.
 
 ```bash
 # Show EgressFirewall ACLs for the namespace
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl find ACL external_ids:\"k8s.ovn.org/owner-type\"=EgressFirewall external_ids:\"k8s.ovn.org/name\"=backend
 
 # ACL 1: Allow DNS (rule index 0)
@@ -445,95 +450,24 @@ priority            : 9997
 
 ## Packet Flow with EgressFirewall
 
-### Scenario: Pod Accesses Allowed Destination
+The ACLs are `to-lport` ACLs on the namespace port group that match on `inport == @<nsPG>`. They are therefore evaluated in the egress ACL stage of the pod's node switch, for packets that entered the switch from a pod of the namespace, before the packet is handed to the cluster router. Reply traffic from outside does not enter through a pod port and is not matched.
 
-**Pod in `backend` namespace accesses allowed destination**:
+Example: a pod in `backend` (`10.128.0.10`) with the four rules above.
 
-```bash
-# Pod in backend namespace
-kubectl exec -n backend pod1 -- curl https://api.example.com
-```
+| Destination | 10000 (DNS) | 9999 (dnsName, tcp/443) | 9998 (198.51.100.0/24) | 9997 (deny 0.0.0.0/0) | Result |
+|-------------|-------------|-------------------------|------------------------|-----------------------|--------|
+| `<IP in address set>:443` | no | **match** | - | - | allowed, continues to the cluster router and leaves the node as usual |
+| `203.0.113.50:443` | no | no | no | **match** | dropped; the client sees a timeout |
+| `10.128.2.5` (another pod) | no | no | no | no (cluster subnet excluded) | not affected by EgressFirewall |
 
-**Packet Flow Table**:
+The highest-priority matching ACL decides. If no ACL matches, the packet is allowed.
 
-| Step | Where | srcIP:port | dstIP:port | ACL Evaluation | Result |
-|------|-------|------------|------------|----------------|--------|
-| 1 | Pod netns | 10.128.0.10:54321 | 198.51.100.10:443 | - | Packet sent |
-| 2 | OVS br-int | 10.128.0.10:54321 | 198.51.100.10:443 | - | Enter switch |
-| 3 | Node switch (ACL table) | 10.128.0.10:54321 | 198.51.100.10:443 | **Evaluate ACLs** | - |
-| 4 | ACL priority=10000 | 10.128.0.10:54321 | 198.51.100.10:443 | DNS rule? No (dst≠10.96.0.10) | Skip |
-| 5 | ACL priority=9999 | 10.128.0.10:54321 | 198.51.100.10:443 | **HTTPS rule? Yes!** | **Allow** |
-| 6 | Node switch (routing) | 10.128.0.10:54321 | 198.51.100.10:443 | - | Route to GR |
-| 7 | Gateway router (SNAT) | <SNAT IP>:12345 | 198.51.100.10:443 | - | SNAT to node/EgressIP |
-| 8 | External | <SNAT IP>:12345 | 198.51.100.10:443 | - | Packet delivered |
-
-**Key Observations**:
-- **ACL evaluation at step 3-5**: ACLs checked in priority order
-- **First match wins**: ACL priority=9999 matched, action=allow
-- **Subsequent rules skipped**: Priority=9998 and 9997 not evaluated
-- **Traffic allowed**: Packet proceeds to gateway router
-
-### Scenario: Pod Accesses Denied Destination
-
-**Pod accesses denied destination (not in any Allow rule)**:
+To see the logical flows generated from the ACLs (the stage name and table number depend on the OVN version; ovn-northd adds 1000 to the ACL priority):
 
 ```bash
-# Pod tries to access blocked destination
-kubectl exec -n backend pod1 -- curl https://blocked.example.com
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c sb-ovsdb -- \
+  ovn-sbctl lflow-list <node-name> | grep '<nsPG>'
 ```
-
-**Packet Flow Table**:
-
-| Step | Where | srcIP:port | dstIP:port | ACL Evaluation | Result |
-|------|-------|------------|------------|----------------|--------|
-| 1 | Pod netns | 10.128.0.10:54321 | 203.0.113.50:443 | - | Packet sent |
-| 2 | OVS br-int | 10.128.0.10:54321 | 203.0.113.50:443 | - | Enter switch |
-| 3 | Node switch (ACL table) | 10.128.0.10:54321 | 203.0.113.50:443 | **Evaluate ACLs** | - |
-| 4 | ACL priority=10000 | 10.128.0.10:54321 | 203.0.113.50:443 | DNS rule? No | Skip |
-| 5 | ACL priority=9999 | 10.128.0.10:54321 | 203.0.113.50:443 | HTTPS to api.example.com? No | Skip |
-| 6 | ACL priority=9998 | 10.128.0.10:54321 | 203.0.113.50:443 | CIDR 198.51.100.0/24? No | Skip |
-| 7 | ACL priority=9997 | 10.128.0.10:54321 | 203.0.113.50:443 | **0.0.0.0/0? Yes!** | **Drop** |
-| 8 | - | - | - | **Packet dropped** | **Connection fails** |
-
-**Key Observations**:
-- **All Allow rules evaluated**: None matched
-- **Deny all matched**: ACL priority=9997 (0.0.0.0/0) matched
-- **Action=drop**: Packet dropped
-- **Pod sees**: Connection timeout or refused
-
----
-
-## SBDB Logical Flows
-
-### ACL Flows on Node Switch
-
-```bash
-# Show EgressFirewall ACL flows on node switch (stage name and table number depend on the OVN version)
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-sbctl lflow-list node1 | grep "ls_out_acl"
-
-# Allow DNS (priority=10000)
-table=5(ls_out_acl), priority=11000, match=((ip4.dst == 10.96.0.10/32) && inport == @<nsPG> && ((udp && ( udp.dst == 53 )))),
-    action=(next;)
-
-# Allow HTTPS to api.example.com (priority=9999)
-table=5(ls_out_acl), priority=10999, match=((ip4.dst == $<address-set>) && inport == @<nsPG> && ((tcp && ( tcp.dst == 443 )))),
-    action=(next;)
-
-# Allow CIDR (priority=9998)
-table=5(ls_out_acl), priority=10998, match=((ip4.dst == 198.51.100.0/24) && inport == @<nsPG>),
-    action=(next;)
-
-# Deny all (priority=9997)
-table=5(ls_out_acl), priority=10997, match=((ip4.dst == 0.0.0.0/0 && ip4.dst != 10.128.0.0/14) && inport == @<nsPG>),
-    action=(drop;)
-```
-
-**Flow Breakdown**:
-- **table=5**: `ls_out_acl` (Logical Switch Egress ACL)
-- **priority**: NBDB priority + 1000 (offset added by ovn-northd)
-- **match**: Port group + destination + ports
-- **action**: `next;` (allow) or `drop;` (deny)
 
 ---
 
@@ -596,18 +530,18 @@ func (e *EgressDNS) updateEntryForName(dnsName string) error {
 kubectl get egressfirewall -n backend
 
 # Show EgressFirewall rules
-kubectl get egressfirewall -n backend default-egressfirewall -o yaml | grep -A50 egress
+kubectl get egressfirewall -n backend default -o yaml | grep -A50 egress
 ```
 
 ### Check ACLs in NBDB
 
 ```bash
 # List ACLs for EgressFirewall
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl find ACL external_ids:\"k8s.ovn.org/owner-type\"=EgressFirewall external_ids:\"k8s.ovn.org/name\"=backend
 
 # Show ACL details
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl list ACL <acl-uuid>
 ```
 
@@ -615,11 +549,11 @@ kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
 
 ```bash
 # Show port group for namespace
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl find port_group external_ids:\"k8s.ovn.org/owner-type\"=Namespace external_ids:\"k8s.ovn.org/name\"=backend
 
 # List ports in port group
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl get port_group <nsPG> ports
 ```
 
@@ -632,84 +566,53 @@ kubectl exec -n backend pod1 -- curl -v --connect-timeout 5 https://api.example.
 
 # Test denied destination
 kubectl exec -n backend pod1 -- curl -v --connect-timeout 5 https://blocked.com
-# Should timeout (connection refused)
+# Should time out (the packet is dropped, no reset is sent)
 ```
 
 ---
 
 ## Common Issues
 
+Run the `ovn-nbctl` commands below in the `nb-ovsdb` container of the `ovnkube-node` pod on the pod's node.
+
 ### Issue 1: All Egress Traffic Blocked
 
-**Symptom**: Pods can't access any external destination, including allowed ones
-
 **Possible Causes**:
-1. Deny-all rule without preceding Allow rules
-2. ACL match expression incorrect
-3. Port group empty (no pods matched)
-
-**Debug**:
+1. A broad `Deny` rule is listed before the `Allow` rules (the first matching rule wins)
+2. An `Allow` rule has the wrong CIDR, port or protocol
 
 ```bash
-# Check ACLs
-ovn-nbctl find ACL external_ids:\"k8s.ovn.org/owner-type\"=EgressFirewall external_ids:\"k8s.ovn.org/name\"=<namespace>
-
-# Check port group has pods
-ovn-nbctl get port_group <nsPG> ports
-
-# Check ACL priorities (higher priority rules should match first)
-ovn-nbctl find ACL external_ids:\"k8s.ovn.org/owner-type\"=EgressFirewall external_ids:\"k8s.ovn.org/name\"=<namespace> | grep priority
+# ACLs with priority and match
+ovn-nbctl --columns=priority,action,match find ACL \
+  external_ids:\"k8s.ovn.org/owner-type\"=EgressFirewall external_ids:\"k8s.ovn.org/name\"=<namespace>
 ```
-
-**Fix**: Reorder rules (Allow before Deny), verify ACL match expressions.
 
 ### Issue 2: DNS Name Rule Not Working
 
-**Symptom**: dnsName rule doesn't allow traffic
-
 **Possible Causes**:
-1. DNS resolution failed (name doesn't resolve)
-2. DNS resolved to IPs but address set not updated
-3. Resolved IPs don't match actual destination
-
-**Debug**:
+1. The name does not resolve from ovnkube-controller
+2. The client resolved the name to an IP that is not (yet) in the address set; the address set is refreshed when the record TTL expires, at least every 30 minutes
 
 ```bash
-# Manually resolve DNS name
-nslookup api.example.com
-
-# Check the address set for the DNS name and its resolved IPs
-ovn-nbctl find address_set external_ids:\"k8s.ovn.org/owner-type\"=EgressFirewallDNS external_ids:\"k8s.ovn.org/name\"=api.example.com
-
-# Check the ACL references that address set
-ovn-nbctl list ACL <acl-uuid> | grep match
+# Address set for the DNS name and its resolved IPs
+ovn-nbctl find address_set \
+  external_ids:\"k8s.ovn.org/owner-type\"=EgressFirewallDNS external_ids:\"k8s.ovn.org/name\"=api.example.com
 ```
-
-**Fix**: Verify DNS resolution and check that the address set referenced by the ACL contains the resolved IPs (it is refreshed when the record TTL expires, at least every 30 minutes).
 
 ### Issue 3: EgressFirewall Not Applied to Namespace
 
-**Symptom**: EgressFirewall exists but pods not restricted
-
 **Possible Causes**:
-1. EgressFirewall controller not running
-2. Port group not created
-3. ACLs not attached to the namespace port group
-
-**Debug**:
+1. The EgressFirewall status reports an error (`kubectl get egressfirewall -n <namespace> default -o jsonpath='{.status.status}'`)
+2. The namespace port group has no ACLs or no ports
 
 ```bash
-# Check EgressFirewall controller logs
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep EgressFirewall
+kubectl logs -n ovn-kubernetes <ovnkube-node-pod> -c ovnkube-controller | grep -i "egress firewall\|egressfirewall"
 
-# Check port group exists
-ovn-nbctl find port_group external_ids:\"k8s.ovn.org/owner-type\"=Namespace external_ids:\"k8s.ovn.org/name\"=<namespace>
-
-# Check the namespace port group has ACLs
+ovn-nbctl find port_group \
+  external_ids:\"k8s.ovn.org/owner-type\"=Namespace external_ids:\"k8s.ovn.org/name\"=<namespace>
 ovn-nbctl get port_group <nsPG> acls
+ovn-nbctl get port_group <nsPG> ports
 ```
-
-**Fix**: Restart controller, verify namespace name matches.
 
 ---
 
@@ -719,13 +622,6 @@ ovn-nbctl get port_group <nsPG> acls
 - [EgressService](egressservice.md) - Service-level egress source IP
 - [EgressQoS](egressqos.md) - QoS marking for egress traffic
 - [EgressFirewall Controller](../../controllers/ovn-controller/egressfirewall-controller.md) - Controller implementation
+- [EgressFirewall CRD](../../api-reference/crds/egressfirewall.md)
 
----
-
-## Document Control
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-04-20 | Documentation Team | Initial EgressFirewall flow (Phase 4, Week 19) |
-
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

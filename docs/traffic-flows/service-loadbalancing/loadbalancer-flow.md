@@ -1,760 +1,192 @@
 # LoadBalancer Traffic Flow
 
-> **Last Updated**: 2026-04-17
-> **Architecture Mode**: Interconnect Mode (Distributed)
-> **Purpose**: Document external-to-service traffic via LoadBalancer type with external IP
+How traffic to a `type: LoadBalancer` Service's ingress IPs, and to
+`spec.externalIPs` of any Service, reaches the backends. The two VIP kinds are
+handled identically by OVN-Kubernetes. Addresses in examples are illustrative.
 
----
+## What OVN-Kubernetes does and does not do
 
-## Overview
+OVN-Kubernetes does not allocate LoadBalancer IPs and does not attract traffic
+for them. Something else (a cloud controller, MetalLB, an administrator) must
+write `status.loadBalancer.ingress[].ip` and get packets for that IP to a
+node. OVN-Kubernetes deliberately does not answer ARP or neighbor
+solicitations for these VIPs. See
+[External IP and LoadBalancer Ingress](../../design/external-ip-and-loadbalancer-ingress.md)
+for the reasoning and the guidance for administrators.
 
-LoadBalancer services provision an external load balancer (via cloud provider or MetalLB) that allocates an external IP. This external IP is then programmed as a VIP in OVN Load_Balancers, allowing external clients to access services via a dedicated IP address.
+Once a packet for the VIP arrives at a node, OVN-Kubernetes load balances it.
+The VIPs it programs come from `util.GetExternalAndLBIPs`
+(`go-controller/pkg/util/kube.go`):
 
-**Key Concepts**:
-- **External IP**: Public/external IP allocated by cloud provider or MetalLB
-- **LoadBalancer Service**: Superset of NodePort (includes both external IP and NodePort)
-- **Cloud Integration**: Cloud controller manager provisions external LB
-- **MetalLB**: Software load balancer for bare metal clusters
-- **Triple VIPs**: Service has ClusterIP, NodePort, and ExternalIP VIPs
+- every parseable entry of `spec.externalIPs`;
+- for `type: LoadBalancer`, every `status.loadBalancer.ingress[].ip`. Entries
+  that only have a `hostname` are ignored.
 
----
+A LoadBalancer Service normally also has NodePorts
+(`allocateLoadBalancerNodePorts` unset or true); an external load balancer that
+forwards to `<nodeIP>:<nodePort>` uses the [NodePort](nodeport-flow.md) path,
+not the one on this page.
 
-## Traffic Flow Scenario
+## OVN load balancers
 
-**Topology**:
-```
-┌─────────────────────────────────────────────────────────────────┐
-│ Internet / External Network                                     │
-│                                                                 │
-│  ┌──────────────┐                                               │
-│  │ External     │                                               │
-│  │ Client       │                                               │
-│  │              │                                               │
-│  │ (anywhere)   │                                               │
-│  └──────┬───────┘                                               │
-│         │                                                       │
-│         │ HTTP GET                                              │
-│         │ 203.0.113.10:80  ◄── External IP                      │
-└─────────┼───────────────────────────────────────────────────────┘
-          │
-          │
-┌─────────┼───────────────────────────────────────────────────────┐
-│ Cloud   │ External Load Balancer (managed by cloud provider)   │
-│ Provider│                                                       │
-│         │ Backend Pool:                                         │
-│         │   - 192.168.1.10:30080 (node1)                        │
-│         │   - 192.168.1.11:30080 (node2)                        │
-│         │   - 192.168.1.12:30080 (node3)                        │
-└─────────┼───────────────────────────────────────────────────────┘
-          │
-          │ Forward to NodeIP:NodePort
-          ▼
-┌─────────────────────────────────────────────────────────────────┐
-│ Kubernetes Cluster (OVN-Kubernetes)                            │
-│                                                                 │
-│  ┌──────────────────────────────────────────────┐              │
-│  │ Node 1 (192.168.1.10)                        │              │
-│  │                                               │              │
-│  │  ┌────────────────┐    ┌──────────────────┐  │              │
-│  │  │ Gateway Router │───►│ Load_Balancer    │  │              │
-│  │  │ (GR_node1)     │    │                  │  │              │
-│  │  │                │    │ VIPs:            │  │              │
-│  │  │ Receives:      │    │ - ClusterIP:80   │  │              │
-│  │  │ 192.168.1.10:  │    │ - NodeIP:30080   │  │              │
-│  │  │   30080        │    │ - ExternalIP:80  │  │              │
-│  │  └────────────────┘    └────────┬─────────┘  │              │
-│  │                                 │            │              │
-│  │                        ┌────────▼─────────┐  │              │
-│  │                        │ Backend Pods     │  │              │
-│  │                        │ 10.128.0.10:8080 │  │              │
-│  │                        │ 10.128.0.11:8080 │  │              │
-│  │                        └──────────────────┘  │              │
-│  └──────────────────────────────────────────────┘              │
-└─────────────────────────────────────────────────────────────────┘
+`buildServiceLBConfigs` (`go-controller/pkg/ovn/controller/services/lb_config.go`)
+places the external VIPs according to `externalTrafficPolicy`:
 
-Service: nginx-service (LoadBalancer)
-  ClusterIP: 10.96.0.100:80
-  NodePort: 30080
-  ExternalIP: 203.0.113.10:80 (allocated by cloud/MetalLB)
-  TargetPort: 8080
-  Backends: 10.128.0.10:8080, 10.128.0.11:8080, 10.128.1.10:8080
+| Policy | Where `<externalIP>:<port>` is programmed |
+|--------|-------------------------------------------|
+| `Cluster` | Added to the ClusterIP config, so it shares the ClusterIP's LB: normally `Service_<ns>/<name>_<PROTO>_cluster` in `clusterLBGroup` (all node switches and gateway routers); per-node LBs if the Service has host-networked endpoints or `internalTrafficPolicy: Local` |
+| `Local` | Separate per-node config. Gateway router: `..._node_local_router_<node>` with `skip_snat=true` and only local endpoints (the rule stays in the regular router LB, with no backends, on nodes without local endpoints). Node switch: the VIP with all endpoints. |
+
+Because the VIP is also on the node switches, pods can reach a LoadBalancer or
+external IP directly; that traffic is load balanced on the client's node
+switch like a ClusterIP and never leaves the cluster.
+
+## Getting traffic to the load balancer
+
+`createLbAndExternalSvcFlows` in
+`go-controller/pkg/node/gateway_shared_intf.go` programs the external bridge
+per VIP and Service port. It is called once for the ingress IPs and once for
+the external IPs.
+
+### All modes: ARP/ND bypass
+
+```text
+priority=110, in_port=<physical port>, arp, arp_op=1, arp_tpa=<VIP>, actions=output:<all bridge ports except physical and OVN patch>
 ```
 
-**Test Setup**:
+(for IPv6, a neighbor solicitation match on `nd_target`). ARP requests for the
+VIP that arrive from outside are kept away from OVN and delivered to the host,
+which answers only if the VIP is configured on a host interface.
 
-```bash
-# Create nginx deployment
-kubectl create deployment nginx --image=nginx --replicas=3
+### Shared gateway mode
 
-# Expose as LoadBalancer service
-kubectl expose deployment nginx --name=nginx-service --type=LoadBalancer \
-  --port=80 --target-port=8080
-
-# Wait for external IP allocation
-kubectl get svc nginx-service --watch
-NAME            TYPE           CLUSTER-IP     EXTERNAL-IP     PORT(S)        AGE
-nginx-service   LoadBalancer   10.96.0.100    <pending>       80:30080/TCP   5s
-nginx-service   LoadBalancer   10.96.0.100    203.0.113.10    80:30080/TCP   30s
-
-# Test from external client
-curl http://203.0.113.10:80
+```text
+priority=110, in_port=<physical port>, tcp, nw_dst=<VIP>, tp_dst=<port>, actions=output:<patch port to OVN>
+priority=110, in_port=<patch port to OVN>, dl_src=<bridge MAC>, tcp, nw_src=<VIP>, tp_src=<port>, actions=output:<physical port>
 ```
 
----
+plus a flow from `GenerateICMPFragmentationFlow` for ICMP "fragmentation
+needed" messages addressed to the VIP. The packet enters `GR_<node>`, where
+the load balancer DNATs it; from there it is routed to the backend as for
+NodePort.
 
-## Cloud Provider Integration
+### Local gateway mode
 
-### Cloud Controller Manager
+Only the ARP/ND bypass flow is added. Traffic for the VIP reaches the host
+network stack, where nftables DNATs it to the ClusterIP
+(`getExternalIPNFTRules` in `go-controller/pkg/node/gateway_nftables.go`):
 
-**External IP allocation** is handled by cloud controller manager, not OVN-Kubernetes.
-
-**Workflow**:
-
-```
-1. User creates LoadBalancer service
-     ↓
-2. Kubernetes API server creates Service with type: LoadBalancer
-     ↓
-3. Cloud controller manager detects new LoadBalancer service
-     ↓
-4. Cloud controller manager calls cloud provider API
-   - AWS: Create ELB/ALB/NLB
-   - GCP: Create Load Balancer
-   - Azure: Create Azure Load Balancer
-     ↓
-5. Cloud provider allocates external IP (e.g., 203.0.113.10)
-     ↓
-6. Cloud controller manager updates Service.status.loadBalancer.ingress
-     ↓
-7. OVN-Kubernetes Services controller adds ExternalIP VIP to Load_Balancer
+```text
+table inet ovn-kubernetes
+  chain services       : dnat ip to ip daddr . meta l4proto . th dport map @external-ips-v4
+  map external-ips-v4  : <VIP> . tcp . <port> : <clusterIP> . <port>
 ```
 
-**Service Status After Allocation**:
+The packet then follows the
+[host to ClusterIP](clusterip-flow.md#host-to-clusterip) path. The
+`external-ips-v4` / `-v6` elements are added in both gateway modes; in shared
+gateway mode they serve connections the node itself opens to the VIP.
+
+## externalTrafficPolicy: Local
+
+`Cluster` behaves as described for [NodePort](nodeport-flow.md#cluster-default):
+the backend sees a gateway router address. With `Local` the client IP is
+preserved and only endpoints on the receiving node are used.
+
+| Local endpoints | Shared gateway | Local gateway |
+|-----------------|----------------|---------------|
+| Pod-network, Service has NodePorts | bridge steering flows as above; `node_local_router` LB on the gateway router (the nftables element in the next column is also installed but external traffic does not reach it) | nftables map `external-ips-etp-local-v4` / `-v6`: `<VIP> . <proto> . <port>` → `<ETP-local masquerade IP> . <nodePort>`; the packet is routed through `ovn-k8s-mp0` and hits the masquerade VIP on the node switch LB, reusing the NodePort objects |
+| Pod-network, `allocateLoadBalancerNodePorts: false` | same as above | one rule per VIP and port in chain `services-etp-no-nodeport` that DNATs straight to a randomly chosen local endpoint (`numgen random mod <n> map {...}`), plus endpoint entries in sets `mgmtport-no-snat-services-v4` / `-v6` so the management port does not SNAT |
+| Host-networked on this node | bridge flows DNAT to `<nodeIP>:<targetPort>` and output to `LOCAL` (tables 6 and 7), same as [NodePort](nodeport-flow.md#local) | same |
+
+The `services-etp-no-nodeport` rule is the only per-Service nftables *rule*;
+everything else is map or set elements under static rules. It is generated in
+both gateway modes whenever the Service has `externalTrafficPolicy: Local`, no
+NodePorts, no local host-networked endpoint and at least one local endpoint
+(`generateNFTRulesForLoadBalancersWithoutNodePorts`).
+
+The upstream walk-through is
+[Service Traffic Policy](../../design/service-traffic-policy.md), including the
+[`AllocateLoadBalancerNodePorts=False`](../../design/service-traffic-policy.md#allocateloadbalancernodeportsfalse)
+case. Its dumps show the earlier iptables chains; the current code programs
+the nftables objects named here, and the legacy `OVN-KUBE-*` iptables chains
+are only cleaned up.
+
+For Services with a `healthCheckNodePort`, the node answers health checks with
+its count of ready local endpoints
+(`go-controller/pkg/node/healthcheck_service.go`).
+
+## User-defined networks
+
+For a Service on a primary user-defined network, the VIPs are added to the
+verdict maps `udn-mark-external-ips-v4` / `-v6`
+(`getUDNExternalIPsMarkNFTRules`), which set the network's packet mark on
+matching host traffic. The OVN load balancers are created in that network's
+topology only.
+
+## Example
 
 ```yaml
 apiVersion: v1
 kind: Service
 metadata:
-  name: nginx-service
-spec:
-  type: LoadBalancer
-  clusterIP: 10.96.0.100
-  ports:
-  - port: 80
-    targetPort: 8080
-    nodePort: 30080
-status:
-  loadBalancer:
-    ingress:
-    - ip: 203.0.113.10  # External IP allocated by cloud provider
-```
-
-### Cloud Load Balancer Configuration
-
-**Cloud LB backend pool** points to NodeIP:NodePort on each node:
-
-```
-Cloud Load Balancer (203.0.113.10:80)
-  ├─► Backend: 192.168.1.10:30080 (node1) - health check: /healthz
-  ├─► Backend: 192.168.1.11:30080 (node2) - health check: /healthz
-  └─► Backend: 192.168.1.12:30080 (node3) - health check: /healthz
-```
-
-**Traffic flow**:
-```
-External Client → Cloud LB (203.0.113.10:80)
-                    ↓
-              NodeIP:NodePort (e.g., 192.168.1.10:30080)
-                    ↓
-              OVN Load_Balancer DNAT
-                    ↓
-              Backend Pod (10.128.0.10:8080)
-```
-
----
-
-## Packet Flow - External Client to Backend
-
-### Scenario: External Client → ExternalIP → Backend
-
-**External client sends request to external IP**:
-
-```bash
-# From anywhere on internet
-curl http://203.0.113.10:80
-```
-
-**Packet Flow Table**:
-
-| Step | Where | srcIP:port | dstIP:port | Comment |
-|------|-------|------------|------------|---------|
-| 1 | Internet | 198.51.100.50:54321 | 203.0.113.10:80 | Client sends to external IP |
-| 2 | Cloud Load Balancer | 198.51.100.50:54321 | 203.0.113.10:80 | Cloud LB receives |
-| 3 | Cloud LB (NAT) | 198.51.100.50:54321 | **192.168.1.10:30080** | **Cloud LB forwards to NodePort** |
-| 4 | Node1 eth0 | 198.51.100.50:54321 | 192.168.1.10:30080 | Packet arrives at node |
-| 5 | GR_node1 (ingress) | 198.51.100.50:54321 | 192.168.1.10:30080 | Enter gateway router |
-| 6 | GR_node1 (ct_lb) | 198.51.100.50:54321 | 192.168.1.10:30080 | **OVN DNAT** |
-| 7 | GR_node1 (post-DNAT) | 198.51.100.50:54321 | **10.128.0.10:8080** | Backend selected |
-| 8 | Node switch | 198.51.100.50:54321 | 10.128.0.10:8080 | Route to backend |
-| 9 | Backend pod | 198.51.100.50:54321 | 10.128.0.10:8080 | Backend receives request |
-
-**Return Traffic**:
-
-| Step | Where | srcIP:port | dstIP:port | Comment |
-|------|-------|------------|------------|---------|
-| 1 | Backend pod | 10.128.0.10:8080 | 198.51.100.50:54321 | Backend sends reply |
-| 2 | Node switch | 10.128.0.10:8080 | 198.51.100.50:54321 | Route to gateway |
-| 3 | GR_node1 (conntrack) | 10.128.0.10:8080 | 198.51.100.50:54321 | Match existing connection |
-| 4 | GR_node1 (un-DNAT) | **192.168.1.10:30080** | 198.51.100.50:54321 | **OVN un-DNAT** |
-| 5 | Node1 eth0 | 192.168.1.10:30080 | 198.51.100.50:54321 | Exit to cloud LB |
-| 6 | Cloud LB (un-NAT) | **203.0.113.10:80** | 198.51.100.50:54321 | **Cloud LB un-NAT** |
-| 7 | Internet | 203.0.113.10:80 | 198.51.100.50:54321 | Client receives reply |
-
-**Key Observations**:
-- **Double NAT**: Cloud LB NAT (ExternalIP → NodeIP:NodePort) + OVN DNAT (NodePort → Backend)
-- **Double un-NAT on return**: OVN un-DNAT + Cloud LB un-NAT
-- **Client sees ExternalIP**: Traffic appears to come from 203.0.113.10:80
-
----
-
-## OVN Database State with ExternalIP
-
-### NBDB Load_Balancer with ExternalIP VIP
-
-```bash
-# Show Load_Balancer for LoadBalancer service
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl list load_balancer | grep -A30 nginx-service
-
-_uuid               : abcd1234-5678-90ab-cdef-123456789abc
-external_ids        : {
-    "k8s.ovn.org/kind"="Service",
-    "k8s.ovn.org/owner"="default/nginx-service"
-}
-name                : "Service_default/nginx-service_TCP_node_router+switch_node1"
-options             : {
-    event="false",
-    reject="true",
-    skip_snat="false"
-}
-protocol            : tcp
-selection_fields    : []  # Round-robin
-vips                : {
-    "10.96.0.100:80"="10.128.0.10:8080,10.128.0.11:8080,10.128.1.10:8080",
-    "192.168.1.10:30080"="10.128.0.10:8080,10.128.0.11:8080,10.128.1.10:8080",
-    "203.0.113.10:80"="10.128.0.10:8080,10.128.0.11:8080,10.128.1.10:8080"
-    # ^^^ ExternalIP VIP added
-}
-```
-
-**VIPs Summary**:
-- **ClusterIP VIP**: `10.96.0.100:80` (internal cluster traffic)
-- **NodePort VIP**: `192.168.1.10:30080` (direct NodePort access)
-- **ExternalIP VIP**: `203.0.113.10:80` (via cloud LB)
-
-**Note**: In practice, ExternalIP VIP may not be programmed in all deployments. Cloud LB typically forwards to NodePort, so ExternalIP VIP is optional. However, some configurations (MetalLB in L2 mode) require ExternalIP VIP.
-
----
-
-## SBDB Logical Flows for ExternalIP
-
-### Ingress Flow for ExternalIP
-
-```bash
-# Show logical flows for ExternalIP on gateway router
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-sbctl lflow-list GR_node1 | grep "203.0.113.10.*80"
-
-table=6(lr_in_lb), priority=110, match=(ct.new && ip4.dst == 203.0.113.10 && tcp.dst == 80),
-    action=(ct_lb(backends=10.128.0.10:8080,10.128.0.11:8080,10.128.1.10:8080);)
-```
-
-**Flow Breakdown**:
-- **match**: `ip4.dst == 203.0.113.10 && tcp.dst == 80` (ExternalIP VIP)
-- **action**: Same as NodePort - DNAT to backends
-
-**Note**: This flow may not be present if cloud LB handles ExternalIP → NodePort mapping.
-
----
-
-## MetalLB Integration
-
-**MetalLB** is a bare metal load balancer for Kubernetes clusters without cloud provider integration.
-
-### MetalLB Modes
-
-**1. Layer 2 (L2) Mode**:
-- MetalLB assigns external IP to one node
-- Node responds to ARP requests for external IP
-- All traffic goes through single node (can be bottleneck)
-
-**2. BGP Mode**:
-- MetalLB advertises external IP via BGP to upstream routers
-- Traffic routed to multiple nodes
-- Supports equal-cost multi-path (ECMP)
-
-### L2 Mode Configuration
-
-**MetalLB IPAddressPool**:
-
-```yaml
-apiVersion: metallb.io/v1beta1
-kind: IPAddressPool
-metadata:
-  name: production
-  namespace: metallb-system
-spec:
-  addresses:
-  - 203.0.113.10-203.0.113.50  # External IP range
-```
-
-**L2Advertisement**:
-
-```yaml
-apiVersion: metallb.io/v1beta1
-kind: L2Advertisement
-metadata:
-  name: production
-  namespace: metallb-system
-spec:
-  ipAddressPools:
-  - production
-```
-
-**Service with MetalLB**:
-
-```bash
-# Create LoadBalancer service
-kubectl expose deployment nginx --type=LoadBalancer --port=80
-
-# MetalLB allocates IP from pool
-kubectl get svc nginx
-NAME    TYPE           CLUSTER-IP      EXTERNAL-IP     PORT(S)        AGE
-nginx   LoadBalancer   10.96.100.200   203.0.113.10    80:32154/TCP   5s
-```
-
-**ARP Announcement**:
-
-```bash
-# MetalLB speaker on node1 announces external IP
-# Responds to ARP: "Who has 203.0.113.10?" → "node1 MAC address"
-
-# On network segment:
-arp -a | grep 203.0.113.10
-203.0.113.10 (203.0.113.10) at 52:54:00:12:34:56 [ether] on eth0
-#                                ^^^^^^^^^^^^^^^^^^^ Node1 MAC
-```
-
-### MetalLB L2 Traffic Flow
-
-**With MetalLB L2, traffic goes directly to node interface** (no cloud LB in middle):
-
-| Step | Where | srcIP:port | dstIP:port | Comment |
-|------|-------|------------|------------|---------|
-| 1 | External network | 198.51.100.50:54321 | 203.0.113.10:80 | Client sends to external IP |
-| 2 | Network switch | 198.51.100.50:54321 | 203.0.113.10:80 | ARP resolves to node1 MAC |
-| 3 | Node1 eth0 | 198.51.100.50:54321 | 203.0.113.10:80 | **Direct to node (no cloud LB)** |
-| 4 | GR_node1 (ingress) | 198.51.100.50:54321 | 203.0.113.10:80 | Enter gateway router |
-| 5 | GR_node1 (ct_lb) | 198.51.100.50:54321 | 203.0.113.10:80 | **OVN DNAT (ExternalIP VIP)** |
-| 6 | GR_node1 (post-DNAT) | 198.51.100.50:54321 | **10.128.0.10:8080** | Backend selected |
-| 7 | Backend pod | 198.51.100.50:54321 | 10.128.0.10:8080 | Backend receives |
-
-**Key Difference from Cloud LB**:
-- **No cloud LB NAT**: Traffic arrives at node with ExternalIP as destination
-- **OVN processes ExternalIP directly**: Load_Balancer must have ExternalIP VIP programmed
-- **Single node receives all traffic**: L2 mode assigns IP to one node
-
-**OVN Load_Balancer MUST have ExternalIP VIP** in MetalLB L2 mode:
-
-```bash
-ovn-nbctl list load_balancer | grep "203.0.113.10:80"
-
-vips: {
-    "203.0.113.10:80"="10.128.0.10:8080,..."  # Required for MetalLB L2
-}
-```
-
----
-
-## LoadBalancer Source IP Preservation
-
-### Default Behavior (externalTrafficPolicy: Cluster)
-
-**With cloud LB or MetalLB**:
-- Traffic forwarded to NodePort on any node
-- Source IP may be SNATted by OVN (if backend on different node)
-- Backend sees node IP, not client IP
-
-### externalTrafficPolicy: Local
-
-**Preserves source IP**:
-
-```yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: nginx-service
-spec:
-  type: LoadBalancer
-  externalTrafficPolicy: Local  # Preserve source IP
-  ports:
-  - port: 80
-    targetPort: 8080
-```
-
-**Behavior**:
-- Cloud LB / MetalLB only routes to nodes with local backends
-- No SNAT applied (source IP preserved)
-- Backend sees real client IP
-
-**Health Check**:
-- Cloud LB / MetalLB queries `/healthz` endpoint on each node
-- Only healthy nodes (with local backends) receive traffic
-
-**Example**:
-
-```
-Cloud LB (203.0.113.10)
-  ├─► Node1:30080 (2 local backends) ✅ Healthy → receives traffic
-  ├─► Node2:30080 (1 local backend)  ✅ Healthy → receives traffic
-  └─► Node3:30080 (0 local backends) ❌ Unhealthy → no traffic
-```
-
----
-
-## LoadBalancer IP Assignment Modes
-
-### 1. Auto-Assigned IP (Cloud Provider / MetalLB)
-
-**Default**: Cloud or MetalLB assigns IP from available pool.
-
-```yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: nginx-service
-spec:
-  type: LoadBalancer
-  # No loadBalancerIP specified - auto-assigned
-  ports:
-  - port: 80
-    targetPort: 8080
-```
-
-**Result**:
-```bash
-kubectl get svc nginx-service
-NAME            TYPE           CLUSTER-IP     EXTERNAL-IP     PORT(S)
-nginx-service   LoadBalancer   10.96.0.100    203.0.113.15    80:30080/TCP
-#                                              ^^^^^^^^^^^^ Auto-assigned
-```
-
-### 2. Requested IP (loadBalancerIP)
-
-**Request specific IP** (deprecated in Kubernetes 1.24, use annotations instead):
-
-```yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: nginx-service
-spec:
-  type: LoadBalancer
-  loadBalancerIP: 203.0.113.10  # Request specific IP
-  ports:
-  - port: 80
-    targetPort: 8080
-```
-
-**Modern approach (MetalLB annotation)**:
-
-```yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: nginx-service
-  annotations:
-    metallb.universe.tf/address-pool: production
-    metallb.universe.tf/loadBalancerIPs: 203.0.113.10
-spec:
-  type: LoadBalancer
-  ports:
-  - port: 80
-    targetPort: 8080
-```
-
-### 3. Shared IP (Multiple Services)
-
-**MetalLB supports sharing external IP** across multiple services (different ports):
-
-```yaml
-# Service 1: HTTP on port 80
-apiVersion: v1
-kind: Service
-metadata:
-  name: web-service
-  annotations:
-    metallb.universe.tf/allow-shared-ip: "shared-ip-1"
-spec:
-  type: LoadBalancer
-  loadBalancerIP: 203.0.113.10
-  ports:
-  - name: http
-    port: 80
-    targetPort: 8080
-
----
-# Service 2: HTTPS on port 443 (same IP)
-apiVersion: v1
-kind: Service
-metadata:
-  name: web-service-tls
-  annotations:
-    metallb.universe.tf/allow-shared-ip: "shared-ip-1"
-spec:
-  type: LoadBalancer
-  loadBalancerIP: 203.0.113.10  # Same IP as web-service
-  ports:
-  - name: https
-    port: 443
-    targetPort: 8443
-```
-
-**Result**: Both services share 203.0.113.10, different ports.
-
----
-
-## Verification Commands
-
-### Check LoadBalancer Service Status
-
-```bash
-# Get service with external IP
-kubectl get svc nginx-service
-NAME            TYPE           CLUSTER-IP     EXTERNAL-IP     PORT(S)        AGE
-nginx-service   LoadBalancer   10.96.0.100    203.0.113.10    80:30080/TCP   5m
-
-# Check load balancer status
-kubectl get svc nginx-service -o jsonpath='{.status.loadBalancer.ingress}'
-[{"ip":"203.0.113.10"}]
-```
-
-### Check Cloud LB Backend Pool (AWS Example)
-
-```bash
-# AWS: Describe ELB
-aws elb describe-load-balancers --load-balancer-names <lb-name>
-
-# Check backend instances
-aws elb describe-instance-health --load-balancer-name <lb-name>
-```
-
-### Check MetalLB Assignment (L2 Mode)
-
-```bash
-# Check MetalLB speaker logs
-kubectl logs -n metallb-system -l component=speaker
-
-# Look for IP assignment:
-# {"caller":"main.go:123","event":"ipAllocated","ip":"203.0.113.10","msg":"IP address assigned","service":"default/nginx-service"}
-
-# Check ARP announcement
-kubectl logs -n metallb-system -l component=speaker | grep "ARP"
-# {"caller":"layer2.go:456","interface":"eth0","ip":"203.0.113.10","msg":"announcing IP"}
-```
-
-### Test External Access
-
-```bash
-# From external client
-curl http://203.0.113.10:80
-
-# Check which backend responded
-kubectl logs -l app=nginx | grep "GET /"
-```
-
-### Check ExternalIP VIP in OVN
-
-```bash
-# Check if ExternalIP is programmed as VIP
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl find load_balancer vips:203.0.113.10:80
-
-# Should show Load_Balancer with ExternalIP VIP (if configured)
-```
-
----
-
-## Common Issues
-
-### Issue 1: External IP Stuck in Pending
-
-**Symptom**:
-```bash
-kubectl get svc nginx-service
-NAME            TYPE           CLUSTER-IP     EXTERNAL-IP   PORT(S)
-nginx-service   LoadBalancer   10.96.0.100    <pending>     80:30080/TCP
-```
-
-**Possible Causes**:
-1. No cloud provider configured (bare metal without MetalLB)
-2. MetalLB not installed
-3. MetalLB IPAddressPool exhausted
-4. Cloud provider API error
-
-**Debug**:
-
-```bash
-# Check cloud controller manager logs (cloud provider)
-kubectl logs -n kube-system -l app=cloud-controller-manager
-
-# Check MetalLB controller logs
-kubectl logs -n metallb-system -l component=controller
-
-# Check MetalLB IP pools
-kubectl get ipaddresspool -n metallb-system
-```
-
-**Fix**: Install MetalLB or configure cloud provider, verify IP pool availability.
-
-### Issue 2: External IP Not Reachable
-
-**Symptom**: `curl: (7) Failed to connect to 203.0.113.10:80`
-
-**Possible Causes**:
-1. Cloud LB not routing to healthy nodes
-2. MetalLB ARP not working (L2 mode)
-3. Firewall blocking external IP
-4. ExternalIP VIP not programmed in OVN (MetalLB L2)
-
-**Debug**:
-
-```bash
-# Check cloud LB backend health
-# AWS: aws elb describe-instance-health --load-balancer-name <lb-name>
-
-# Check MetalLB speaker logs (L2 mode)
-kubectl logs -n metallb-system -l component=speaker | grep "203.0.113.10"
-
-# Test from node
-curl http://localhost:30080  # Should work via NodePort
-
-# Check OVN Load_Balancer VIPs
-ovn-nbctl find load_balancer vips:203.0.113.10:80
-```
-
-**Fix**: Verify cloud LB health checks, check MetalLB ARP, verify OVN VIP.
-
-### Issue 3: Source IP Lost
-
-**Symptom**: Backend logs show internal IP instead of client IP
-
-**Cause**: externalTrafficPolicy: Cluster (default) with cross-node traffic
-
-**Debug**:
-
-```bash
-# Check external traffic policy
-kubectl get svc nginx-service -o jsonpath='{.spec.externalTrafficPolicy}'
-
-# Check backend logs
-kubectl logs <backend-pod> | grep "Remote"
-# Shows: 10.244.0.1 (node IP) instead of 198.51.100.50 (client IP)
-```
-
-**Fix**: Set `externalTrafficPolicy: Local` to preserve source IP.
-
-```bash
-kubectl patch svc nginx-service -p '{"spec":{"externalTrafficPolicy":"Local"}}'
-```
-
-### Issue 4: MetalLB IP Conflict
-
-**Symptom**: Two services assigned same IP
-
-**Cause**: Missing or incorrect `allow-shared-ip` annotation
-
-**Debug**:
-
-```bash
-# Check MetalLB controller logs
-kubectl logs -n metallb-system -l component=controller | grep "IP.*conflict"
-
-# Check services with same IP
-kubectl get svc -A -o json | jq '.items[] | select(.status.loadBalancer.ingress[0].ip=="203.0.113.10") | .metadata.name'
-```
-
-**Fix**: Either use different IPs or add `allow-shared-ip` annotation for intentional sharing.
-
----
-
-## Best Practices
-
-### 1. Use externalTrafficPolicy: Local for Source IP
-
-```yaml
-# ✅ Good: Preserve source IP for logging, IP-based auth
+  name: web
+  namespace: default
 spec:
   type: LoadBalancer
   externalTrafficPolicy: Local
+  selector:
+    app: web
   ports:
-  - port: 80
+  - name: http
+    protocol: TCP
+    port: 80
     targetPort: 8080
 ```
 
-### 2. Configure Health Checks (Cloud LB)
+After the external provider sets `status.loadBalancer.ingress[0].ip`, each
+zone has (default network, pod-network endpoints):
 
-```yaml
-# ✅ Good: Cloud LB uses /healthz when externalTrafficPolicy: Local
-# Automatically configured by Kubernetes
-```
+- `Service_default/web_TCP_cluster` with the ClusterIP VIP;
+- per-node LBs holding the NodePort VIPs and `<ingressIP>:80`, including
+  `Service_default/web_TCP_node_local_router_<node>` on nodes that have local
+  endpoints.
 
-### 3. Use Annotations for MetalLB Configuration
-
-```yaml
-# ✅ Good: Explicit IP pool and sharing configuration
-metadata:
-  annotations:
-    metallb.universe.tf/address-pool: production
-    metallb.universe.tf/allow-shared-ip: "web-service-ip"
-```
-
-### 4. Monitor External IP Allocation
+## Verifying
 
 ```bash
-# ✅ Good: Alert if external IP is pending > 5 minutes
-kubectl get svc -A -o json | \
-  jq -r '.items[] | select(.spec.type=="LoadBalancer" and (.status.loadBalancer.ingress | length) == 0) | .metadata.name'
+kubectl -n <ns> get svc <svc> -o jsonpath='{.status.loadBalancer.ingress}{"\n"}{.spec.externalIPs}{"\n"}'
+
+POD=$(kubectl -n ovn-kubernetes get pod -l app=ovnkube-node \
+  --field-selector spec.nodeName=<node> -o name)
+kubectl -n ovn-kubernetes exec $POD -c nb-ovsdb -- \
+  ovn-nbctl --columns=name,vips,options find load_balancer \
+  'external_ids:"k8s.ovn.org/owner"="<ns>/<svc>"'
 ```
 
-### 5. Use BGP Mode for High Availability (MetalLB)
+On the node:
 
-```yaml
-# ✅ Good: BGP mode distributes traffic across multiple nodes
-apiVersion: metallb.io/v1beta1
-kind: BGPAdvertisement
-metadata:
-  name: production
-spec:
-  ipAddressPools:
-  - production
+```bash
+ovs-ofctl dump-flows <external-bridge> | grep '<VIP>'
+nft list map inet ovn-kubernetes external-ips-v4
+nft list map inet ovn-kubernetes external-ips-etp-local-v4
+nft list chain inet ovn-kubernetes services-etp-no-nodeport
 ```
 
----
+| Observation | Likely cause |
+|-------------|--------------|
+| `status.loadBalancer.ingress` empty | no LoadBalancer provider assigned an IP; nothing for OVN-Kubernetes to program |
+| VIP programmed but unreachable from outside | nothing routes or answers ARP for the VIP towards a node (see the administrator guidance linked above) |
+| VIP missing from every LB | ingress entry has only a `hostname`, or the IP does not parse |
+| Client IP not preserved | `externalTrafficPolicy: Cluster` |
+| ETP `Local`: some nodes reject | no local endpoint on that node; the external load balancer should use `healthCheckNodePort` |
 
 ## See Also
 
-- [Service Creation Workflow](service-creation.md) - Load_Balancer programming
-- [NodePort Traffic Flow](nodeport-flow.md) - NodePort traffic details
-- [ClusterIP Traffic Flow](clusterip-flow.md) - Internal cluster traffic
-- [EndpointSlice Synchronization](endpoint-sync.md) - Backend updates
+- [Service Creation](service-creation.md), [EndpointSlice Synchronization](endpoint-sync.md)
+- [ClusterIP](clusterip-flow.md), [NodePort](nodeport-flow.md)
+- [External IP and LoadBalancer Ingress](../../design/external-ip-and-loadbalancer-ingress.md)
+- [Service Traffic Policy](../../design/service-traffic-policy.md)
+- [Egress Service](../../features/cluster-egress-controls/egress-service.md) for the source IP of traffic leaving LoadBalancer Service backends
 
----
-
-## Document Control
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-04-17 | Documentation Team | Initial LoadBalancer traffic flow (Phase 4, Week 18) |
-
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

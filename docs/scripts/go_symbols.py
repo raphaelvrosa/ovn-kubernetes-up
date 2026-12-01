@@ -53,6 +53,32 @@ class RepoIndex:
                     self._suffixes.add('/'.join(parts[i:]))
         return path in self._suffixes
 
+    def make_targets(self) -> Set[str]:
+        """Targets defined by the project's own Makefiles."""
+        if getattr(self, '_make_targets', None) is None:
+            targets: Set[str] = set()
+            for path in self._tracked_files():
+                if path.rsplit('/', 1)[-1] != 'Makefile' or '/vendor/' in f"/{path}":
+                    continue
+                text = (self.repo_root / path).read_text(encoding='utf-8', errors='replace')
+                for names in re.findall(r'^([A-Za-z0-9_.%-]+(?:[ \t]+[A-Za-z0-9_.%-]+)*)[ \t]*:(?!=)', text, re.MULTILINE):
+                    targets.update(names.split())
+            self._make_targets = targets
+        return self._make_targets
+
+    def has_make_target(self, name: str) -> bool:
+        """True if a Makefile defines the target, directly or through a pattern rule."""
+        targets = self.make_targets()
+        if name in targets:
+            return True
+        # Reason: a rule such as "shard-%" defines every target with that prefix and suffix.
+        for target in targets:
+            if '%' in target:
+                prefix, suffix = target.split('%', 1)
+                if name.startswith(prefix) and name.endswith(suffix) and len(name) > len(prefix) + len(suffix):
+                    return True
+        return False
+
     def has_dir(self, path: str) -> bool:
         """True if path names a directory that holds tracked files."""
         prefix = path.strip('/') + '/'

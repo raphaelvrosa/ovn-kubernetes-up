@@ -7,14 +7,6 @@
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Manages Layer3 topology for User Defined Networks (UDN) by creating per-node logical switches connected via a cluster router, enabling routed pod-to-pod communication with subnet isolation across nodes.
@@ -36,7 +28,7 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 - Controller Manager: `go-controller/pkg/controllermanager/controller_manager.go` (`NewNetworkController`)
 - Shared Node Controller: `go-controller/pkg/controllers/node/node_controller.go` (`NodeController`, `NodeHandler`)
 
-**Metrics Endpoint**: `:9108/metrics`
+**Metrics Endpoint**: address given with `--metrics-bind-address` (the ovnkube binary has no default; without the flag no metrics server is started). The helm chart starts the `ovnkube-controller` container with `ovnkube.sh ovnkube-controller-with-node`, which binds `<node IP>:9410` (port from `OVN_METRICS_WORKER_PORT`, default 9410; IP from `METRICS_IP`, set by the helm value `global.metricsIp`, otherwise the node's host IP).
 
 **Feature Flags**: 
 - `--enable-multi-network` (required)
@@ -586,13 +578,12 @@ spec:
   layer3:
     role: Primary  # or Secondary
     subnets:
-    - 10.100.0.0/16
+    - cidr: 10.100.0.0/16
     # Per-node subnets carved from this range:
     # worker-1: 10.100.0.0/24
     # worker-2: 10.100.1.0/24
     # ...
     mtu: 1400
-    ipamLifecycle: Persistent
 ```
 
 **Subnet Allocation**:
@@ -710,7 +701,7 @@ ovn-nbctl find Logical_Switch_Port name=<network-name>_<namespace>_<pod-name>
 
 ## Metrics
 
-Same metrics as Layer2 UDN, exported on `:9108/metrics`.
+Same metrics as the [Layer2 UDN controller](udn-layer2-network-controller.md#metrics), served by the same ovnkube-controller process.
 
 ---
 
@@ -718,9 +709,9 @@ Same metrics as Layer2 UDN, exported on `:9108/metrics`.
 
 ### Unit Tests
 
-**Test Files** (1,433+ lines of Layer3-specific tests):
+**Test Files**:
 - `go-controller/pkg/ovn/layer3_user_defined_network_controller_test.go` - Layer3 UDN controller unit tests (primary test suite)
-- `go-controller/pkg/ovn/base_network_controller_user_defined_test.go` - Base UDN controller shared logic (247 lines)
+- `go-controller/pkg/ovn/base_network_controller_user_defined_test.go` - Base UDN controller shared logic
 - `go-controller/pkg/clustermanager/user_defined_network_unit_test.go` - UDN resource management tests
 - `go-controller/pkg/networkmanager/nad_controller_test.go` - NAD processing tests
 - `go-controller/pkg/node/user_defined_node_network_controller_test.go` - Node-level UDN tests
@@ -728,114 +719,78 @@ Same metrics as Layer2 UDN, exported on `:9108/metrics`.
 
 **Test Scenarios Covered**:
 
-1. **Pod Lifecycle with Per-Node Subnets**:
-   - Pod creation on Layer3 UDN (gets IP from node-specific /24 subnet)
-   - Pod allocation on different nodes with different subnet ranges
+1. **Pod Lifecycle**:
+   - Pod creation on Layer3 UDN
    - Multi-homed pod operations (default + Layer3 secondary)
-   - Pod migration and IP reallocation
 
 2. **Network Topology**:
-   - Secondary UDN (dual interfaces: eth0 + net1)
-   - Primary UDN (single interface: eth0 on UDN, no default network)
-   - Join Switch creation for primary UDNs (network segmentation enabled)
-   - Cluster Router creation and LRP attachment for each node
+   - Secondary UDN
+   - Primary UDN
+   - Join Switch and Gateway Router port for primary UDNs
+   - Cluster Router creation, cleanup of the gateway entities
    - Interconnect (IC) cluster scenarios
 
-3. **Routing and Inter-Node Traffic**:
-   - Cluster router routing table population (per-node /24 routes)
-   - Cross-node pod-to-pod routing via cluster router
-   - Join Switch connectivity to Gateway Routers (primary UDNs only)
-   - Dynamic route updates on node add/remove
-
-4. **Gateway Modes**:
-   - Shared Gateway (SGW) mode with external connectivity
+3. **Gateway Modes**:
+   - Shared Gateway (SGW) mode
    - Local Gateway (LGW) mode
-   - Per-pod SNAT enablement for external traffic
-
-5. **IPAM Per-Node Allocation**:
-   - Automatic per-node /24 subnet allocation from cluster /16
-   - IP allocation within node subnet range (e.g., node1: 172.17.0.0/24, node2: 172.17.1.0/24)
-   - IP release and reallocation on pod churn
-
-**Test Coverage**: ~78% (Layer3-specific logic + base controller shared code)
+   - Per-pod SNAT enablement
 
 **Running Unit Tests**:
 ```bash
 # Run all Layer3 UDN controller tests
 cd go-controller
-make test-go WHAT=./pkg/ovn TEST_ARGS="-ginkgo.focus='layer 3 network'"
+go test ./pkg/ovn/ -ginkgo.focus="layer 3 network"
 
 # Run specific test suites
-make test-go WHAT=./pkg/ovn TEST_ARGS="-ginkgo.focus='layer3.*user.*defined'"
-make test-go WHAT=./pkg/ovn TEST_ARGS="-ginkgo.focus='Join Switch'"
+go test ./pkg/ovn/ -ginkgo.focus="Layer3 UDN Transport Mode - Interconnect"
 ```
 
 ### E2E Tests
 
 **Test Files** (same network segmentation suite as Layer2, covers both topologies):
-- `test/e2e/network_segmentation.go` (2,517 lines) - Main UDN E2E test suite
-- `test/e2e/network_segmentation_services.go` (569 lines) - Service load balancing on Layer3
-- `test/e2e/network_segmentation_policy.go` (454 lines) - MultiNetworkPolicy enforcement
-- `test/e2e/network_segmentation_endpointslices_mirror.go` (308 lines) - EndpointSlice mirroring
+- `test/e2e/network_segmentation.go` - Main UDN E2E test suite
+- `test/e2e/network_segmentation_services.go` - Services on primary UDNs
+- `test/e2e/network_segmentation_policy.go` - NetworkPolicy on primary UDNs
+- `test/e2e/network_segmentation_endpointslices_mirror.go` - EndpointSlice mirroring
 
 **E2E Test Scenarios Covered**:
 
 1. **Layer3 Primary UDN**:
    - Pod creation with primary UDN (`role: Primary`, `topology: layer3`)
    - Network-status annotation validation (interface `ovn-udn1`)
-   - Per-node IP allocation verification (pods on node1 get 172.17.0.x, node2 get 172.17.1.x)
-   - Cluster router routing table validation
 
 2. **Cross-Node Pod-to-Pod Connectivity**:
-   - Pod on node1 (172.17.0.10) → Pod on node2 (172.17.1.20)
-   - Packet flow: LSP → node1 switch → cluster router → node2 switch → LSP
-   - Geneve tunnel encapsulation between nodes
-   - IPv4 and IPv6 dual-stack routing
+   - East/west traffic between pods on different nodes
 
-3. **Join Switch Integration** (Primary UDNs with network segmentation):
-   - Join Switch creation and attachment to cluster router
-   - Gateway Router connectivity via Join Switch
-   - External traffic routing: Pod → Cluster Router → Join Switch → GR → External
-   - SNAT policy application at Gateway Router
+3. **External Traffic**:
+   - A pod on a Layer3 primary UDN reaches an external container
 
-4. **Service Load Balancing on Layer3**:
-   - ClusterIP service with endpoints across multiple nodes (different subnets)
-   - Service-to-pod routing across node boundaries
-   - Load balancer group attachment to cluster router
-   - Endpoint mirroring for cross-network service access
+4. **Services on Layer3**:
+   - Reachability through cluster IP, node port and load balancer
+   - Mirrored EndpointSlices for namespaces with a primary UDN
 
 5. **Multicast Support**:
    - Multicast UDP traffic between nodes on Layer3 UDN
-   - IGMP query reception and forwarding via cluster router
+   - IGMP query reception
 
 6. **CRD Types**:
    - NAD-based Layer3 UDN creation
    - UserDefinedNetwork CRD with `topology: layer3`
-   - ClusterUserDefinedNetwork for multi-namespace Layer3 networks
+   - ClusterUserDefinedNetwork with `topology: layer3`
 
 **Running E2E Tests**:
 ```bash
-# Run Layer3-specific tests
-cd test/e2e
-make test-e2e FOCUS="L3 primary UDN"
+# Run Layer3-specific tests (from test/, against a KinD cluster created with contrib/kind.sh).
+# "Network Segmentation" selects the suite by label; the text after it is the Ginkgo focus.
+cd test
+make control-plane WHAT="Network Segmentation L3 primary UDN"
 
 # Run routing tests
-make test-e2e FOCUS="layer3.*network"
+make control-plane WHAT="Network Segmentation layer3.*network"
 
-# Run Join Switch tests (network segmentation enabled)
-make test-e2e FOCUS="primary.*layer3"
+# Run multicast tests on a primary Layer3 UDN
+make control-plane WHAT="Network Segmentation primary.*layer3"
 ```
-
-### Integration Tests
-
-Layer3 UDN controller integration coverage:
-
-- **Cluster Router + Per-Node Switches**: Verified via E2E tests that exercise cluster router routing across node switches
-- **Join Switch + Gateway Routers**: Tested with network segmentation feature enabled (primary UDNs only)
-- **IPAM Controller**: Per-node subnet allocation and IP assignment
-- **Service Controller**: Load balancer synchronization with cluster router
-
-**Integration Coverage**: Comprehensive E2E coverage validates full stack integration (Cluster Manager → OVN Controller → OVN NBDB/SBDB → OVS flows)
 
 ---
 
@@ -872,4 +827,4 @@ Layer3 UDN controller integration coverage:
 **Last Validated**: 2026-04-29  
 **Source Code Version**: main branch
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

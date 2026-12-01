@@ -7,14 +7,6 @@
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Manages Network Attachment Definitions (NADs) and their corresponding networks. Handles namespace-scoped NADs that define cluster-scoped networks, ensuring multiple NADs can reference the same network if compatible. Implements Dynamic UDN allocation to filter inactive networks on nodes, tracks primary NADs per namespace, manages network ID and tunnel key allocation/annotation, and coordinates CNC (ClusterNetworkConnect) connectivity for network-to-network connections.
@@ -474,6 +466,119 @@ Without CNC tracking:
 
 ---
 
+## Pod and EgressIP trackers
+
+With [Dynamic UDN](../../features/user-defined-networks/dynamic-udn.md) a
+network is rendered on a node only while something on that node uses it. Two
+helper controllers in `go-controller/pkg/networkmanager` compute "which NAD is
+needed on which node" and report every change to the NAD controller:
+`PodTrackerController` (`pod_tracker.go`) and `EgressIPTrackerController`
+(`egressip_tracker.go`).
+
+### When they are created
+
+`newController` in `nad_controller.go` creates them, so each process that has
+a NAD controller (`ovnkube-cluster-manager`, `ovnkube-controller` and
+`ovnkube-node`) has its own pair:
+
+| Tracker | Condition |
+|---------|-----------|
+| `PodTrackerController` | A `ControllerManager` was passed and `--enable-dynamic-udn-allocation` is set |
+| `EgressIPTrackerController` | The same, and `--enable-egress-ip` is set |
+
+Both receive `nadController.OnNetworkRefChange` as callback and
+`nadController.GetPrimaryNADForNamespace` to resolve the primary NAD of a
+namespace. Each also registers a NAD reconciler with `RegisterNADReconciler`,
+so it is told when a NAD changes.
+
+```go
+func NewPodTrackerController(
+	name string,
+	wf watchFactory,
+	onNetworkRefChange func(node, nad string, active bool),
+	primaryNADForNamespace func(namespace string) (string, error),
+) *PodTrackerController
+
+func NewEgressIPTrackerController(
+	name string, wf watchFactory,
+	onNetworkRefChange func(nodeName, nadName string, present bool),
+	primaryNADForNamespace func(namespace string) (string, error),
+) *EgressIPTrackerController
+```
+
+### What they watch and cache
+
+| | `PodTrackerController` | `EgressIPTrackerController` |
+|---|---|---|
+| Watches | Pods | EgressIPs and Namespaces |
+| Ignored events | Unscheduled pods; host-network pods without a network selection annotation; updates that change neither the node, the completed state nor that annotation | EgressIP updates that change neither `spec.namespaceSelector` nor `status.items`; Namespace updates that do not change labels |
+| NADs of an object | The primary NAD of the pod's namespace (if not the default network) plus every NAD in the pod's network selection annotation | The primary NAD of every namespace selected by an EgressIP |
+| Cache | `nodeNADToPodCache`: node, NAD key, set of pod keys; `podToNodeNAD` as reverse index | `cache`: node, set of NAD keys |
+| Node of an entry | `pod.Spec.NodeName` | Each node in the EgressIP `status.items` |
+| Workers | 1 | 1 per watched kind |
+
+On a NAD change the pod tracker requeues all pods of the NAD's namespace, and
+the EgressIP tracker requeues the namespace. EgressIP events are also turned
+into namespace reconciles, so `reconcileNamespace` is the only place where
+the EgressIP cache is changed.
+
+A completed pod is removed from the cache; a terminating pod stays until all
+its containers have stopped. Both trackers answer `NodeHasNAD(node, nad)`
+from their cache.
+
+### When they call back
+
+`OnNetworkRefChange(node, nad, active)` is called only on a transition, after
+the tracker has released its cache lock:
+
+- pod tracker: `active=true` when the first pod using the NAD appears on the
+  node, `active=false` when the last one is deleted, completes, moves or stops
+  selecting the NAD. Further pods for the same node and NAD cause no call;
+- EgressIP tracker: `active=true` when an EgressIP serving a namespace is
+  assigned to a node that had no entry for that namespace's primary NAD,
+  `active=false` when no assignment on that node needs it any more or the
+  namespace is deleted.
+
+### What the callback does
+
+`OnNetworkRefChange` ignores NADs that are not owned by a
+`UserDefinedNetwork` or `ClusterUserDefinedNetwork`. For the network of the
+NAD and every network connected to it through a ClusterNetworkConnect it:
+
+1. calls every reconciler registered with `RegisterNetworkRefReconciler`;
+2. if the node is the controller's own node (`filterNADsOnNode`, set for
+   `ovnkube-controller` and `ovnkube-node`): requeues the NAD and all known
+   NADs of those networks. `syncNAD` then calls `filter`, which asks
+   `nodeHasNAD`. If the node is active the network is ensured; otherwise the
+   NAD is marked for removal and the network is torn down locally after
+   `--udn-deletion-grace-period`, unless activity returns first;
+3. for any other node (always, in the cluster manager): calls
+   `networkController.NotifyNetworkRefChange`. The network reconcile then
+   calls `HandleNetworkRefChange(ctx, node, active)` on the running network
+   controller, once per change of state. The OVN network controllers respond
+   by queueing a node reconcile on the
+   [shared node controller](../ovn-controller/node-controller.md), which adds
+   or removes the remote node for that network.
+
+`NodeHasNetwork(node, networkName)` is the query side of the same data: true
+if any NAD of the network, or of a connected network, has a pod or EgressIP
+reference on the node. It always returns true when Dynamic UDN is disabled
+and for the default network.
+
+### Initial sync
+
+`nadController.Start` starts the trackers after the NAD (and CNC) initial
+sync and before the network controller, so the caches are filled before any
+network controller is created. Each tracker's `Start` runs `syncAll` before
+its workers start: the pod tracker adds every scheduled, not completed pod,
+and the EgressIP tracker reconciles every namespace. Callbacks are invoked
+during `syncAll` as well. Objects that fail in `syncAll` are logged and
+skipped; they are handled again by the workers.
+
+Unit tests are in `pod_tracker_test.go` and `egressip_tracker_test.go`.
+
+---
+
 ## State Machine
 
 ```mermaid
@@ -915,7 +1020,7 @@ kubectl delete pod -n ovn-kubernetes ovnkube-control-plane-<xxx>
 
 ## Metrics
 
-**Endpoint**: `:9109/metrics` (component metrics server)
+**Endpoint**: the metrics server of the hosting process (`--metrics-bind-address`, no built-in default): `<node IP>:9411` for ovnkube-cluster-manager and `<node IP>:9410` for ovnkube-controller when started by the image's `ovnkube.sh` (helm deployment)
 
 ### NAD Controller Metrics
 
@@ -925,12 +1030,6 @@ Currently, no dedicated Prometheus metrics exposed. Observability via:
 2. **Logs**: Structured logging with V(5) for NAD reconciliation
 3. **NAD Annotations**: Check network-id, network-name, tunnel-keys
 
-**Future Enhancement**: Add metrics for:
-- `nad_reconcile_duration_seconds`: Reconciliation latency histogram
-- `nad_reconcile_errors_total{type}`: Error counter by type
-- `nad_networks_total{status}`: Active vs inactive networks
-- `nad_network_id_allocations_total`: Network ID allocation counter
-- `nad_dynamic_udn_filter_total{reason}`: Networks filtered by reason
 
 ---
 
@@ -1009,4 +1108,4 @@ Currently, no dedicated Prometheus metrics exposed. Observability via:
 **Status**: Active (Phase 2R New Controller Documentation)  
 **Last Updated**: 2026-06-30
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

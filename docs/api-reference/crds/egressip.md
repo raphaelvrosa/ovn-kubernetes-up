@@ -597,17 +597,6 @@ metadata:
 
 ---
 
-## Performance Metrics
-
-| Metric | Value | Notes |
-|--------|-------|-------|
-| **EgressIP assignment** | ~5s | Cluster manager + zone controller + interface config |
-| **SNAT latency (same-node)** | ~100µs | Gateway router NAT processing |
-| **SNAT latency (cross-node)** | ~2ms | Transit tunnel + NAT processing |
-| **Max pods per EgressIP** | Unlimited | Limited by NAT port exhaustion (64k ports/IP) |
-
----
-
 ## Related Resources
 
 - **Traffic Flow Documentation**: [EgressIP Traffic Flow](../../traffic-flows/egress-traffic/egressip-traffic.md)
@@ -633,4 +622,4 @@ metadata:
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial EgressIP API reference (Phase 5, Week 21) |
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

@@ -175,7 +175,7 @@ This library provides ready-to-use examples for all OVN-Kubernetes Custom Resour
 #### VTEP
 *VXLAN tunnel endpoints for EVPN*
 
-- [Basic IPv4 VTEP](by-feature/vtep/basic-ipv4-managed.yaml) - VTEP configuration for EVPN
+- [Basic IPv4 VTEP](by-feature/vtep/basic-ipv4-unmanaged.yaml) - VTEP configuration for EVPN
 - [EVPN Setup](by-scenario/evpn-integration/complete-evpn-setup.yaml) - VTEP + ClusterUserDefinedNetwork
 
 **Use Cases**: EVPN fabric integration, Layer 2 stretching, VM migration

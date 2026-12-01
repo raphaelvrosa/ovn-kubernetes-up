@@ -31,7 +31,7 @@ The **User Defined Node Network Controller** manages node-level networking confi
 | **Container** | `ovnkube-controller` |
 | **Deployment** | DaemonSet (1 per node, 1 controller per UDN) |
 | **Scope** | Node-local (per-UDN configuration) |
-| **Metrics Port** | 9107 (shared with default node controller) |
+| **Metrics Port** | Set with `--metrics-bind-address` (no built-in default); `<node IP>:9410` in the helm deployment (`ovnkube.sh ovnkube-controller-with-node` / `ovn-node`) (shared with the default node controller) |
 | **Primary Networks Only** | Currently invoked only for primary UDNs (network segmentation) |
 
 ---
@@ -655,7 +655,7 @@ The UDN subnets are added to the nftables sets `nftablesAdvertisedUDNsSetV4` / `
 ### Feature Flags
 
 **Required**:
-```yaml
+```text
 # Enable multi-network support
 --enable-multi-network=true
 
@@ -674,8 +674,8 @@ metadata:
   namespace: default
 spec:
   topology: Layer3
-  role: Primary  # Triggers node controller
   layer3:
+    role: Primary  # Triggers node controller
     subnets:
       - cidr: 10.100.0.0/16
 ```
@@ -689,10 +689,10 @@ metadata:
   namespace: default
 spec:
   topology: Layer2
-  role: Secondary  # No node controller (zone controller only)
   layer2:
+    role: Secondary  # No node controller (zone controller only)
     subnets:
-      - cidr: 10.200.0.0/16
+      - 10.200.0.0/16
 ```
 
 ### DPU Mode
@@ -722,7 +722,8 @@ In DPU mode, the controller only watches pods for OVS port creation. No VRF, IP 
 
 **Running Tests**:
 ```bash
-make test GINKGO_FOCUS="User Defined Node Network Controller"
+cd go-controller
+go test ./pkg/node/ -ginkgo.focus="UserDefinedNodeNetworkController"
 ```
 
 ### Manual Testing
@@ -739,27 +740,26 @@ ip addr show ovn-k8s-mp1
 
 **Verify VRF**:
 ```bash
-# Check VRF device
-ip link show vrf-primary-udn
-# master vrf-primary-udn
+# Check VRF device (named mp<network-id>-udn-vrf, or after the CUDN when its name fits a device name)
+ip link show mp1-udn-vrf
 
 # Check management port attached to VRF
 ip link show ovn-k8s-mp1 | grep master
-# master vrf-primary-udn
+# master mp1-udn-vrf
 
 # Check VRF routing table
 ip route show table 1123
-# 10.96.0.0/12 via 169.254.169.13 dev breth0
+# 10.96.0.0/16 via 169.254.169.4 dev breth0
 # default via 172.18.0.1 dev breth0
-# 169.254.169.10/32 dev ovn-k8s-mp1
+# 169.254.169.12 dev ovn-k8s-mp1
 ```
 
 **Verify IP Rules**:
 ```bash
 # Check IP routing rules
 ip rule list | grep 2000
-# 2000:	from 10.244.1.0/24 lookup 1123
-# 2000:	from all to 169.254.169.10 lookup 1123
+# 2000:	from all fwmark 0x1001 lookup 1123
+# 2000:	from all to 169.254.169.12 lookup 1123
 ```
 
 **Verify NFTables**:
@@ -782,18 +782,7 @@ ovs-ofctl dump-flows br-ex | grep 0x1001
 
 ### Prometheus Metrics
 
-**Shared with Default Controller** (port 9107):
-```
-# VRF management
-vrf_devices_total 3
-vrf_routes_total{vrf="vrf-primary-udn"} 5
-
-# IP rule management
-ip_rules_total{priority="2000"} 4
-
-# NFTables management
-nftables_chains_total{table="ovn-kubernetes"} 15
-```
+The controller defines no metrics of its own (there are no VRF, IP rule or nftables counters). It shares the ovnkube-node metrics server with the default node network controller (`<node IP>:9410` in the helm deployment).
 
 ### Logs
 
@@ -1202,4 +1191,4 @@ func (udng *UserDefinedNetworkGateway) addNetworkWithResolvedUplink(
 - **Next**: [EgressIP Node Controller](egressip-node-controller.md)
 - **Up**: [Node-Level Controllers](../index.md#node-level-controllers-ovnkube-node)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

@@ -7,14 +7,6 @@
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Orchestrates the default network (cluster's primary Layer3 network), managing network topology creation, pod IPAM, logical switch port lifecycle, and coordinating multiple specialized sub-controllers for services, policies, and egress functionality.
@@ -35,7 +27,7 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 - Network Policy: `go-controller/pkg/ovn/base_network_controller_policy.go`
 - Tests: `go-controller/pkg/ovn/*_test.go`
 
-**Metrics Endpoint**: :9108/metrics
+**Metrics Endpoint**: address given with `--metrics-bind-address` (the ovnkube binary has no default; without the flag no metrics server is started). The helm chart starts the `ovnkube-controller` container with `ovnkube.sh ovnkube-controller-with-node`, which binds `<node IP>:9410` (port from `OVN_METRICS_WORKER_PORT`, default 9410; IP from `METRICS_IP`, set by the helm value `global.metricsIp`, otherwise the node's host IP).
 
 ---
 
@@ -771,7 +763,7 @@ MAC:    0a:58:0a:f4:00:0a
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `OVN_CONTROLLER_METRICS_BIND_ADDRESS` | `:9108` | Metrics server bind address |
+| `OVN_METRICS_WORKER_PORT` | `9410` | Port of the metrics server (`--metrics-bind-address`) when the container is started with `ovnkube.sh ovnkube-controller-with-node` |
 | `OVN_MULTICAST_ENABLE` | `false` | Enable multicast support |
 | `OVN_HYBRID_OVERLAY_ENABLE` | `false` | Enable hybrid overlay for Windows nodes |
 | `OVN_ENABLE_INTERCONNECT` | `true` | Enable Interconnect mode (required) |
@@ -805,8 +797,6 @@ MAC:    0a:58:0a:f4:00:0a
 
 **Location**: `go-controller/pkg/ovn/*_test.go`
 
-**Coverage**: ~60% (varies by file)
-
 **Key Test Scenarios**:
 
 1. **Pod IP Allocation and LSP Creation**
@@ -831,38 +821,27 @@ MAC:    0a:58:0a:f4:00:0a
 
 **Test Structure**: The Ginkgo suites start a fake OVN controller backed by a libovsdb test harness, create the Kubernetes objects through a fake clientset, start the relevant watchers (for example `WatchPods()`), and then compare the NBDB contents with the expected logical switches, ports and routers.
 
-### Integration Tests
-
-**OVSDB Harness Usage**: Yes (libovsdb test harness for NBDB)
-
-**Test Files**: `go-controller/pkg/ovn/*_test.go` (using OVSDB harness)
-
-**Key Scenarios**:
-- Full topology setup with mocked NBDB
-- Multi-pod IP allocation conflicts
-- Node delete with active pods
-
 ### E2E Tests
 
-**Test Files**: `test/e2e/e2e_*.go`
+**Test Files**: `test/e2e/e2e.go`
 
 **Scenarios Covered**:
-- Pod creation and network connectivity
-- Service load balancing via OVN
-- Network policy enforcement
-- Node drain and pod migration
-- Gateway failover
+- Pod connectivity within a namespace across nodes
+- Ingress traffic to NodePort and ExternalIP services
+- Hairpinned traffic with a network policy in place
 
 **Running Tests**:
 ```bash
-# Run all Default Network Controller tests
-make test GINKGO_FOCUS="Default Network Controller"
+# Run the Default Network Controller suite (from go-controller/)
+cd go-controller
+go test ./pkg/ovn/ -ginkgo.focus="Default network controller operations"
 
-# Run pod IPAM tests
-make test GINKGO_FOCUS="Pod IP allocation"
+# Run the pod tests, which include pod IPAM
+go test ./pkg/ovn/ -ginkgo.focus="OVN Pod Operations"
 
-# E2E tests
-make test-e2e GINKGO_FOCUS="Pod networking"
+# E2E tests (from test/, against a KinD cluster created with contrib/kind.sh)
+cd ../test
+make control-plane WHAT="test e2e inter-node connectivity between worker nodes"
 ```
 
 ---
@@ -1044,7 +1023,7 @@ kubectl exec -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-node -- \
    ```
 
 **Prevention**:
-- Monitor node reconciliation errors (metric: `ovnkube_controller_node_reconcile_errors_total`)
+- Monitor `ovnkube_resource_retry_failures_total` (resources that reached the maximum retry limit and are no longer processed)
 - Ensure cluster manager and zone controller versions match
 - Run periodic connectivity tests between pods on different nodes
 
@@ -1101,7 +1080,7 @@ kubectl get nodes -o json | jq '.items[] | {name: .metadata.name, subnet: .metad
 
 **Prevention**:
 - Plan cluster CIDR size based on expected max nodes
-- Monitor subnet allocation (metric: `ovnkube_cluster_manager_allocated_node_subnets`)
+- Monitor subnet allocation (cluster manager metrics `ovnkube_clustermanager_allocated_v4_host_subnets` against `ovnkube_clustermanager_num_v4_host_subnets`, and the `v6` equivalents)
 - Set alerts when >80% subnets allocated
 
 ---
@@ -1161,7 +1140,6 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep 
 
 **Prevention**:
 - Ensure gateway mode is configured correctly before cluster creation
-- Monitor gateway router creation (metric: `ovnkube_controller_gateway_routers_total`)
 - Validate ovnkube-node runs successfully on all nodes
 
 ---
@@ -1216,7 +1194,6 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep 
    ```
 
 **Prevention**:
-- Monitor stale LSP count (metric: `ovnkube_controller_stale_lsp_count`)
 - Run periodic cleanup jobs
 - Ensure proper shutdown of controllers (avoid hard kills)
 
@@ -1226,31 +1203,26 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep 
 
 ### Prometheus Metrics
 
+Defined in `go-controller/pkg/metrics/ovnkube_controller.go` and `go-controller/pkg/metrics/metrics.go`:
+
 | Metric | Type | Description |
 |--------|------|-------------|
-| `ovnkube_controller_pod_ips_allocated` | Gauge | Number of pod IPs currently allocated per node switch |
-| `ovnkube_controller_logical_switch_ports_total` | Gauge | Total number of logical switch ports (pods) |
-| `ovnkube_controller_node_switches_total` | Gauge | Total number of node logical switches |
-| `ovnkube_controller_gateway_routers_total` | Gauge | Total number of gateway routers |
-| `ovnkube_controller_pod_reconcile_duration_seconds` | Histogram | Pod reconciliation latency |
-| `ovnkube_controller_node_reconcile_duration_seconds` | Histogram | Node reconciliation latency |
-| `ovnkube_controller_namespace_reconcile_duration_seconds` | Histogram | Namespace reconciliation latency |
-| `ovnkube_controller_pod_reconcile_errors_total` | Counter | Pod reconciliation error count |
-| `ovnkube_controller_node_reconcile_errors_total` | Counter | Node reconciliation error count |
-| `ovnkube_controller_stale_lsp_count` | Gauge | Number of stale LSPs detected during sync |
+| `ovnkube_controller_pod_creation_latency_seconds` | Histogram | Duration between a pod being scheduled and completing its logical switch port configuration |
+| `ovnkube_controller_resource_update_total{name,event}` | Counter | Number of times a resource event (add, update, delete) has been handled |
+| `ovnkube_controller_sync_duration_seconds{resource_name}` | Gauge | Duration to sync and set up all handlers for a given resource |
+| `ovnkube_controller_ready_duration_seconds` | Gauge | Duration for the ovnkube-controller to get to ready state |
+| `ovnkube_controller_pod_event_latency_seconds{event}` | Histogram | Latency of pod event handling (add, update, delete); only with `--metrics-enable-scale` |
+| `ovnkube_resource_retry_failures_total` | Counter | Times processing a Kubernetes resource reached the maximum retry limit and was no longer processed |
 
 **Example Query**:
 ```promql
-# Average pod reconciliation latency
-rate(ovnkube_controller_pod_reconcile_duration_seconds_sum[5m])
+# Average pod creation latency
+rate(ovnkube_controller_pod_creation_latency_seconds_sum[5m])
 /
-rate(ovnkube_controller_pod_reconcile_duration_seconds_count[5m])
+rate(ovnkube_controller_pod_creation_latency_seconds_count[5m])
 
-# Pod IP utilization per node
-ovnkube_controller_pod_ips_allocated / 254 * 100  # Assuming /24 per node
-
-# Error rate for pod reconciliation
-rate(ovnkube_controller_pod_reconcile_errors_total[5m])
+# Resources that exhausted their retries
+rate(ovnkube_resource_retry_failures_total[5m])
 ```
 
 ### Logs
@@ -1457,4 +1429,4 @@ The Default Network Controller orchestrates the following sub-controllers (docum
 
 **Feedback**: [ovn-kubernetes/issues](https://github.com/ovn-org/ovn-kubernetes/issues)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

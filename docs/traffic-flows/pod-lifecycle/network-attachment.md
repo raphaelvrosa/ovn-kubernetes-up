@@ -1,508 +1,221 @@
 # Pod Network Attachment Process
 
-> **Last Updated**: 2026-04-17
-> **Architecture Mode**: Interconnect Mode (Distributed)
-> **Purpose**: Deep dive into veth pair creation, netns setup, and OVS integration
+What CNI ADD does on the node for a regular (veth) pod on the default
+network: create the veth pair, configure the pod network namespace, plug the
+host end into `br-int` and wait for `ovn-controller`. It is the node-side
+half of [Pod Creation Workflow](pod-creation.md); the authoritative overview
+is the upstream design page
+[Pod Creation Workflow](../../design/pod-creation-workflow.md#interface-plumbing).
+
+All code is in `go-controller/pkg/cni/helper_linux.go` unless noted. It runs
+in the CNI server, inside the `ovnkube-controller` container of the
+`ovnkube-node` pod. With `--unprivileged-mode` the same functions run in the
+`ovn-k8s-cni-overlay` shim process instead.
+
+Examples use pod IP `10.244.0.5/24`, gateway `10.244.0.1`, pod netns
+`cni-1a2b3c4d` and sandbox ID starting with `1a2b3c4d5e6f7a8`.
 
 ---
 
-## Overview
+## Entry point
 
-The network attachment process is the physical implementation of pod networking, executed by the CNI server (ovnkube-node). This process creates the actual network interfaces and connections that allow a pod to communicate.
+`getCNIResult` (`go-controller/pkg/cni/cni.go`) calls `ConfigureInterface`
+with a `PodInterfaceInfo` built from the pod's `k8s.ovn.org/pod-networks`
+annotation (IPs, MAC, gateways, routes, MTU). `ConfigureInterface`:
 
-**Key Components**:
-- **veth pair**: Virtual ethernet cable connecting pod netns to host
-- **Network namespace (netns)**: Isolated network stack for the pod
-- **OVS br-int**: Integration bridge where host veth end connects
-- **iface-id**: External ID linking OVS port to OVN Logical Switch Port
+1. Opens the pod netns given by the runtime.
+2. Calls `setupInterface` (veth case) or `setupSriovInterface` (when the CNI
+   configuration carries a device ID).
+3. Calls `ConfigureOVS`, unless running in DPU-host mode. If it fails, the
+   OVS port and host interface are removed again (`deletePort`).
+4. If the pod has IPv6 addresses, disables DAD on the pod interface and
+   waits up to 10 seconds for the addresses to leave the tentative state.
 
 ---
 
-## Network Attachment Workflow
+## Step 1: veth pair
 
-The whole sequence is driven by `ConfigureInterface` in `go-controller/pkg/cni/helper_linux.go`, called from `getCNIResult` during CNI ADD. For a regular (non SR-IOV) pod it calls `setupInterface` (Steps 1-4) and then `ConfigureOVS` (Steps 6-7):
+`setupInterface` enters the pod netns and calls `ip.SetupVethWithName` from
+the CNI plugins library. The pair is created **inside the pod netns** and the
+host end is moved out to the host namespace; nothing is moved into the pod.
 
-```go
-// go-controller/pkg/cni/helper_linux.go
-func (*defaultPodRequestInterfaceOps) ConfigureInterface(pr *PodRequest, ovsClient client.Client, getter PodInfoGetter, ifInfo *PodInterfaceInfo) ([]*current.Interface, error) {
-    netns, err := ns.GetNS(pr.Netns)
-    // ...
-    if pr.CNIConf.DeviceID != "" {
-        // SR-IOV Case
-        hostIface, contIface, err = setupSriovInterface(netns, pr.SandboxID, pr.IfName, ifInfo, pr.CNIConf.DeviceID, pr.IsVFIO)
-    } else {
-        // General case
-        hostIface, contIface, err = setupInterface(netns, pr.SandboxID, pr.IfName, ifInfo)
-    }
-    // ...
-    if !ifInfo.IsDPUHostMode {
-        err = ConfigureOVS(pr.ctx, ovsClient, pr.PodNamespace, pr.PodName, pr.IfName, hostIface.Name, ifInfo, pr.SandboxID, pr.CNIConf.DeviceID, pr.IsVFIO, getter)
-        if err != nil {
-            pr.deletePort(hostIface.Name, pr.PodNamespace, pr.PodName)
-            return nil, err
-        }
-    }
-    // ... for IPv6 addresses: disable DAD and wait for the addresses to settle
-
-    return []*current.Interface{hostIface, contIface}, nil
-}
-```
-
-### Step 1: Create veth Pair
-
-The CNI server creates a virtual ethernet pair. The pair is created from inside the pod's network namespace; the pod end keeps the requested interface name (usually `eth0`) and gets the MAC from the pod annotation.
-
-```go
-func setupInterface(netns ns.NetNS, containerID, ifName string, ifInfo *PodInterfaceInfo) (*current.Interface, *current.Interface, error) {
-    hostIface := &current.Interface{}
-    contIface := &current.Interface{}
-    // ...
-    err := netns.Do(func(hostNS ns.NetNS) error {
-        // create the veth pair in the container and move host end into host netns
-        // set host interface name now for default network as it is already known; otherwise for secondary network,
-        // host interface will be renamed later.
-        if ifInfo.NetName == types.DefaultNetworkName {
-            hostIface.Name = containerID[:15]
-        } else {
-            hostIface.Name = ""
-        }
-        contIface.Mac = ifInfo.MAC.String()
-        hostVeth, containerVeth, err := ip.SetupVethWithName(ifName, hostIface.Name, ifInfo.MTU, contIface.Mac, hostNS)
-        // ...
-        link, err := util.GetNetLinkOps().LinkByName(contIface.Name)
-        // ...
-        err = setupNetwork(link, ifInfo)
-        // ...
-        return nil
-    })
-    // ... for non-default networks, rename the host end to
-    //     <containerID prefix>_<pod interface index>
-
-    return hostIface, contIface, nil
-}
-```
-
-The host end is named after the first 15 characters of the sandbox (container) ID for the default network, not `veth<random>`. The examples below use `1a2b3c4d5e6f7a8` as the host interface name.
-
-**Host Command Equivalent**:
-
-```bash
-# Inside the pod netns: create the pair, peer end goes to the host netns
-ip netns exec cni-1a2b3c4d ip link add eth0 mtu 1400 address 0a:58:0a:80:00:05 \
-  type veth peer name 1a2b3c4d5e6f7a8 netns 1
-```
-
-### Step 2: Move Host End to Host Network Namespace
-
-There is no separate "move `eth0` into the pod" step for veth interfaces: `ip.SetupVethWithName` (from the CNI plugins library) creates the pair inside the pod netns and moves the *host* end into the host network namespace, bringing both ends up. (`moveIfToNetns` / `safeMoveIfToNetns` in the same file are only used for SR-IOV VF netdevices, which do have to be moved from the host into the pod.)
-
-**State After Step 2**:
+- Pod end: the interface name requested by the runtime (`eth0`), with the
+  MAC from the pod annotation and the MTU from `PodInterfaceInfo`
+  (`config.Default.MTU` is 1400 unless configured otherwise).
+- Host end, default network: the first 15 characters of the sandbox ID
+  (15 is the kernel interface name limit). It is not named `veth…`.
+- Host end, other networks: sandbox ID prefix plus `_<pod interface index>`,
+  truncated to 15 characters.
 
 ```bash
 # Host side
-(host)$ ip link show 1a2b3c4d5e6f7a8
-10: 1a2b3c4d5e6f7a8@if2: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1400 qdisc noqueue state UP mode DEFAULT
-    link/ether fe:1a:2b:3c:4d:5e brd ff:ff:ff:ff:ff:ff link-netns cni-1a2b3c4d
-
-# Pod side (in netns)
-(host)$ ip netns exec cni-1a2b3c4d ip link show eth0
-2: eth0@if10: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1400 qdisc noqueue state UP mode DEFAULT
-    link/ether 0a:58:0a:80:00:05 brd ff:ff:ff:ff:ff:ff link-netnsid 0
+ip link show 1a2b3c4d5e6f7a8
+# Pod side
+ip netns exec cni-1a2b3c4d ip link show eth0
 ```
 
-**Note**: `@if2` and `@if10` show the peer interface index.
+## Step 2: addresses and routes in the pod netns
 
-### Step 3: Configure IP Address in Pod Netns
+Still inside the pod netns, `setupNetwork`:
 
-The pod's eth0 interface gets its IP address, which was allocated by the zone controller and read from the pod annotation into `PodInterfaceInfo`. This is the first part of `setupNetwork`, which runs inside the pod netns:
+1. Brings the link up.
+2. Returns early, without configuring addresses or routes, for interfaces
+   flagged `SkipIPConfig` (live-migratable KubeVirt pods).
+3. Adds every IP from the annotation to the interface.
+4. Adds a default route for each gateway in the annotation.
+5. Adds every route listed in the annotation.
 
-```go
-func setupNetwork(link netlink.Link, ifInfo *PodInterfaceInfo) error {
-    // make sure link is up
-    if link.Attrs().Flags&net.FlagUp == 0 {
-        if err := util.GetNetLinkOps().LinkSetUp(link); err != nil {
-            return fmt.Errorf("failed to set up interface %s: %v", link.Attrs().Name, err)
-        }
-    }
-
-    if ifInfo.SkipIPConfig {
-        // ... live-migratable KubeVirt pods: no IP configuration
-        return nil
-    }
-
-    // set the IP address
-    for _, ip := range ifInfo.IPs {
-        addr := &netlink.Addr{IPNet: ip}
-        if err := util.GetNetLinkOps().AddrAdd(link, addr); err != nil {
-            return fmt.Errorf("failed to add IP addr %s to %s: %v", ip, link.Attrs().Name, err)
-        }
-    }
-    // ... gateway and pod routes (Step 4)
-}
-```
-
-**Pod Netns Command Equivalent**:
+For a default-network pod the resulting table looks like this (cluster
+subnet, service CIDR, hairpin masquerade IP and join subnet routes come from
+the annotation; values depend on the cluster configuration):
 
 ```bash
-# Enter pod netns and configure interface
-ip netns exec cni-1a2b3c4d bash
-
-# Add IP address (from zone controller allocation)
-ip addr add 10.128.0.5/24 dev eth0
-
-# Verify
-ip addr show eth0
-2: eth0@if10: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1400 qdisc noqueue state UP
-    link/ether 0a:58:0a:80:00:05 brd ff:ff:ff:ff:ff:ff link-netnsid 0
-    inet 10.128.0.5/24 scope global eth0
-       valid_lft forever preferred_lft forever
+$ ip netns exec cni-1a2b3c4d ip route
+default via 10.244.0.1 dev eth0
+10.96.0.0/16 via 10.244.0.1 dev eth0
+10.244.0.0/24 dev eth0 proto kernel scope link src 10.244.0.5
+10.244.0.0/16 via 10.244.0.1 dev eth0
+100.64.0.0/16 via 10.244.0.1 dev eth0
+169.254.0.5 via 10.244.0.1 dev eth0
 ```
 
-### Step 4: Configure Routes in Pod Netns
+`10.244.0.1` is the address of `ovn_cluster_router` on this node's logical
+switch (port `rtos-<node>`).
 
-The pod gets a default route pointing to the OVN cluster router's IP on the node switch, plus the routes listed in the pod annotation. This is the rest of `setupNetwork`:
-
-```go
-    // (continuation of setupNetwork)
-    for _, gw := range ifInfo.Gateways {
-        if err := addRoute(nil, gw, link, ifInfo.RoutableMTU, 0); err != nil {
-            return fmt.Errorf("failed to add gateway route to link '%s': %v", link.Attrs().Name, err)
-        }
-    }
-
-    // ... extra sysctls, ip rules and ECMP routes when the pod has several
-    //     interfaces on the same secondary UDN
-
-    for _, route := range ifInfo.Routes {
-        if len(ifInfo.PodIfNamesOfSameNAD) == 0 {
-            // if there is no other interface of the same NAD, just add route directly
-            if err := addRoute(route.Dest, route.NextHop, link, ifInfo.RoutableMTU, 0); err != nil {
-                return fmt.Errorf("failed to add pod route %v via %v: %v", route.Dest, route.NextHop, err)
-            }
-        } else {
-            // ...
-        }
-    }
-
-    return nil
-```
-
-**Pod Netns Command Equivalent**:
+No static neighbour entry is installed in the pod. The pod resolves the
+gateway with ARP/ND, which OVN answers on the node's logical switch. The
+gateway MAC is predictable because the router port MAC is
+`util.IPAddrToHWAddr` of its IP (`10.244.0.1` → `0a:58:0a:f4:00:01`):
 
 ```bash
-# Add default route via cluster router (10.128.0.1)
-ip netns exec cni-1a2b3c4d ip route add default via 10.128.0.1
-
-# Verify routing table (annotation routes omitted here, see pod-creation.md)
-ip netns exec cni-1a2b3c4d ip route
-default via 10.128.0.1 dev eth0
-10.128.0.0/24 dev eth0 proto kernel scope link src 10.128.0.5
+$ ip netns exec cni-1a2b3c4d ip neigh
+10.244.0.1 dev eth0 lladdr 0a:58:0a:f4:00:01 REACHABLE
 ```
 
-**Routing Explanation**:
-- **10.128.0.1**: OVN cluster router's IP on this node's switch
-- **10.128.0.0/24**: Direct route to local subnet (auto-added by kernel)
-- **default via 10.128.0.1**: All other traffic goes to cluster router
+## Step 3: OVS port
 
-### Step 5: Gateway Neighbor Resolution
+`ConfigureOVS` computes the `iface-id` (`util.GetIfaceId`, that is
+`<namespace>_<pod>`), removes stale OVS ports that still carry the same
+`iface-id` (`deleteStalePodPorts`), and calls `addOrUpdatePodPort`.
 
-The CNI code does not add a static ARP/neighbor entry for the gateway. The pod resolves the gateway MAC dynamically: its ARP request is answered by OVN's ARP responder flows for the router port on the node switch, so the entry appears as `REACHABLE`/`STALE`, not `PERMANENT`.
+In the CNI server `addOrUpdatePodPort` uses libovsdb: one OVSDB transaction
+creates the port on `br-int` with `other_config:transient=true` and sets the
+interface `external_ids`, so `ovn-controller` never sees the port without its
+`iface-id`. Without an OVS client (unprivileged shim) the same is done with a
+single `ovs-vsctl` invocation, equivalent to:
 
 ```bash
-# ARP table in the pod after first traffic
-ip netns exec cni-1a2b3c4d ip neigh
-10.128.0.1 dev eth0 lladdr 0a:58:0a:80:00:01 REACHABLE
+ovs-vsctl --may-exist add-port br-int 1a2b3c4d5e6f7a8 other_config:transient=true \
+  -- set interface 1a2b3c4d5e6f7a8 \
+       external_ids:attached_mac=0a:58:0a:f4:00:05 \
+       external_ids:iface-id=default_nginx-pod \
+       external_ids:iface-id-ver=<pod-uid> \
+       external_ids:sandbox=<sandbox-id> \
+       external_ids:pod-if-name=eth0 \
+       external_ids:ip_addresses=10.244.0.5/24
 ```
 
-The gateway MAC is deterministic (`0a:58:<IP-in-hex>`, e.g. `10.128.0.1` → `0a:58:0a:80:00:01`) because the router port MAC is derived from its IP with `util.IPAddrToHWAddr`.
+`transient=true` lets OVS drop the port after a hard reboot, when the veth no
+longer exists. The meaning of each key is listed in
+[Pod Creation Workflow](pod-creation.md#ovs-port-and-binding). For
+user-defined networks the keys `k8s.ovn.org/network` and `k8s.ovn.org/nad`
+are added as well.
 
-### Step 6: Attach Host Veth End to OVS br-int
+`ConfigureOVS` then clears and, if the pod has the
+`kubernetes.io/ingress-bandwidth` / `kubernetes.io/egress-bandwidth`
+annotations, applies bandwidth limits on the host interface.
 
-The host end of the veth pair is added to the OVS integration bridge by `ConfigureOVS`, through `addOrUpdatePodPort`. In the normal (privileged ovnkube-node) path this is a single libovsdb transaction that creates the port and sets the interface external IDs together; `ovs-vsctl` is only used as a fallback when no OVS client is available (unprivileged CNI shim path).
+## Step 4: wait for ovn-installed
 
-```go
-func addOrUpdatePodPort(ovsClient client.Client, hostIfaceName string,
-    extIDs map[string]string, useDPDK bool, mtu int, stripDefaultNetIDs bool) error {
-    if ovsClient != nil {
-        iface := &vswitchd.Interface{ExternalIDs: extIDs}
-        // ... DPDK interface type and MTU request if needed
-        port := &vswitchd.Port{OtherConfig: map[string]string{"transient": "true"}}
-        ops, err := ovsops.CreateOrUpdatePodPortOps(ovsClient, nil, "br-int", hostIfaceName, port, iface)
-        // ...
-        if _, err := ovsops.TransactAndCheck(ovsClient, ops); err != nil {
-            return fmt.Errorf("failure in plugging pod interface: %v", err)
-        }
-        return nil
-    }
-    // ... fallback: ovs-vsctl --may-exist add-port br-int <hostIfaceName>
-    //     other_config:transient=true -- set interface <hostIfaceName> external_ids:...
-}
-```
+`waitForPodInterface` (`go-controller/pkg/cni/ovs.go`) polls the OVS
+interface every 200 ms until one of:
 
-**Host Command Equivalent**:
+- `external_ids:ovn-installed` is `true` – `ovn-controller` has bound the
+  port and installed its flows; CNI ADD succeeds.
+- `external_ids:iface-id` no longer matches – a later CNI ADD took the port
+  over; this request fails.
+- The pod was deleted, replaced (UID changed) or its annotation MAC changed
+  (`checkCancelSandbox`); this request fails.
+- The request context expires (two minutes from the start of the CNI
+  request); the error is
+  `timed out waiting for OVS port binding (ovn-installed) for <mac> <ips>`.
 
-```bash
-# Add veth to br-int (transient: scrubbed by OVS on hard reboot)
-ovs-vsctl --may-exist add-port br-int 1a2b3c4d5e6f7a8 other_config:transient=true
-
-# Verify port added
-ovs-vsctl list-ports br-int | grep 1a2b3c4d5e6f7a8
-1a2b3c4d5e6f7a8
-```
-
-**OVS State After Addition**:
-
-```bash
-(host)$ ovs-vsctl show
-Bridge br-int
-    fail_mode: secure
-    Port br-int
-        Interface br-int
-            type: internal
-    Port 1a2b3c4d5e6f7a8
-        Interface 1a2b3c4d5e6f7a8
-    Port ovn-k8s-mp0
-        Interface ovn-k8s-mp0
-            type: internal
-```
-
-### Step 7: Set OVS External IDs
-
-External IDs link the OVS port to the OVN Logical Switch Port. They are built in `ConfigureOVS` and written in the same transaction as the port (Step 6):
-
-```go
-// in ConfigureOVS
-extIDs := map[string]string{
-    "attached_mac": ifInfo.MAC.String(),
-    "iface-id":     ifaceID,
-    "iface-id-ver": initialPodUID,
-    "sandbox":      sandboxID,
-}
-
-// pod interface name, used to identify CNI request with the same NAD
-if podIfName != "" {
-    extIDs["pod-if-name"] = podIfName
-}
-// ...
-if len(ifInfo.IPs) > 0 {
-    extIDs["ip_addresses"] = strings.Join(ipStrs, ",")
-}
-```
-
-After the port is plugged, `ConfigureOVS` waits (`waitForPodInterface`) until ovn-controller has set `external_ids:ovn-installed=true` on the interface before CNI ADD returns.
-
-**Host Command Equivalent**:
-
-```bash
-# Set external_ids
-ovs-vsctl set interface 1a2b3c4d5e6f7a8 \
-  external_ids:attached_mac="0a:58:0a:80:00:05" \
-  external_ids:iface-id=default_nginx-pod \
-  external_ids:iface-id-ver=abcd-1234-efgh-5678 \
-  external_ids:sandbox=1a2b3c4d5e6f7a8... \
-  external_ids:pod-if-name=eth0 \
-  external_ids:ip_addresses="10.128.0.5/24"
-
-# Verify external_ids
-ovs-vsctl get interface 1a2b3c4d5e6f7a8 external_ids
-{
-    attached_mac="0a:58:0a:80:00:05",
-    iface-id="default_nginx-pod",
-    iface-id-ver="abcd-1234-efgh-5678",
-    ip_addresses="10.128.0.5/24",
-    pod-if-name="eth0",
-    sandbox="1a2b3c4d5e6f7a8..."
-}
-```
-
-**Key External IDs**:
-- **iface-id**: Must match LSP name in NBDB (enables ovn-controller binding)
-- **iface-id-ver**: Pod UID (for stale port detection)
-- **ip_addresses**: Pod IPs with prefix length (for reference)
-- **attached_mac**: Pod MAC (for reference)
-- **sandbox**: Sandbox ID, used to find the port again on CNI DEL
+The time spent waiting is accumulated in the counter
+`interface_up_wait_seconds_total` (`MetricOvsInterfaceUpWait` in
+`go-controller/pkg/metrics/ovs.go`).
 
 ---
 
-## Network Attachment Sequence Diagram
+## Sequence
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    participant CNI Server
-    participant Host Network
-    participant Pod Netns
-    participant OVS br-int
-    participant ovn-controller
+    participant CS as CNI server
+    participant NS as pod netns
+    participant OVS as OVS br-int
+    participant CTL as ovn-controller
 
-    CNI Server->>Pod Netns: Create veth pair (eth0 ↔ 1a2b3c4d5e6f7a8) inside pod netns
-    Pod Netns->>Host Network: Host end moved to host netns, both ends up
-
-    CNI Server->>Pod Netns: Add IP: 10.128.0.5/24
-    CNI Server->>Pod Netns: Add default route via 10.128.0.1
-    CNI Server->>Pod Netns: Add routes from pod annotation
-
-    CNI Server->>OVS br-int: Add port 1a2b3c4d5e6f7a8 with external_ids (iface-id=default_nginx-pod)
-
-    OVS br-int-->>ovn-controller: Port added event (iface-id detected)
-    ovn-controller->>ovn-controller: Match iface-id to LSP in NBDB
-    ovn-controller->>ovn-controller: Claim port in SBDB
-    ovn-controller->>OVS br-int: Program OpenFlow rules for port
-    ovn-controller->>OVS br-int: Set external_ids:ovn-installed=true
-    OVS br-int-->>CNI Server: ovn-installed observed, CNI ADD returns
+    CS->>NS: create veth pair in pod netns, move host end to host
+    CS->>NS: add IPs, default route, annotation routes
+    CS->>OVS: add port + external_ids in one transaction
+    CTL->>OVS: sees iface-id, claims Port_Binding, installs flows
+    CTL->>OVS: set external_ids ovn-installed=true
+    CS->>OVS: poll until ovn-installed=true
+    CS->>CS: IPv6 only: wait for addresses to settle
 ```
 
 ---
 
-## Verification Commands
-
-### Check veth Pair
+## Verification
 
 ```bash
-# List all veth pairs
-ip link show type veth
+# On the node: host end of the veth and its peer index
+ip -d link show <first-15-chars-of-sandbox-id>
 
-# Check specific veth (host end is named after the first 15 chars of the sandbox ID)
-ip link show 1a2b3c4d5e6f7a8
+# In the pod
+kubectl exec <pod> -- ip addr show eth0
+kubectl exec <pod> -- ip route
+kubectl exec <pod> -- ip neigh
 
-# Check peer interface index
-ip link show 1a2b3c4d5e6f7a8 | grep -oP '@if\K[0-9]+'
-```
-
-### Check Pod Network Configuration
-
-```bash
-# Get pod's netns
-POD_PID=$(crictl inspect <container-id> | jq -r '.info.pid')
-POD_NETNS=/proc/$POD_PID/ns/net
-
-# Or use pre-existing netns link
-POD_NETNS=/var/run/netns/cni-1a2b3c4d
-
-# Check IP address
-nsenter -t $POD_PID -n ip addr
-
-# Check routes
-nsenter -t $POD_PID -n ip route
-
-# Check ARP table
-nsenter -t $POD_PID -n ip neigh
-```
-
-### Check OVS Port
-
-```bash
-# Show all ports on br-int
-ovs-vsctl list-ports br-int
-
-# Show interface details
-ovs-vsctl list interface 1a2b3c4d5e6f7a8
-
-# Get external_ids
-ovs-vsctl get interface 1a2b3c4d5e6f7a8 external_ids
-
-# Show OVS topology
-ovs-vsctl show
+# OVS interface of the pod
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c ovn-controller -- \
+  ovs-vsctl --columns=name,ofport,external_ids find interface \
+  external_ids:iface-id=<namespace>_<pod>
 ```
 
 ---
 
 ## Common Issues
 
-### Issue 1: veth Pair Not Created
+### CNI ADD times out on ovn-installed
 
-**Symptom**: CNI ADD fails with "link not found"
+The OVS interface exists with the right `iface-id` but has no
+`ovn-installed`. See
+[Pod Creation Workflow – Port not bound](pod-creation.md#port-not-bound).
 
-**Cause**: veth creation failed (name collision, permission issue)
+### Pod cannot reach its gateway
 
-**Debug**:
-```bash
-# Check for an existing interface named after the sandbox ID prefix
-ip link show | grep <first-15-chars-of-sandbox-id>
+Check, in this order: the port binding is `up` in SBDB; the pod has the
+default route via the `.1` address of the node subnet; `ip neigh` in the pod
+shows the gateway with the MAC derived from its IP. A `FAILED` or
+`INCOMPLETE` neighbour entry means ARP is not answered, which points at the
+port not being bound or at a `port_security` mismatch (pod using a MAC or IP
+other than the ones in the LSP `addresses`).
 
-# Check CNI server logs (the CNI server runs in the ovnkube-node process)
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller
-```
+### Leftover host interface
 
-**Fix**: Host interface names are derived from the sandbox ID, so collisions point to a stale sandbox that was not cleaned up; delete the stale pod sandbox.
-
-### Issue 2: Pod Can't Reach Gateway
-
-**Symptom**: Pod can't ping 10.128.0.1
-
-**Cause**: Gateway MAC not resolved (OVS port not bound yet, so OVN's ARP responder flows are missing) or incorrect gateway IP
-
-**Debug**:
-```bash
-# Check ARP table in pod
-kubectl exec <pod> -- ip neigh
-
-# Expected (dynamically learned, not PERMANENT):
-# 10.128.0.1 dev eth0 lladdr 0a:58:0a:80:00:01 REACHABLE
-```
-
-**Fix**: Check that the OVS port is bound (Issue 3) or recreate pod.
-
-### Issue 3: OVS Port Not Bound
-
-**Symptom**: Pod network doesn't work, LSP shows `up: false`
-
-**Cause**: OVS external_ids not set or iface-id mismatch
-
-**Debug**:
-```bash
-# Check iface-id
-ovs-vsctl get interface <veth> external_ids:iface-id
-
-# Should match LSP name in NBDB
-ovn-nbctl list logical_switch_port | grep <pod-name>
-```
-
-**Fix**: Set correct external_ids or recreate pod.
-
----
-
-## Network Attachment Best Practices
-
-### 1. Do Not Add Static ARP Entries for the Gateway
-
-OVN-Kubernetes does not program a static neighbor entry in the pod; OVN answers ARP/ND for the gateway locally on the node, so the request is never flooded:
-
-```bash
-✅ Expected: 10.128.0.1 dev eth0 lladdr 0a:58:0a:80:00:01 REACHABLE
-```
-
-### 2. Verify veth Naming Uniqueness
-
-Host interface names are unique because they are derived from the sandbox ID (`setupInterface`):
-
-- Default network: first 15 characters of the sandbox ID
-- Other networks: sandbox ID prefix plus `_<pod interface index>`, truncated to 15 characters
-
-### 3. Set iface-id Before Port Bind
-
-The port and its `iface-id` are written in one OVSDB transaction (`addOrUpdatePodPort`), so ovn-controller never sees the port without its `iface-id`:
-
-```bash
-# Equivalent single ovs-vsctl invocation
-ovs-vsctl --may-exist add-port br-int 1a2b3c4d5e6f7a8 other_config:transient=true \
-  -- set interface 1a2b3c4d5e6f7a8 external_ids:iface-id=default_nginx-pod
-```
+A host interface named after an old sandbox ID that is still on `br-int`
+means CNI DEL for that sandbox did not complete. Ports with the same
+`iface-id` are removed by the next CNI ADD for the pod
+(`deleteStalePodPorts`); see [Pod Deletion Workflow](pod-deletion.md).
 
 ---
 
 ## See Also
 
-- [Pod Creation Workflow](pod-creation.md) - Complete pod creation flow
-- [IPAM Flow](ipam-flow.md) - IP and MAC allocation
-- [Pod Deletion](pod-deletion.md) - Network cleanup
+- [Pod Creation Workflow](pod-creation.md)
+- [IPAM Flow](ipam-flow.md)
+- [Pod Deletion Workflow](pod-deletion.md)
+- [Pod Creation Workflow (design)](../../design/pod-creation-workflow.md)
 
----
-
-## Document Control
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-04-17 | Documentation Team | Initial network attachment documentation (Phase 4, Week 17) |
-
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

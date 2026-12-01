@@ -564,16 +564,6 @@ kubectl get egressservice -A -o custom-columns=\
 
 ---
 
-## Performance Metrics
-
-| Metric | Value | Notes |
-|--------|-------|-------|
-| **EgressService creation** | ~1s | Node assignment + NAT programming |
-| **SNAT latency (same-node)** | ~100µs | Gateway router NAT processing |
-| **SNAT latency (cross-node)** | ~2ms | Redirect to assigned node + NAT |
-
----
-
 ## Comparison: EgressService vs EgressIP
 
 | Feature | EgressService | EgressIP |
@@ -623,4 +613,4 @@ kubectl get egressservice -A -o custom-columns=\
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial EgressService API reference (Phase 5, Week 21) |
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

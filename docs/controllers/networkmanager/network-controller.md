@@ -7,14 +7,6 @@
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Meta-controller that manages the lifecycle of network controllers for both the default network and user-defined networks (UDNs). Creates, starts, stops, and deletes individual network controllers based on network configuration changes. Handles route advertisements integration for networks and maintains network reference state tracking for Dynamic UDN support.
@@ -555,7 +547,7 @@ kubectl delete pod -n ovn-kubernetes --all
 
 ## Metrics
 
-**Endpoint**: `:9109/metrics` (component metrics server)
+**Endpoint**: the metrics server of the hosting process (`--metrics-bind-address`, no built-in default): `<node IP>:9411` for ovnkube-cluster-manager and `<node IP>:9410` for ovnkube-controller when started by the image's `ovnkube.sh` (helm deployment)
 
 ### Network Controller Metrics
 
@@ -565,11 +557,6 @@ Currently, no dedicated Prometheus metrics exposed. Observability via:
 2. **Network Count**: Count entries in `networkControllers` map
 3. **OVN Resources**: Query OVN databases for logical switches/routers
 
-**Future Enhancement**: Add metrics for:
-- `network_controllers_total{topology}`: Count of running network controllers by topology
-- `network_controller_reconcile_duration_seconds`: Reconciliation latency histogram
-- `network_controller_reconcile_errors_total{type}`: Error counter by type
-- `network_controller_lifecycle_events_total{event}`: Created/deleted/reconciled counters
 
 ---
 
@@ -645,4 +632,4 @@ Currently, no dedicated Prometheus metrics exposed. Observability via:
 **Status**: Active (Phase 2R New Controller Documentation)  
 **Last Updated**: 2026-06-30
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

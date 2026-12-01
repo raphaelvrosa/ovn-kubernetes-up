@@ -20,12 +20,10 @@ exclude_docs: |
   README.md
   planning/
   ontology/
-  api-reference/crds/
-  testing/
-  migration-guides/
 # Published pages that are deliberately reachable only by link or search rather
 # than from the navigation tree.
 not_in_nav: |
+  migration-guides/migration-guide-template.md
   includes/
   templates/
 copyright: Copyright © OVN-Kubernetes a Series of LF Projects, LLC. For website terms of use, trademark policy and other project policies please see <a href="https://lfprojects.org/policies/">LF Projects Policies</a>.
@@ -173,6 +171,10 @@ nav:
       - DNS Name Resolver: controllers/cluster-manager/dnsnameresolver-cluster.md
       - Network Connect: controllers/cluster-manager/networkconnect-cluster.md
       - Route Advertisements: controllers/cluster-manager/routeadvertisements-cluster.md
+      - Managed BGP: controllers/cluster-manager/managedbgp-cluster.md
+      - No-Overlay: controllers/cluster-manager/nooverlay-cluster.md
+      - VTEP: controllers/cluster-manager/vtep-cluster.md
+      - Uplink: controllers/cluster-manager/uplink-cluster.md
     - Network Manager:
       - Network Meta-Controller: controllers/networkmanager/network-controller.md
       - NetworkAttachmentDefinition: controllers/networkmanager/nad-controller.md
@@ -185,6 +187,7 @@ nav:
       - AdminNetworkPolicy: controllers/ovn-controller/adminnetworkpolicy-controller.md
       - EgressFirewall: controllers/ovn-controller/egressfirewall-controller.md
       - NetworkQoS: controllers/ovn-controller/networkqos-controller.md
+      - EgressQoS: controllers/ovn-controller/egressqos-controller.md
       - EgressIP Zone: controllers/ovn-controller/egressip-zone-controller.md
       - EgressService Zone: controllers/ovn-controller/egressservice-zone-controller.md
       - APB Route Master: controllers/ovn-controller/apbroute-master-controller.md
@@ -193,6 +196,9 @@ nav:
       - UDN Layer2 Network: controllers/ovn-controller/udn-layer2-network-controller.md
       - UDN Layer3 Network: controllers/ovn-controller/udn-layer3-network-controller.md
       - UDN Localnet Network: controllers/ovn-controller/udn-localnet-network-controller.md
+      - Node: controllers/ovn-controller/node-controller.md
+      - Route Import: controllers/ovn-controller/routeimport-controller.md
+      - UplinkState: controllers/ovn-controller/uplinkstate-controller.md
     - Node:
       - Default Node Network: controllers/node/default-node-network-controller.md
       - UserDefinedNetwork Node: controllers/node/userdefinednode-network-controller.md
@@ -201,6 +207,11 @@ nav:
       - APB Route Node: controllers/node/apbroute-node-controller.md
       - EVPN Node: controllers/node/evpn-node-controller.md
       - EVPN Pod: controllers/node/evpn-pod-controller.md
+      - Uplink Node: controllers/node/uplink-node-controller.md
+      - DPU: controllers/node/dpu-node-controller.md
+      - MAC Binding: controllers/node/macbinding-node-controller.md
+      - Management Port Device: controllers/node/mgmtportdevice-node-controller.md
+      - Hybrid Overlay: controllers/node/hybrid-overlay-node-controller.md
   - Traffic Flows:
     - traffic-flows/index.md
     - Pod Lifecycle:
@@ -234,7 +245,6 @@ nav:
       - Network Connect: traffic-flows/advanced-flows/network-connect.md
       - AdminNetworkPolicy: traffic-flows/advanced-flows/adminnetworkpolicy.md
       - BGP Route Advertisement: traffic-flows/advanced-flows/bgp-routes.md
-    - Traffic Flows in MicroShift: traffic-flows/ovn_kubernetes_traffic_flows.md
   - Developer Guide:
       - developer-guide/index.md
       - Contributing Guide: governance/CONTRIBUTING.md
@@ -250,12 +260,25 @@ nav:
       - Documentation Guide: developer-guide/documentation.md
       - Local Testing Guide: developer-guide/local_testing_guide.md
       - CI Testing Guide: ci/ci.md
+      - Testing Reference:
+        - testing/index.md
+        - Ginkgo and Gomega: testing/unit/ginkgo-gomega.md
+        - Table-Driven Tests: testing/unit/table-driven-tests.md
+        - Fakes and Mocks: testing/unit/mocking.md
+        - OVSDB Test Harness: testing/unit/ovsdb-harness.md
+        - Tests with OVN Databases: testing/integration/index.md
+        - libovsdb Operations: testing/integration/libovsdb-operations.md
+        - E2E Tests: testing/e2e/index.md
+        - E2E Test Catalog: testing/e2e/TEST_CATALOG.md
+        - Coverage Matrix: testing/coverage/matrix.md
+        - Coverage Gaps: testing/coverage/gaps.md
       - Debugging: developer-guide/debugging.md
       - Release Guide: developer-guide/release.md
       - Maintenance Guide: developer-guide/maintenance.md
   - API Reference Guide:
       - api-reference/index.md
       - Introduction: api-reference/introduction.md
+      - API Versions: migration-guides/api-versions.md
       - EgressIP: api-reference/egress-ip-api-spec.md
       - EgressService: api-reference/egress-service-api-spec.md
       - EgressQoS: api-reference/egress-qos-api-spec.md
@@ -267,6 +290,20 @@ nav:
       - RouteAdvertisements: api-reference/routeadvertisements-api-spec.md
       - ClusterNetworkConnect: api-reference/clusternetworkconnect-api-spec.md
       - VTEP: api-reference/vtep-api-spec.md
+      - CRD Guides:
+        - AdminPolicyBasedExternalRoute: api-reference/crds/adminpolicybasedexternalroute.md
+        - ClusterNetworkConnect: api-reference/crds/clusternetworkconnect.md
+        - ClusterUserDefinedNetwork: api-reference/crds/clusteruserdefinednetwork.md
+        - EgressFirewall: api-reference/crds/egressfirewall.md
+        - EgressIP: api-reference/crds/egressip.md
+        - EgressQoS: api-reference/crds/egressqos.md
+        - EgressService: api-reference/crds/egressservice.md
+        - NetworkQoS: api-reference/crds/networkqos.md
+        - RouteAdvertisements: api-reference/crds/routeadvertisements.md
+        - Uplink: api-reference/crds/uplink.md
+        - UplinkState: api-reference/crds/uplinkstate.md
+        - UserDefinedNetwork: api-reference/crds/userdefinednetwork.md
+        - VTEP: api-reference/crds/vtep.md
   - Features:
     - features/index.md
     - Universal Connectivity:

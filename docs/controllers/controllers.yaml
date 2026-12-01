@@ -1,0 +1,400 @@
+# ABOUT: Registry of OVN-Kubernetes controllers and the documentation page that covers each one.
+# ABOUT: docs/scripts/generate-controller-index.py checks it against the code and renders docs/controllers/index.md.
+#
+# Each entry under "controllers" names a page and the code that anchors it:
+#   source  - Go file, relative to the repository root
+#   symbol  - a type or function defined in that file
+#   also    - further (source, symbol) pairs the same page covers
+#   tests   - unit test files that live outside the controller's package or are not named after its source
+#   e2e_features - feature labels from test/e2e/feature that exercise it (used by generate-coverage-matrix.py)
+# Every controller type found in the code must appear here, either under
+# "controllers" or under "not_documented" with the reason it has no page.
+
+controllers:
+  # --- cluster manager -------------------------------------------------------
+  - name: Default Network Cluster
+    tier: cluster-manager
+    page: cluster-manager/default-network-cluster.md
+    source: go-controller/pkg/clustermanager/network_cluster_controller.go
+    symbol: networkClusterController
+    also:
+      - {source: go-controller/pkg/clustermanager/network_cluster_controller.go, symbol: networkClusterControllerEventHandler}
+    purpose: Node subnet and network ID allocation for the default network
+  - name: Zone Cluster (node allocation)
+    tier: cluster-manager
+    page: cluster-manager/zone-cluster.md
+    source: go-controller/pkg/clustermanager/node_allocation_controller.go
+    symbol: nodeAllocationController
+    also:
+      - {source: go-controller/pkg/clustermanager/node_allocation_controller.go, symbol: nodeAllocationControllerEventHandler}
+    purpose: Node ID and transit switch address allocation
+  - name: EgressIP Cluster
+    tier: cluster-manager
+    page: cluster-manager/egressip-cluster.md
+    e2e_features: [EgressIP]
+    source: go-controller/pkg/clustermanager/egressip_controller.go
+    symbol: egressIPClusterController
+    also:
+      - {source: go-controller/pkg/clustermanager/egressip_event_handler.go, symbol: egressIPClusterControllerEventHandler}
+    purpose: EgressIP assignment to nodes and node reachability checks
+  - name: EgressService Cluster
+    tier: cluster-manager
+    page: cluster-manager/egressservice-cluster.md
+    tests:
+      - go-controller/pkg/clustermanager/egressservice_cluster_test.go
+    e2e_features: [EgressService]
+    source: go-controller/pkg/clustermanager/egressservice/egressservice_cluster.go
+    symbol: Controller
+    purpose: Host selection for EgressService objects
+  - name: User Defined Network
+    tier: cluster-manager
+    page: cluster-manager/userdefinednetwork-cluster.md
+    e2e_features: [NetworkSegmentation]
+    source: go-controller/pkg/clustermanager/userdefinednetwork/controller.go
+    symbol: Controller
+    purpose: UserDefinedNetwork and ClusterUserDefinedNetwork lifecycle and NetworkAttachmentDefinition generation
+  - name: EndpointSlice Mirror
+    tier: cluster-manager
+    page: cluster-manager/endpointslicemirror-cluster.md
+    e2e_features: [NetworkSegmentation]
+    source: go-controller/pkg/clustermanager/endpointslicemirror/endpointslice_mirror_controller.go
+    symbol: Controller
+    purpose: Mirrors EndpointSlices for primary user defined networks
+  - name: DNS Name Resolver
+    tier: cluster-manager
+    page: cluster-manager/dnsnameresolver-cluster.md
+    source: go-controller/pkg/clustermanager/dnsnameresolver/controller.go
+    symbol: Controller
+    purpose: Manages DNSNameResolver objects for EgressFirewall DNS names
+  - name: Network Connect Cluster
+    tier: cluster-manager
+    page: cluster-manager/networkconnect-cluster.md
+    e2e_features: [NetworkConnect]
+    source: go-controller/pkg/clustermanager/networkconnect/controller.go
+    symbol: Controller
+    purpose: Subnet and tunnel key allocation for ClusterNetworkConnect
+  - name: Route Advertisements
+    tier: cluster-manager
+    page: cluster-manager/routeadvertisements-cluster.md
+    e2e_features: [RouteAdvertisements, RouteAdvertisementsDynamicUDN]
+    source: go-controller/pkg/clustermanager/routeadvertisements/controller.go
+    symbol: Controller
+    purpose: Generates FRRConfiguration objects from RouteAdvertisements
+  - name: Managed BGP
+    tier: cluster-manager
+    page: cluster-manager/managedbgp-cluster.md
+    source: go-controller/pkg/clustermanager/managedbgp/controller.go
+    symbol: Controller
+    purpose: Base FRRConfiguration and managed RouteAdvertisements for no-overlay networks with managed routing
+  - name: No-Overlay
+    tier: cluster-manager
+    page: cluster-manager/nooverlay-cluster.md
+    e2e_features: [NoOverlay]
+    source: go-controller/pkg/clustermanager/nooverlay/controller.go
+    symbol: Controller
+    purpose: Checks that a no-overlay default network is advertised and reports the result as events
+  - name: VTEP
+    tier: cluster-manager
+    page: cluster-manager/vtep-cluster.md
+    source: go-controller/pkg/clustermanager/vtep/controller.go
+    symbol: Controller
+    purpose: VTEP validation, Accepted condition and deletion protection
+  - name: Uplink Cluster
+    tier: cluster-manager
+    page: cluster-manager/uplink-cluster.md
+    e2e_features: [Uplink]
+    source: go-controller/pkg/clustermanager/uplink/controller.go
+    symbol: Controller
+    purpose: Uplink Ready and CUDN UplinksReady conditions, Uplink finalizer and stale UplinkState cleanup
+
+  # --- zone (ovnkube-controller) --------------------------------------------
+  - name: Default Network Controller
+    tier: zone
+    page: ovn-controller/default-network-controller.md
+    source: go-controller/pkg/ovn/default_network_controller.go
+    symbol: DefaultNetworkController
+    also:
+      - {source: go-controller/pkg/ovn/default_network_controller.go, symbol: defaultNetworkControllerEventHandler}
+      - {source: go-controller/pkg/ovn/base_network_controller.go, symbol: BaseNetworkController}
+      - {source: go-controller/pkg/ovn/base_network_controller.go, symbol: CommonNetworkControllerInfo}
+      - {source: go-controller/pkg/ovn/base_event_handler.go, symbol: baseNetworkControllerEventHandler}
+    purpose: Default network topology, pod logical ports and pod IPAM
+  - name: Services Controller
+    tier: zone
+    page: ovn-controller/services-controller.md
+    e2e_features: [Service]
+    source: go-controller/pkg/ovn/controller/services/services_controller.go
+    symbol: Controller
+    purpose: Service load balancing through OVN load balancers
+  - name: Admin Network Policy Controller
+    tier: zone
+    page: ovn-controller/adminnetworkpolicy-controller.md
+    e2e_features: [AdminNetworkPolicy, BaselineNetworkPolicy]
+    source: go-controller/pkg/ovn/controller/admin_network_policy/admin_network_policy_controller.go
+    symbol: Controller
+    purpose: AdminNetworkPolicy and BaselineAdminNetworkPolicy enforcement
+  - name: Network Policy Controller
+    tier: zone
+    page: ovn-controller/networkpolicy-controller.md
+    tests:
+      - go-controller/pkg/ovn/policy_test.go
+      - go-controller/pkg/ovn/policy_stale_test.go
+      - go-controller/pkg/ovn/gress_policy_test.go
+    e2e_features: [NetworkPolicy]
+    source: go-controller/pkg/ovn/base_network_controller_policy.go
+    symbol: addNetworkPolicy
+    purpose: Namespace-scoped NetworkPolicy enforcement through ACLs
+  - name: Egress Firewall Controller
+    tier: zone
+    page: ovn-controller/egressfirewall-controller.md
+    e2e_features: [EgressFirewall]
+    source: go-controller/pkg/ovn/controller/egressfirewall/egressfirewall.go
+    symbol: EFController
+    purpose: Namespace egress filtering through ACLs
+  - name: EgressQoS Controller
+    tier: zone
+    page: ovn-controller/egressqos-controller.md
+    e2e_features: [EgressQos]
+    source: go-controller/pkg/ovn/egressqos.go
+    symbol: initEgressQoSController
+    purpose: Turns each namespace's `default` EgressQoS into OVN QoS rows and source address sets
+  - name: Network QoS Controller
+    tier: zone
+    page: ovn-controller/networkqos-controller.md
+    e2e_features: [NetworkQos]
+    source: go-controller/pkg/ovn/controller/network_qos/network_qos_controller.go
+    symbol: Controller
+    purpose: DSCP marking and rate limiting through OVN QoS rows
+  - name: EgressIP Zone Controller
+    tier: zone
+    page: ovn-controller/egressip-zone-controller.md
+    e2e_features: [EgressIP]
+    source: go-controller/pkg/ovn/egressip.go
+    symbol: EgressIPController
+    purpose: EgressIP reroute policies and SNAT in the local zone
+  - name: EgressService Zone Controller
+    tier: zone
+    page: ovn-controller/egressservice-zone-controller.md
+    tests:
+      - go-controller/pkg/ovn/egressservices_test.go
+    e2e_features: [EgressService]
+    source: go-controller/pkg/ovn/controller/egressservice/egressservice_zone.go
+    symbol: Controller
+    purpose: EgressService reroute policies in the local zone
+  - name: Network Connect Controller
+    tier: zone
+    page: ovn-controller/networkconnect-controller.md
+    e2e_features: [NetworkConnect]
+    source: go-controller/pkg/ovn/controller/networkconnect/controller.go
+    symbol: Controller
+    purpose: Connect router, policies and routes for ClusterNetworkConnect
+  - name: APB Route Master Controller
+    tier: zone
+    page: ovn-controller/apbroute-master-controller.md
+    e2e_features: [ExternalGateway]
+    source: go-controller/pkg/ovn/controller/apbroute/master_controller.go
+    symbol: ExternalGatewayMasterController
+    purpose: AdminPolicyBasedExternalRoute routes in the northbound database
+  - name: Admin Policy Based External Route Controller
+    tier: zone
+    page: ovn-controller/apbroute-external-controller.md
+    e2e_features: [ExternalGateway]
+    source: go-controller/pkg/ovn/controller/apbroute/external_controller.go
+    symbol: externalPolicyManager
+    purpose: Policy, namespace and pod processing shared by the APB route controllers
+  - name: Unidling Controller
+    tier: zone
+    page: ovn-controller/unidling-controller.md
+    e2e_features: [Unidle]
+    source: go-controller/pkg/ovn/controller/unidling/unidle.go
+    symbol: unidlingController
+    also:
+      - {source: go-controller/pkg/ovn/controller/unidling/unidled_annotation_controller.go, symbol: unidledAtController}
+    purpose: Turns empty load balancer events into NeedPods events for idled services
+  - name: UDN Enabled Services Controller
+    tier: zone
+    page: ovn-controller/udnenabledsvc-controller.md
+    source: go-controller/pkg/ovn/controller/udnenabledsvc/udn_enabled_svc.go
+    symbol: Controller
+    purpose: Address set of default network services reachable from user defined networks
+  - name: Layer2 UDN Network Controller
+    tier: zone
+    page: ovn-controller/udn-layer2-network-controller.md
+    e2e_features: [NetworkSegmentation]
+    source: go-controller/pkg/ovn/layer2_user_defined_network_controller.go
+    symbol: Layer2UserDefinedNetworkController
+    also:
+      - {source: go-controller/pkg/ovn/layer2_user_defined_network_controller.go, symbol: layer2UserDefinedNetworkControllerEventHandler}
+      - {source: go-controller/pkg/ovn/base_secondary_layer2_network_controller.go, symbol: BaseLayer2UserDefinedNetworkController}
+      - {source: go-controller/pkg/ovn/base_network_controller.go, symbol: BaseUserDefinedNetworkController}
+    purpose: Layer2 topology for user defined networks
+  - name: Layer3 UDN Network Controller
+    tier: zone
+    page: ovn-controller/udn-layer3-network-controller.md
+    e2e_features: [NetworkSegmentation]
+    source: go-controller/pkg/ovn/layer3_user_defined_network_controller.go
+    symbol: Layer3UserDefinedNetworkController
+    also:
+      - {source: go-controller/pkg/ovn/layer3_user_defined_network_controller.go, symbol: Layer3UserDefinedNetworkControllerEventHandler}
+    purpose: Layer3 topology for user defined networks
+  - name: Localnet UDN Network Controller
+    tier: zone
+    page: ovn-controller/udn-localnet-network-controller.md
+    tests:
+      - go-controller/pkg/ovn/multihoming_test.go
+    e2e_features: [MultiHoming]
+    source: go-controller/pkg/ovn/localnet_user_defined_network_controller.go
+    symbol: LocalnetUserDefinedNetworkController
+    also:
+      - {source: go-controller/pkg/ovn/localnet_user_defined_network_controller.go, symbol: LocalnetUserDefinedNetworkControllerEventHandler}
+    purpose: Localnet topology for user defined networks
+  - name: Node Controller
+    tier: zone
+    page: ovn-controller/node-controller.md
+    source: go-controller/pkg/controllers/node/node_controller.go
+    symbol: NodeController
+    purpose: Shared Node watcher that fans each node event out to one reconcile per registered network; the cluster manager runs a second instance
+  - name: Route Import Controller
+    tier: zone
+    page: ovn-controller/routeimport-controller.md
+    e2e_features: [RouteAdvertisements]
+    source: go-controller/pkg/ovn/routeimport/route_import.go
+    symbol: controller
+    purpose: Imports BGP routes from the node routing tables into the gateway router
+  - name: UplinkState Controller
+    tier: zone
+    page: ovn-controller/uplinkstate-controller.md
+    e2e_features: [Uplink]
+    source: go-controller/pkg/ovn/uplink_state_controller.go
+    symbol: uplinkStateController
+    purpose: On a local UplinkState change, reconciles route import and gateway sync for the networks using the Uplink
+
+  # --- node (ovnkube-node) ---------------------------------------------------
+  - name: Default Node Network Controller
+    tier: node
+    page: node/default-node-network-controller.md
+    source: go-controller/pkg/node/default_node_network_controller.go
+    symbol: DefaultNodeNetworkController
+    also:
+      - {source: go-controller/pkg/node/default_node_network_controller.go, symbol: BaseNodeNetworkController}
+      - {source: go-controller/pkg/node/default_node_network_controller.go, symbol: CommonNodeNetworkControllerInfo}
+    purpose: Node gateway, management port and CNI server for the default network
+  - name: User Defined Node Network Controller
+    tier: node
+    page: node/userdefinednode-network-controller.md
+    e2e_features: [NetworkSegmentation, MultiHoming]
+    source: go-controller/pkg/node/user_defined_node_network_controller.go
+    symbol: UserDefinedNodeNetworkController
+    purpose: Node-side setup for user defined networks
+  - name: EgressIP Node Controller
+    tier: node
+    page: node/egressip-node-controller.md
+    e2e_features: [EgressIP]
+    source: go-controller/pkg/node/controllers/egressip/egressip.go
+    symbol: Controller
+    purpose: EgressIP addresses, routes and rules on secondary host networks
+  - name: EgressService Node Controller
+    tier: node
+    page: node/egressservice-node-controller.md
+    tests:
+      - go-controller/pkg/node/egress_service_test.go
+    e2e_features: [EgressService]
+    source: go-controller/pkg/node/controllers/egressservice/egressservice_node.go
+    symbol: Controller
+    purpose: nftables SNAT and routing rules for EgressService
+  - name: APB Route Node Controller
+    tier: node
+    page: node/apbroute-node-controller.md
+    e2e_features: [ExternalGateway]
+    source: go-controller/pkg/ovn/controller/apbroute/node_controller.go
+    symbol: ExternalGatewayNodeController
+    purpose: Conntrack cleanup for external gateway changes
+  - name: EVPN Node Controller
+    tier: node
+    page: node/evpn-node-controller.md
+    source: go-controller/pkg/node/controllers/evpn/evpn_node_controller.go
+    symbol: Controller
+    purpose: Linux bridges, VXLAN devices, SVIs and OVS ports for EVPN networks
+  - name: EVPN Pod Controller
+    tier: node
+    page: node/evpn-pod-controller.md
+    source: go-controller/pkg/node/controllers/evpn/evpn_pod_controller.go
+    symbol: reconcilePod
+    purpose: Static neighbour and FDB entries for local pods on EVPN networks
+  - name: Uplink Node Controller
+    tier: node
+    page: node/uplink-node-controller.md
+    e2e_features: [Uplink]
+    source: go-controller/pkg/node/uplink/controller.go
+    symbol: Controller
+    also:
+      - {source: go-controller/pkg/node/uplink_state_gateway_status_controller.go, symbol: UplinkStateGatewayStatusController}
+    purpose: Creates the local UplinkState, discovers the host interface and bridge, and reports gateway readiness
+  - name: DPU Node Controller
+    tier: node
+    page: node/dpu-node-controller.md
+    e2e_features: [DPU]
+    source: go-controller/pkg/node/controllers/dpu/dpu_controller.go
+    symbol: Controller
+    purpose: In DPU mode, plumbs VF representors into br-int for the pods of the host it serves
+  - name: MAC Binding Node Controller
+    tier: node
+    page: node/macbinding-node-controller.md
+    source: go-controller/pkg/node/controllers/macbinding/mac_binding_controller.go
+    symbol: MACBindingController
+    purpose: Mirrors MAC bindings between gateway routers when ARP and ND flooding is disabled for UDNs
+  - name: Management Port Device Controller
+    tier: node
+    page: node/mgmtportdevice-node-controller.md
+    source: go-controller/pkg/node/controllers/mgmtportdevice/mgmtportdevice.go
+    symbol: Controller
+    purpose: In DPU mode, re-plumbs a UDN management port representor when the host moves the device
+  - name: Hybrid Overlay Node Controller
+    tier: node
+    page: node/hybrid-overlay-node-controller.md
+    source: go-controller/hybrid-overlay/pkg/controller/ho_node_linux.go
+    symbol: HONodeController
+    also:
+      - {source: go-controller/hybrid-overlay/pkg/controller/node_linux.go, symbol: NodeController}
+      - {source: go-controller/hybrid-overlay/pkg/controller/ho_node_windows.go, symbol: NodeController}
+    purpose: br-ext, VXLAN port and flows towards hybrid overlay nodes
+
+  # --- network manager -------------------------------------------------------
+  - name: NAD Controller
+    tier: network-manager
+    page: networkmanager/nad-controller.md
+    source: go-controller/pkg/networkmanager/nad_controller.go
+    symbol: nadController
+    also:
+      - {source: go-controller/pkg/networkmanager/pod_tracker.go, symbol: PodTrackerController}
+      - {source: go-controller/pkg/networkmanager/egressip_tracker.go, symbol: EgressIPTrackerController}
+    purpose: Turns NetworkAttachmentDefinitions into network configurations
+  - name: Network Controller
+    tier: network-manager
+    page: networkmanager/network-controller.md
+    source: go-controller/pkg/networkmanager/network_controller.go
+    symbol: networkController
+    also:
+      - {source: go-controller/pkg/networkmanager/network_controller.go, symbol: networkControllerState}
+    purpose: Starts, reconciles and stops the per-network controllers
+
+# Controller types in the code that have no page of their own, and why.
+#   kind - what the type is, so that consumers such as the ontology can decide
+#          whether to model it: reconciler (watches and reconciles objects),
+#          helper (owns host state on behalf of other controllers), wiring
+#          (starts other controllers), client, database-model
+not_documented:
+  - {source: go-controller/pkg/controllermanager/controller_manager.go, symbol: ControllerManager, kind: wiring, reason: "Process wiring that starts the zone controllers, not a reconciler"}
+  - {source: go-controller/pkg/controllermanager/node_controller_manager.go, symbol: NodeControllerManager, kind: wiring, reason: "Process wiring that starts the node controllers, not a reconciler"}
+  - {source: go-controller/pkg/csrapprover/approver.go, symbol: OVNKubeCSRController, kind: reconciler, reason: "Approves node certificate requests and touches no network state; covered for users by docs/features/infrastructure-security-controls/node-identity.md"}
+  - {source: go-controller/pkg/node/iprulemanager/ip_rule_manager.go, symbol: Controller, kind: helper, reason: "Node helper that owns ip rules for other controllers"}
+  - {source: go-controller/pkg/node/linkmanager/link_network_manager.go, symbol: Controller, kind: helper, reason: "Node helper that owns link addresses for other controllers"}
+  - {source: go-controller/pkg/node/managementport/port_linux.go, symbol: managementPortController, kind: helper, reason: "Part of the default node network controller"}
+  - {source: go-controller/pkg/node/managementport/port_udn_linux.go, symbol: UDNManagementPortController, kind: helper, reason: "Part of the user defined node network controller"}
+  - {source: go-controller/pkg/node/netlinkdevicemanager/controller.go, symbol: Controller, kind: helper, reason: "Node helper that owns netlink devices for other controllers"}
+  - {source: go-controller/pkg/node/nftelementmanager/nft_element_manager.go, symbol: Controller, kind: helper, reason: "Node helper that owns nftables set elements for other controllers"}
+  - {source: go-controller/pkg/node/routemanager/route_manager.go, symbol: Controller, kind: helper, reason: "Node helper that owns routes for other controllers"}
+  - {source: go-controller/pkg/node/vrfmanager/vrf_manager.go, symbol: Controller, kind: helper, reason: "Node helper that owns VRF devices for other controllers"}
+  - {source: go-controller/pkg/sbdb/controller_event.go, symbol: ControllerEvent, kind: database-model, reason: "Southbound database model, not a controller"}
+  - {source: go-controller/pkg/util/kube.go, symbol: OVNKubeControllerClientset, kind: client, reason: "Client set, not a controller"}
+  - {source: go-controller/pkg/vswitchd/controller.go, symbol: Controller, kind: database-model, reason: "Open vSwitch database model, not a controller"}

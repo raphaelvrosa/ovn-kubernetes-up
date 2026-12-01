@@ -7,14 +7,6 @@
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Manages User Defined Network (UDN) and Cluster User Defined Network (CUDN) Custom Resource lifecycle and creates NetworkAttachmentDefinition (NAD) manifests for secondary networks with Layer2, Layer3, or Localnet topology.
@@ -35,7 +27,7 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 - Manager: `go-controller/pkg/clustermanager/user_defined_network_cluster_manager.go` (163 lines)
 - Tests: `go-controller/pkg/clustermanager/userdefinednetwork/controller_test.go`
 
-**Metrics Endpoint**: `:9109/metrics`
+**Metrics Endpoint**: address given with `--metrics-bind-address` (no built-in default); `<node IP>:9411` when started by `ovnkube.sh ovn-cluster-manager` (helm deployment; the port is fixed in the script)
 
 ---
 
@@ -1357,67 +1349,33 @@ udnCfg := &controller.ControllerConfig[userdefinednetworkv1.UserDefinedNetwork]{
 
 ## Metrics
 
-All metrics exposed on `:9109/metrics`:
+Served on the cluster manager metrics endpoint (see [Overview](#overview)). Defined in `go-controller/pkg/metrics/cluster_manager.go`:
 
-### UDN/CUDN Count Metrics
-
-```go
-// ovnkube_cluster_manager_udn_count - Number of UserDefinedNetworks by role and topology
-// Labels: role (Primary/Secondary), topology (Layer2/Layer3)
-metricUDNCount.WithLabelValues("Secondary", "Layer2").Inc()
-metricUDNCount.WithLabelValues("Secondary", "Layer3").Inc()
-
-// ovnkube_cluster_manager_cudn_count - Number of ClusterUserDefinedNetworks by role and topology
-// Labels: role (Primary/Secondary), topology (Layer2/Layer3/Localnet)
-metricCUDNCount.WithLabelValues("Primary", "Layer3").Inc()
-metricCUDNCount.WithLabelValues("Secondary", "Localnet").Inc()
-```
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `ovnkube_clustermanager_user_defined_networks` | Gauge | `role`, `topology` | Total number of UserDefinedNetworks in the cluster |
+| `ovnkube_clustermanager_cluster_user_defined_networks` | Gauge | `role`, `topology`, `transport` | Total number of ClusterUserDefinedNetworks in the cluster |
+| `ovnkube_clustermanager_cluster_user_defined_network_condition` | Gauge | `name`, `condition`, `status` | Status condition of ClusterUserDefinedNetwork resources (1 for the active status, 0 otherwise) |
+| `ovnkube_clustermanager_udn_nodes_rendered` | Gauge | `network_name` | Number of nodes on which a UDN/CUDN is currently rendered (set with `metrics.SetDynamicUDNNodeCount`; only with dynamic UDN allocation enabled) |
+| `ovnkube_clustermanager_udn_update_node_annotation_duration_seconds` | Histogram | | Only with `--metrics-enable-scale` |
+| `ovnkube_clustermanager_udn_nad_sync_duration_seconds` | Histogram | | Only with `--metrics-enable-scale` |
 
 **Example Queries**:
 ```promql
-# Total UDNs
-sum(ovnkube_cluster_manager_udn_count)
+# Total UDNs / CUDNs
+sum(ovnkube_clustermanager_user_defined_networks)
+sum(ovnkube_clustermanager_cluster_user_defined_networks)
 
-# Total CUDNs
-sum(ovnkube_cluster_manager_cudn_count)
-
-# Layer2 networks
-sum(ovnkube_cluster_manager_udn_count{topology="Layer2"})
-sum(ovnkube_cluster_manager_cudn_count{topology="Layer2"})
-
-# Primary networks
-sum(ovnkube_cluster_manager_cudn_count{role="Primary"})
-```
-
-### Dynamic UDN Node Count Metrics
-
-```go
-// ovnkube_cluster_manager_dynamic_udn_node_count - Number of nodes with a CUDN/UDN active
-// Label: network_name
-metrics.SetDynamicUDNNodeCount(util.GenerateCUDNNetworkName(cudn.Name), float64(nodeCount))
-metrics.DeleteDynamicUDNNodeCount(util.GenerateCUDNNetworkName(cudn.Name))
-```
-
-**Example Queries**:
-```promql
 # Nodes per network
-ovnkube_cluster_manager_dynamic_udn_node_count
-
-# Max nodes for any network
-max(ovnkube_cluster_manager_dynamic_udn_node_count)
+ovnkube_clustermanager_udn_nodes_rendered
 ```
 
-### Common Controller Metrics
+### Work Queue Metrics
+
+The controllers are named `user-defined-network-controller` and `cluster-user-defined-network-controller`, which are also their work queue names. The cluster manager registers the client-go work queue metrics with the `ovnkube_clustermanager_workqueue_` prefix (`go-controller/pkg/metrics/workqueue.go`), labelled with the queue `name`, and only when scale metrics are enabled (`--metrics-enable-scale`).
 
 ```promql
-# Reconciliation latency
-histogram_quantile(0.99, rate(controller_reconcile_duration_seconds_bucket{controller="user-defined-network-controller"}[5m]))
-
-# Reconciliation error rate
-rate(controller_reconcile_errors_total{controller="user-defined-network-controller"}[5m])
-
-# Work queue depth
-controller_queue_depth{controller="user-defined-network-controller"}
+ovnkube_clustermanager_workqueue_depth{name="user-defined-network-controller"}
 ```
 
 ---
@@ -1841,7 +1799,8 @@ spec:
     subnets:
     - "10.100.0.0/16"
     mtu: 1400
-    ipamLifecycle: Persistent  # or Ephemeral
+    ipam:
+      lifecycle: Persistent  # the only allowed value; omit for non-persistent IPs
 ```
 
 **Status**:
@@ -1877,13 +1836,13 @@ spec:
     layer3:
       role: Primary
       subnets:
-      - "10.200.0.0/16"
+      - cidr: "10.200.0.0/16"
     evpn:  # Only if transport: EVPN
       vtep: vtep-east
-      macVRF:  # For Layer2
-        vni: 10000
-      ipVRF:  # For Layer3
+      ipVRF:  # Required for Layer3
         vni: 20000
+      # macVRF:  # Required for Layer2, forbidden for Layer3
+      #   vni: 10000
 ```
 
 **Status**:
@@ -2181,11 +2140,12 @@ func (c *Controller) ReconcileVTEP(vtepName string) error {
 ### Unit Tests
 
 ```bash
+# Run from go-controller/
 # Run all UDN controller tests
-make test GINKGO_FOCUS="User Defined Network Controller"
+go test ./pkg/clustermanager/userdefinednetwork/ -ginkgo.focus="User Defined Network Controller"
 
 # Run specific test
-make test GINKGO_FOCUS="should create NAD for UDN"
+go test ./pkg/clustermanager/userdefinednetwork/ -ginkgo.focus="should create NAD successfully"
 ```
 
 **Test Coverage**:
@@ -2202,23 +2162,22 @@ make test GINKGO_FOCUS="should create NAD for UDN"
 ### E2E Tests
 
 ```bash
-# Run E2E tests for UDN
-make test-e2e GINKGO_FOCUS="UserDefinedNetwork"
+# Run from test/ against a KIND cluster
+# Run E2E tests for UDN (the focus also matches the CUDN CRD controller tests)
+make control-plane WHAT="Network Segmentation UserDefinedNetwork CRD Controller"
 
 # Run E2E tests for CUDN
-make test-e2e GINKGO_FOCUS="ClusterUserDefinedNetwork"
+make control-plane WHAT="Network Segmentation ClusterUserDefinedNetwork CRD Controller"
 
 # Run E2E tests for EVPN
-make test-e2e GINKGO_FOCUS="EVPN"
+make control-plane WHAT="EVPN"
 ```
 
 **Test Scenarios**:
-- Create UDN → verify NAD created → verify pod connectivity
-- Create CUDN → verify NADs in selected namespaces → verify cross-namespace connectivity
+- Create UDN → verify NAD created according to spec
+- Create CUDN → verify NADs in each target namespace and active namespaces reported
 - Update CUDN NamespaceSelector → verify NADs added/removed
 - Delete UDN with running pods → verify deletion blocked → delete pods → verify UDN deleted
-- Create EVPN CUDN → verify VID allocation → verify VID recovery on restart
-- Create EVPN CUDN before VTEP → verify status VTEPNotFound → create VTEP → verify NADs created
 
 ### Manual Testing
 
@@ -2240,7 +2199,7 @@ spec:
 EOF
 
 # Verify NAD created
-kubectl get nad my-l2-network -n default
+kubectl get net-attach-def my-l2-network -n default
 
 # Create pod using the network
 cat <<EOF | kubectl apply -f -
@@ -2282,12 +2241,12 @@ spec:
     layer3:
       role: Secondary
       subnets:
-      - "10.200.0.0/16"
+      - cidr: "10.200.0.0/16"
 EOF
 
 # Verify NADs created in selected namespaces
-kubectl get nad backend-network -n tenant-a
-kubectl get nad backend-network -n tenant-b
+kubectl get net-attach-def backend-network -n tenant-a
+kubectl get net-attach-def backend-network -n tenant-b
 
 # Verify CUDN status
 kubectl describe cudn backend-network
@@ -2302,8 +2261,8 @@ kind: VTEP
 metadata:
   name: vtep-east
 spec:
-  vtepIP: "192.168.1.1"
-  localIP: "192.168.1.10"
+  cidrs:
+  - "192.168.1.0/24"
 EOF
 
 # Create EVPN CUDN
@@ -2329,13 +2288,13 @@ spec:
         vni: 10000
 EOF
 
-# Check logs for VID allocation
+# Check logs for VID allocation (logged at verbosity 4)
 kubectl logs -n ovn-kubernetes ovnkube-control-plane-<pod> -c ovnkube-cluster-manager | grep "Allocated VID"
 
-# Should see: "Allocated VID for MAC-VRF network=evpn-network vid=<number>"
+# Should see: "Allocated VID for MAC-VRF" network="cluster_udn_evpn-network" vid=<number>
 
 # Verify NAD has VID in config
-kubectl get nad evpn-network -n <evpn-enabled-namespace> -o jsonpath='{.spec.config}' | jq '.evpn.macVRF.vlanID'
+kubectl get net-attach-def evpn-network -n <evpn-enabled-namespace> -o jsonpath='{.spec.config}' | jq '.evpn.macVRF.vid'
 ```
 
 ---
@@ -2374,4 +2333,4 @@ kubectl get nad evpn-network -n <evpn-enabled-namespace> -o jsonpath='{.spec.con
 
 **Next**: [EndpointSlice Mirror Controller](endpointslicemirror-cluster.md) (Week 5-6)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

@@ -7,14 +7,6 @@
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Manages inter-UDN connectivity by discovering selected networks, allocating connect subnets, and coordinating tunnel ID allocation for ClusterNetworkConnect resources.
@@ -34,7 +26,7 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 - Hybrid Allocator: `go-controller/pkg/clustermanager/networkconnect/hybrid_connect_subnet_allocator.go` (`HybridConnectSubnetAllocator`, `NewHybridConnectSubnetAllocator`)
 - Tests: `go-controller/pkg/clustermanager/networkconnect/controller_test.go`
 
-**Metrics Endpoint**: :9109/metrics
+**Metrics Endpoint**: address given with `--metrics-bind-address` (no built-in default); `<node IP>:9411` when started by `ovnkube.sh ovn-cluster-manager` (helm deployment; the port is fixed in the script)
 
 ---
 
@@ -677,8 +669,6 @@ If the feature is disabled, this command will return "not found".
 
 **Location**: `go-controller/pkg/clustermanager/networkconnect/controller_test.go`
 
-**Coverage**: Not measured (integration-focused testing)
-
 **Key Test Scenarios**:
 
 1. **CNC Creation and Subnet Allocation**
@@ -707,29 +697,23 @@ If the feature is disabled, this command will return "not found".
 - "CNC ignores secondary network NADs"
 - "initialSync correctly restores tunnel IDs and subnet allocations after restart"
 
-### Integration Tests
-
-**OVSDB Harness Usage**: No (cluster-level controller, no NBDB access)
-
-**Test Files**: None (relies on unit tests and E2E tests)
-
 ### E2E Tests
 
 **Test Files**: `test/e2e/cluster_network_connect.go`
 
 **Scenarios Covered**:
-- Create CNC selecting Layer3 CUDNs, verify connectivity
-- Create CNC selecting Layer2 Primary UDNs, verify connectivity
-- Update NAD labels, verify CNC subnet allocation changes
-- Delete CNC, verify subnets and tunnel IDs are released
+- Create CNC selecting Layer3 and Layer2 primary CUDNs and UDNs, verify annotations and cross-network pod and service connectivity
+- Update CUDN or namespace labels, verify the CNC's selected networks change
+- Delete and recreate CNC, verify a tunnel ID is allocated again
 
 **Running Tests**:
 ```bash
+# Run from test/ against a KIND cluster
 # Run all Network Connect tests
-make test-e2e GINKGO_FOCUS="Network Connect"
+make control-plane WHAT="ClusterNetworkConnect"
 
-# Run specific test
-make test-e2e GINKGO_FOCUS="ClusterNetworkConnect subnet allocation"
+# Run the cluster manager controller tests only
+make control-plane WHAT="ClusterNetworkConnect ClusterManagerController"
 ```
 
 ---
@@ -1036,28 +1020,7 @@ kubectl logs -n ovn-kubernetes ovnkube-control-plane-xxx -c ovnkube-cluster-mana
 
 ### Prometheus Metrics
 
-| Metric | Type | Description |
-|--------|------|-------------|
-| `ovnkube_cluster_manager_network_connect_cnc_count` | Gauge | Number of ClusterNetworkConnect resources |
-| `ovnkube_cluster_manager_network_connect_allocated_subnets` | Gauge | Number of allocated connect subnets |
-| `ovnkube_cluster_manager_network_connect_allocated_tunnel_ids` | Gauge | Number of allocated tunnel IDs |
-| `ovnkube_cluster_manager_network_connect_reconcile_duration_seconds` | Histogram | CNC reconciliation latency |
-| `ovnkube_cluster_manager_network_connect_reconcile_errors_total` | Counter | CNC reconciliation error count |
-
-**Example Query**:
-```promql
-# Average reconciliation latency over 5 minutes
-rate(ovnkube_cluster_manager_network_connect_reconcile_duration_seconds_sum[5m])
-/
-rate(ovnkube_cluster_manager_network_connect_reconcile_duration_seconds_count[5m])
-
-# Error rate
-rate(ovnkube_cluster_manager_network_connect_reconcile_errors_total[5m])
-
-# Subnet utilization
-ovnkube_cluster_manager_network_connect_allocated_subnets /
-ovnkube_cluster_manager_network_connect_total_subnet_capacity * 100
-```
+The controller defines no metrics of its own (`go-controller/pkg/metrics/cluster_manager.go` has no ClusterNetworkConnect metrics). Use the `ClusterNetworkConnect` status conditions and the cluster manager logs to observe it.
 
 ### Logs
 
@@ -1196,9 +1159,9 @@ kubectl get pods -n ovn-kubernetes -l app=ovnkube-control-plane
 # Check cluster-manager logs (Network Connect specific)
 kubectl logs -n ovn-kubernetes ovnkube-control-plane-xxx -c ovnkube-cluster-manager --tail=100 | grep -i "network connect"
 
-# Check cluster-manager metrics
-kubectl port-forward -n ovn-kubernetes ovnkube-control-plane-xxx 9109
-curl localhost:9109/metrics | grep ovnkube_cluster_manager_network_connect
+# Cluster-manager metrics are served on <node IP>:9411 (`ovnkube.sh ovn-cluster-manager`);
+# there are no ClusterNetworkConnect-specific metrics
+curl -s http://<node IP>:9411/metrics | grep ovnkube_clustermanager
 ```
 
 **Check CNC State**:
@@ -1583,4 +1546,4 @@ spec:
 
 **Feedback**: [ovn-kubernetes/issues](https://github.com/ovn-org/ovn-kubernetes/issues)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

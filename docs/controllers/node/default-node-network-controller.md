@@ -32,7 +32,7 @@ The **Default Node Network Controller** is the primary node-level controller res
 | **Deployment** | DaemonSet (1 per node) |
 | **Scope** | Node-local (configures local interfaces, OVS, management port) |
 | **Sub-Controllers** | EgressIP Node, EgressService Node, APB Route Node |
-| **Metrics Port** | 9107 |
+| **Metrics Port** | Set with `--metrics-bind-address` (no built-in default); `<node IP>:9410` in the helm deployment (`ovnkube.sh ovnkube-controller-with-node` / `ovn-node`); OVN/OVS metrics on `--ovn-metrics-bind-address` (`<node IP>:9476`, `OVN_METRICS_BIND_PORT`) |
 | **CNI Socket** | `/var/run/ovn-kubernetes/cni/ovn-cni-server.sock` |
 
 ---
@@ -339,6 +339,7 @@ ip route add 10.96.0.0/12 via 10.244.0.1 dev ovn-k8s-mp0
 apiVersion: v1
 kind: Node
 metadata:
+  name: worker-1
   annotations:
     k8s.ovn.org/management-port/default: |
       {
@@ -985,23 +986,19 @@ args:
 **Test Scenarios**:
 
 1. **Node Initialization**
-2. **Management Port Creation**
-3. **Gateway Setup**
-4. **CNI ADD/DEL**
-5. **Conntrack Cleanup**
+2. **Conntrack Cleanup**
 
 **Running Tests**:
 ```bash
-# All node controller tests
-make test GINKGO_FOCUS="Default Node Network Controller"
+# All tests of the node package
+cd go-controller
+make check PKGS=./pkg/node
 
-# Specific test
-go test -v ./go-controller/pkg/node -run TestDefaultNodeNetworkController
+# Specific specs
+go test -v ./pkg/node/ -ginkgo.focus="Node Operations"
 ```
 
-### Integration Tests
-
-**Manual Testing**:
+### Manual Testing
 
 1. **Verify Management Port**:
    ```bash
@@ -1016,7 +1013,7 @@ go test -v ./go-controller/pkg/node -run TestDefaultNodeNetworkController
    # Check routes
    ip route show dev ovn-k8s-mp0
    # 10.244.0.0/24 dev ovn-k8s-mp0 proto kernel scope link src 10.244.0.2
-   # 10.96.0.0/12 via 10.244.0.1 dev ovn-k8s-mp0
+   # 10.244.0.0/16 via 10.244.0.1 dev ovn-k8s-mp0
    ```
 
 2. **Verify OVS Configuration**:
@@ -1041,8 +1038,8 @@ go test -v ./go-controller/pkg/node -run TestDefaultNodeNetworkController
    # Create test pod
    kubectl run test-pod --image=nginx
 
-   # Check veth pair created
-   ovs-vsctl show | grep -A3 "Port.*test-pod"
+   # Check veth pair created (the OVS interface carries the pod as iface-id)
+   ovs-vsctl --columns=name,external_ids find Interface external_ids:iface-id=default_test-pod
 
    # Check pod networking
    kubectl exec test-pod -- ip addr show eth0
@@ -1056,7 +1053,7 @@ go test -v ./go-controller/pkg/node -run TestDefaultNodeNetworkController
    kubectl delete pod test-pod
 
    # Verify port removed from OVS
-   ovs-vsctl show | grep test-pod  # Should be empty
+   ovs-vsctl --columns=name find Interface external_ids:iface-id=default_test-pod  # Should be empty
    ```
 
 5. **Verify Gateway**:
@@ -1065,8 +1062,8 @@ go test -v ./go-controller/pkg/node -run TestDefaultNodeNetworkController
    ovs-vsctl show | grep -A5 "Bridge br-ex"
 
    # Check physical NIC attached
-   ip link show eth0 | grep master
-   # master br-ex
+   ovs-vsctl port-to-br eth0
+   # br-ex
 
    # Test external connectivity from pod
    kubectl run test-pod --image=nginx
@@ -1076,19 +1073,17 @@ go test -v ./go-controller/pkg/node -run TestDefaultNodeNetworkController
 6. **Verify PMTUD Rules**:
    ```bash
    # Check nftables sets
-   nft list set ip ovn-kubernetes remote_node_ips_v4
-   # set remote_node_ips_v4 {
+   nft list set inet ovn-kubernetes remote-node-ips-v4
+   # set remote-node-ips-v4 {
    #   type ipv4_addr
    #   elements = { 192.168.1.11, 192.168.1.12 }
    # }
 
    # Check ICMP drop rules
-   nft list chain ip ovn-kubernetes icmp_drop
+   nft list chain inet ovn-kubernetes no-pmtud
    ```
 
-### E2E Tests
-
-**Connectivity Tests**:
+### Manual Connectivity Checks
 ```bash
 # Pod-to-pod (same node)
 kubectl run pod1 --image=nginx
@@ -1110,44 +1105,19 @@ kubectl exec pod1 -- curl -I https://www.google.com
 
 ### Prometheus Metrics
 
-**Metric Endpoint**: `http://<node-ip>:9107/metrics`
+**Metric Endpoint**: `http://<node-ip>:9410/metrics` in the helm deployment (`--metrics-bind-address`; no built-in default). OVN and OVS metrics (`ovn_*`, `ovs_*`) are served separately on `--ovn-metrics-bind-address` (`<node-ip>:9476`).
 
-**Node-Level Metrics**:
-```
-# CNI operation metrics
-cni_request_duration_seconds{operation="add"} 0.05
-cni_request_duration_seconds{operation="del"} 0.02
-cni_requests_total{operation="add",result="success"} 142
-cni_requests_total{operation="add",result="failure"} 2
+**Node-Level Metrics** (`go-controller/pkg/metrics/node.go`):
 
-# Management port metrics
-management_port_setup_duration_seconds 1.2
-management_port_ready{status="true"} 1
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `ovnkube_node_cni_request_duration_seconds` | Histogram | `command`, `err` | Duration of CNI server requests |
+| `ovnkube_node_ready_duration_seconds` | Gauge | | Duration for the node to get to ready state |
+| `ovnkube_node_nodeport_enabled` | Gauge | | Whether node port is enabled on this node (1) or not (0) |
+| `ovnkube_node_logfile_size_bytes` | Gauge | `logfile_name` | Size of the ovnkube log file on the node |
+| `ovnkube_node_build_info` | Gauge | | Constant 1, labelled with build information |
 
-# Gateway metrics
-gateway_ready{status="true"} 1
-gateway_flows_programmed 156
-
-# OVS metrics
-ovs_flows_total{bridge="br-int"} 1247
-ovs_ports_total{bridge="br-int"} 15
-ovs_ports_total{bridge="br-ex"} 2
-```
-
-**Sub-Controller Metrics** (from sub-controllers):
-```
-# EgressIP node controller
-egressip_assignments_total 3
-egressip_interface_configured{ip="192.168.1.100"} 1
-
-# EgressService node controller
-egressservice_rules_total 5
-egressservice_snat_active{service="default/web"} 1
-
-# APB Route node controller
-apbroute_routes_total 7
-apbroute_gateway_reachable{gateway="192.168.2.1"} 1
-```
+The EgressIP, EgressService and APB route node sub-controllers define no metrics of their own.
 
 ### Logs
 
@@ -1736,4 +1706,4 @@ func (nc *DefaultNodeNetworkController) Start(ctx context.Context) (err error) {
 - **Next**: [User Defined Node Network Controller](userdefinednode-network-controller.md)
 - **Up**: [Node-Level Controllers](../index.md#node-level-controllers-ovnkube-node)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

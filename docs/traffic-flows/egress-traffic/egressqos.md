@@ -1,7 +1,6 @@
 # EgressQoS Traffic Flow
 
-> **Last Updated**: 2026-04-20
-> **Architecture Mode**: Interconnect Mode (Distributed)
+> **Architecture Mode**: Interconnect (one zone per node)
 > **Purpose**: Document EgressQoS DSCP marking and QoS enforcement
 
 ---
@@ -12,10 +11,10 @@ EgressQoS applies Quality of Service (QoS) marking to egress traffic from pods. 
 
 **Key Concepts**:
 - **DSCP Marking**: Set IP DSCP field (6-bit value, 0-63)
-- **Namespace-Scoped**: One EgressQoS per namespace
-- **Pod Selector**: Apply QoS to specific pods
-- **Priority-Based**: Rules evaluated in priority order
-- **External QoS**: DSCP honored by external routers/switches for traffic shaping
+- **Namespace-Scoped**: One EgressQoS per namespace, which must be named `default`
+- **Pod Selector**: Apply QoS to specific pods (an empty selector matches all pods of the namespace)
+- **Priority-Based**: The first matching rule in `spec.egress` wins
+- **Marking only**: OVN only sets the DSCP field; any prioritization is done by devices outside the cluster
 
 ---
 
@@ -55,7 +54,7 @@ spec:
 **Rule Fields**:
 - **dscp**: DSCP value to set (0-63)
 - **dstCIDR** (optional): Destination CIDR to match
-- **podSelector**: Pods to apply QoS marking
+- **podSelector** (optional): Pods to apply QoS marking; all pods of the namespace when omitted
 
 **Common DSCP Values**:
 
@@ -129,8 +128,9 @@ kubectl apply -f egressqos.yaml -n backend
 
 **Step 1.2**: API server validates CR
 
-- **Validation**: Only one EgressQoS per namespace
+- **Name**: the CRD schema only accepts `metadata.name: default`, which limits a namespace to one EgressQoS
 - **DSCP range check**: 0-63
+- **dstCIDR**: must be a valid CIDR (`format: cidr`)
 
 ```bash
 # Check EgressQoS
@@ -320,13 +320,16 @@ func (oc *DefaultNetworkController) addEgressQoS(eqObj *egressqosapi.EgressQoS) 
 
 `egressQoSSwitches` returns every logical switch in the zone's NBDB except the join, transit and external switches, so the same QoS rows are referenced from each local node switch. When a node switch appears later, `syncEgressQoSNode` attaches the existing QoS rows to it.
 
+After each sync the controller sets a condition of type `Ready-In-Zone-<node-name>` on the EgressQoS, with reason `SetupSucceeded` or `SetupFailed`.
+
 **Step 5.2**: NBDB QoS state
 
 ```bash
 # Show EgressQoS rows for the namespace
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl find QoS external_ids:\"k8s.ovn.org/owner-type\"=EgressQoS external_ids:\"k8s.ovn.org/name\"=backend
 
+# Abridged output
 # QoS 1: VoIP (dscp=46)
 _uuid               : qos1-uuid
 action              : {dscp=46}
@@ -353,115 +356,26 @@ priority            : 998
 
 ## Packet Flow with EgressQoS
 
-### Scenario: VoIP Pod Accesses External Destination
+The QoS rows are `to-lport` rules on the node switch, so they are evaluated in the switch egress pipeline for every packet the switch delivers to one of its ports, including the port towards the cluster router. A packet is marked when its source IP is in the rule's address set and its destination matches the rule; the rule does not distinguish cluster-internal from external destinations, only `dstCIDR` does.
 
-**VoIP pod sends egress traffic**:
+Example: pod `voip-pod` (`10.128.0.10`, label `app=voip`) sends to `198.51.100.50`.
 
-```bash
-# From VoIP pod (app=voip label)
-kubectl exec -n backend voip-pod -- curl http://198.51.100.50
-```
+| Step | Where | DSCP | Comment |
+|------|-------|------|---------|
+| 1 | Pod | 0 | Pod sends with its own DSCP (0 here) |
+| 2 | Node switch, egress QoS stage | **46** | Priority 1000 rule matches: `ip4.src` in `$<as-1>`, `ip4.dst` in `198.51.100.0/24` |
+| 3 | Cluster router, gateway router or host, SNAT | 46 | Normal egress path of the pod; nothing on it rewrites DSCP |
+| 4 | Node egress interface | 46 | Visible to the external network |
 
-**Packet Flow Table**:
+Return traffic is not modified: its source IP is not in the address set.
 
-| Step | Where | srcIP:port | dstIP:port | DSCP | Comment |
-|------|-------|------------|------------|------|---------|
-| 1 | Pod netns | 10.128.0.10:54321 | 198.51.100.50:80 | 0 | Pod sends (default DSCP) |
-| 2 | OVS br-int | 10.128.0.10:54321 | 198.51.100.50:80 | 0 | Enter switch |
-| 3 | Node switch (QoS table) | 10.128.0.10:54321 | 198.51.100.50:80 | 0 | **Evaluate QoS rules** |
-| 4 | QoS priority=1000 | 10.128.0.10:54321 | 198.51.100.50:80 | **46** | **Match! Set DSCP=46** |
-| 5 | Node switch (routing) | 10.128.0.10:54321 | 198.51.100.50:80 | 46 | Route to GR |
-| 6 | Gateway router (SNAT) | <SNAT IP>:12345 | 198.51.100.50:80 | 46 | SNAT (DSCP preserved) |
-| 7 | eth0 | <SNAT IP>:12345 | 198.51.100.50:80 | 46 | Exit node |
-| 8 | External network | <SNAT IP>:12345 | 198.51.100.50:80 | 46 | **DSCP=46 (EF) visible** |
+`syncEgressQoS` deletes and re-creates the namespace's QoS rows on every EgressQoS event, so packets can go unmarked for a short time while an EgressQoS is being updated.
 
-**Key Observations**:
-- **Step 4**: QoS rule matched, DSCP set to 46 (EF - Expedited Forwarding)
-- **DSCP preserved**: Through SNAT and external routing
-- **External network sees**: DSCP=46, can prioritize traffic
-
----
-
-## SBDB Logical Flows
-
-### QoS Flows on Node Switch
+To see the logical flows generated from the QoS rows (the stage name and table number depend on the OVN version):
 
 ```bash
-# Show QoS flows on node switch
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-sbctl lflow-list node1 | grep "ls_out_qos"
-
-# VoIP QoS (priority=1000, dscp=46)
-table=6(ls_out_qos_mark), priority=1000, match=((ip4.dst == 198.51.100.0/24) && ip4.src == $<as-1>),
-    action=(ip.dscp = 46; next;)
-
-# Video QoS (priority=999, dscp=34)
-table=6(ls_out_qos_mark), priority=999, match=((ip4.dst == 0.0.0.0/0) && ip4.src == $<as-2>),
-    action=(ip.dscp = 34; next;)
-
-# Backup QoS (priority=998, dscp=8)
-table=6(ls_out_qos_mark), priority=998, match=((ip4.dst == 0.0.0.0/0 || ip6.dst == ::/0) && ip4.src == $<as-3>),
-    action=(ip.dscp = 8; next;)
-```
-
-**Flow Breakdown**:
-- **table=6**: `ls_out_qos_mark` (Logical Switch Egress QoS Mark)
-- **priority**: same as the NBDB QoS priority
-- **match**: Destination + pod source address set
-- **action**: `ip.dscp = <value>; next;` - Set DSCP and continue
-
----
-
-## OpenFlow Rules in OVS
-
-### QoS OpenFlow Table
-
-```bash
-# Show OpenFlow flows for QoS on node1
-ovs-ofctl dump-flows br-int table=6 | grep "set_field.*ip_dscp"
-
-# VoIP QoS (dscp=46)
-table=6, priority=1000, ip,nw_src=10.128.0.10,nw_dst=198.51.100.0/24
-    actions=set_field:46->ip_dscp,resubmit(,7)
-
-# Video QoS (dscp=34)
-table=6, priority=999, ip,nw_src=10.128.0.20
-    actions=set_field:34->ip_dscp,resubmit(,7)
-```
-
-**OpenFlow Actions**:
-- **set_field:46->ip_dscp**: Set DSCP field to 46
-- **resubmit(,7)**: Continue to next table
-
----
-
-## DSCP Preservation
-
-### DSCP Through SNAT
-
-**DSCP is preserved through SNAT**:
-
-```
-Pod sends:        srcIP=10.128.0.10, DSCP=0
-  ↓
-QoS marks:        srcIP=10.128.0.10, DSCP=46
-  ↓
-SNAT:             srcIP=<node/egressip>, DSCP=46 (preserved)
-  ↓
-External sees:    srcIP=<node/egressip>, DSCP=46
-```
-
-**Implementation**: OVN preserves DSCP through NAT transformations.
-
-### DSCP in Return Traffic
-
-**Return traffic DSCP is independent**:
-- Egress traffic: DSCP set by EgressQoS
-- Return traffic (ingress): DSCP set by external server (not modified by OVN)
-
-```
-Egress (pod → external):  DSCP=46 (set by EgressQoS)
-Ingress (external → pod): DSCP=<whatever external sets> (not modified)
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c sb-ovsdb -- \
+  ovn-sbctl lflow-list <node-name> | grep 'ip.dscp'
 ```
 
 ---
@@ -471,8 +385,8 @@ Ingress (external → pod): DSCP=<whatever external sets> (not modified)
 ### Capture at Pod (Before QoS)
 
 ```bash
-# Capture in pod netns
-POD_PID=$(crictl inspect $(crictl ps --name voip-pod -q) | jq -r '.info.pid')
+# On the node: capture in the pod netns
+POD_PID=$(crictl inspect $(crictl ps --name <container-name> -q) | jq -r '.info.pid')
 nsenter -t $POD_PID -n tcpdump -i eth0 -nn -v
 
 # Sample output (DSCP=0, no marking yet):
@@ -483,8 +397,8 @@ nsenter -t $POD_PID -n tcpdump -i eth0 -nn -v
 ### Capture at Node Interface (After QoS)
 
 ```bash
-# Capture on eth0 (after QoS marking)
-tcpdump -i eth0 -nn -v host 198.51.100.50
+# Capture on the node's egress interface (after QoS marking)
+tcpdump -i <egress-interface> -nn -v host 198.51.100.50
 
 # Sample output (DSCP=46, EF):
 # 10:00:00.102 IP (tos 0xb8, ttl 63, ...) 203.0.113.10.12345 > 198.51.100.50.80
@@ -522,23 +436,29 @@ kubectl get egressqos -n backend default -o yaml | grep -A50 egress
 
 ```bash
 # List QoS entries
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl find QoS external_ids:\"k8s.ovn.org/owner-type\"=EgressQoS external_ids:\"k8s.ovn.org/name\"=backend
 
 # Show QoS details
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl list QoS <qos-uuid>
+```
+
+### Check Status
+
+```bash
+kubectl get egressqos -n backend default -o jsonpath='{.status.conditions}'
 ```
 
 ### Check Address Sets
 
 ```bash
 # Show address sets for the namespace's rules (one per rule priority and IP family)
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl find address_set external_ids:\"k8s.ovn.org/owner-type\"=EgressQoS external_ids:\"k8s.ovn.org/name\"=backend
 
 # List pod IPs in an address set
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl get address_set <as-name> addresses
 ```
 
@@ -546,7 +466,7 @@ kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
 
 ```bash
 # Capture on node interface and check DSCP
-tcpdump -i eth0 -nn -v -c 10 host <destination> | grep "tos"
+tcpdump -i <egress-interface> -nn -v -c 10 host <destination> | grep "tos"
 
 # Look for TOS value matching expected DSCP:
 # DSCP=46 → TOS=0xB8
@@ -558,117 +478,30 @@ tcpdump -i eth0 -nn -v -c 10 host <destination> | grep "tos"
 
 ## Common Issues
 
+Run the `ovn-nbctl` commands in the `nb-ovsdb` container of the `ovnkube-node` pod on the pod's node.
+
 ### Issue 1: DSCP Not Set (Still 0)
 
-**Symptom**: Traffic shows DSCP=0 on external interface
-
 **Possible Causes**:
-1. Pod doesn't match QoS rule selector
-2. QoS entry not created in NBDB
-3. Address set empty (pod not local to the zone, host-networked, or completed)
-
-**Debug**:
+1. The EgressQoS is not named `default`
+2. Pod doesn't match the rule's `podSelector`, or the destination is outside `dstCIDR`
+3. Address set empty: the pod is host-networked, completed, not scheduled, or not on this zone's node
+4. The `Ready-In-Zone-<node-name>` condition reports `SetupFailed`
 
 ```bash
-# Check pod labels match selector
-kubectl get pod <pod> --show-labels
-kubectl get egressqos <name> -o yaml | grep -A5 podSelector
-
-# Check QoS entry exists
+kubectl get pod -n <namespace> <pod> --show-labels
 ovn-nbctl find QoS external_ids:\"k8s.ovn.org/owner-type\"=EgressQoS external_ids:\"k8s.ovn.org/name\"=<namespace>
-
-# Check address set has the pod IPs
-ovn-nbctl get address_set <as-name> addresses
+ovn-nbctl find address_set external_ids:\"k8s.ovn.org/owner-type\"=EgressQoS external_ids:\"k8s.ovn.org/name\"=<namespace>
+ovn-nbctl get logical_switch <node-name> qos_rules
 ```
-
-**Fix**: Verify pod labels, restart EgressQoS controller.
 
 ### Issue 2: Wrong DSCP Value
 
-**Symptom**: DSCP set but to wrong value
-
-**Possible Causes**:
-1. Multiple QoS rules matched (lower priority rule applied)
-2. DSCP value misconfigured
-
-**Debug**:
-
-```bash
-# Check QoS rule priorities
-ovn-nbctl find QoS external_ids:\"k8s.ovn.org/owner-type\"=EgressQoS external_ids:\"k8s.ovn.org/name\"=<namespace> | grep priority
-
-# Check which rule is matching
-ovn-sbctl lflow-list node1 | grep "ls_out_qos" | grep <address-set-name>
-```
-
-**Fix**: Verify rule priorities (first match wins), check DSCP values.
+An earlier rule in `spec.egress` also matches the packet; it has the higher priority (1000 minus the rule index) and wins. Put the more specific rules first.
 
 ### Issue 3: External Network Not Honoring DSCP
 
-**Symptom**: DSCP set correctly but traffic not prioritized
-
-**Possible Causes**:
-1. External routers not configured for QoS
-2. DSCP remarking at external boundary
-3. Best-effort service on external network
-
-**Debug**:
-
-```bash
-# Verify DSCP at node interface (before leaving cluster)
-tcpdump -i eth0 -nn -v -c 5 | grep "tos"
-
-# Check external router config (if accessible)
-# Ensure QoS policies configured for DSCP values
-```
-
-**Fix**: Configure external network QoS policies, verify DSCP values align with external policy.
-
----
-
-## Best Practices
-
-### 1. Use Standard DSCP Values
-
-```yaml
-# ✅ Good: Standard DSCP values for common traffic types
-spec:
-  egress:
-  - dscp: 46  # EF - VoIP, real-time voice
-  - dscp: 34  # AF41 - Video conferencing
-  - dscp: 26  # AF31 - Streaming media
-  - dscp: 18  # AF21 - Transactional data
-  - dscp: 8   # CS1 - Bulk data
-```
-
-### 2. Order Rules by Specificity
-
-```yaml
-# ✅ Good: More specific rules first (higher priority)
-spec:
-  egress:
-  - dscp: 46
-    dstCIDR: 198.51.100.0/24  # Specific destination
-    podSelector:
-      matchLabels:
-        app: voip
-
-  - dscp: 8
-    podSelector:  # General (all destinations)
-      matchLabels:
-        app: backup
-```
-
-### 3. Monitor DSCP Effectiveness
-
-```bash
-# ✅ Good: Verify DSCP marking
-tcpdump -i eth0 -nn -v -c 20 | grep "tos" | sort | uniq -c
-
-# Example output:
-#   15 IP (tos 0xb8, ...)  # 15 packets with DSCP=46 (EF)
-#    5 IP (tos 0x88, ...)  #  5 packets with DSCP=34 (AF41)
-```
+If the DSCP value is correct on the node's egress interface, the remaining behaviour (trust, remarking, queueing) is decided by the external network.
 
 ---
 
@@ -677,13 +510,8 @@ tcpdump -i eth0 -nn -v -c 20 | grep "tos" | sort | uniq -c
 - [EgressIP Traffic Flow](egressip-traffic.md) - Egress IP assignment and SNAT
 - [EgressFirewall](egressfirewall.md) - Firewall rules for egress traffic
 - [EgressService](egressservice.md) - Service-level egress source IP
+- [EgressQoS feature](../../features/cluster-egress-controls/egress-qos.md)
+- [EgressQoS Controller](../../controllers/ovn-controller/egressqos-controller.md)
+- [EgressQoS CRD](../../api-reference/crds/egressqos.md)
 
----
-
-## Document Control
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-04-20 | Documentation Team | Initial EgressQoS flow (Phase 4, Week 19) |
-
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

@@ -31,7 +31,7 @@ The **UDN Enabled Services Controller** watches a configurable list of default n
 | **Scope** | Zone-local (processes cluster-wide services) |
 | **Workers** | 1 (single worker) |
 | **Database** | NBDB (local zone database) |
-| **Metrics Port** | Set by `--metrics-bind-address`; 9410 in the default `ovnkube-controller-with-node` deployment (`OVN_METRICS_WORKER_PORT` in the image's `ovnkube.sh`) |
+| **Metrics Port** | Set by `--metrics-bind-address` (no built-in default); `<node IP>:9410` in the default `ovnkube-controller-with-node` deployment (`OVN_METRICS_WORKER_PORT` in the image's `ovnkube.sh`) |
 | **Feature Flags** | `enable-multi-network`, `enable-network-segmentation` |
 
 ---
@@ -680,7 +680,7 @@ func (c *Controller) handleErr(err error, key interface{}) {
 ### Feature Flags
 
 **Required**:
-```yaml
+```text
 # Enable multi-network support
 --enable-multi-network=true
 
@@ -689,7 +689,7 @@ func (c *Controller) handleErr(err error, key interface{}) {
 ```
 
 **Service Selection**:
-```yaml
+```text
 # Configure allowed default network services (comma-separated)
 --udn-allowed-default-services="default/kubernetes,kube-system/kube-dns"
 ```
@@ -765,7 +765,7 @@ cd go-controller
 go test -v ./pkg/ovn/controller/udnenabledsvc -run TestUDNEnabledServices
 ```
 
-### Integration Tests
+### Tests with OVN Databases
 
 **Test Location**: `go-controller/pkg/ovn/egressip_udn_*_test.go`
 
@@ -786,6 +786,8 @@ udnEnabledSvcV4, _ := addressset.GetTestDbAddrSets(dbIDs, []string{})
 ```
 
 ### E2E Tests
+
+No e2e suite in `test/e2e` targets this controller directly.
 
 **Manual Testing**:
 
@@ -824,12 +826,13 @@ udnEnabledSvcV4, _ := addressset.GetTestDbAddrSets(dbIDs, []string{})
 
 ### Prometheus Metrics
 
-**Metric Endpoint**: the ovnkube-controller metrics address (`--metrics-bind-address`; port 9410 in the
-default `ovnkube-controller-with-node` deployment).
+**Metric Endpoint**: the ovnkube-controller metrics address (`--metrics-bind-address`; `<node IP>:9410` in the
+default `ovnkube-controller-with-node` deployment, where the IP is `METRICS_IP` or else the node's host IP).
 
 The controller defines no metrics of its own. Its work queue is named `udnenabledservice`, so it is
 covered by the generic work queue metrics registered in `go-controller/pkg/metrics/workqueue.go` with
-the `ovnkube_controller_workqueue_` prefix:
+the `ovnkube_controller_workqueue_` prefix. They are only registered when scale metrics are enabled
+(`--metrics-enable-scale`):
 
 | Metric | Description |
 |--------|-------------|
@@ -941,9 +944,8 @@ kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
 # Check controller logs
 kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | grep "default/kubernetes"
 
-# Check work queue metrics
-kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
-  curl -s localhost:9410/metrics | grep udnenabledservice
+# Check work queue metrics (needs --metrics-enable-scale; the server is bound to the node IP, not localhost)
+curl -s http://<node IP>:9410/metrics | grep udnenabledservice
 ```
 
 **Common Causes**:
@@ -1069,8 +1071,7 @@ kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
 **Diagnosis**:
 ```bash
 # Check retry metrics
-kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
-  curl -s localhost:9410/metrics | grep -E 'workqueue_(retries|depth|longest).*udnenabledservice'
+curl -s http://<node IP>:9410/metrics | grep -E 'workqueue_(retries|depth|longest).*udnenabledservice'
 
 # Check controller logs for retry pattern
 kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | \
@@ -1094,8 +1095,7 @@ kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
 kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
 
 # 3. Verify metrics after restart
-kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
-  curl -s localhost:9410/metrics | grep workqueue_retries.*udnenabledservice
+curl -s http://<node IP>:9410/metrics | grep 'workqueue_retries.*udnenabledservice'
 ```
 
 **Prevention**:
@@ -1612,4 +1612,4 @@ spec:
 - **Next**: [Node-Level Controllers](../index.md#node-level-controllers-ovnkube-node)
 - **Up**: [Zone-Level Controllers](../index.md#zone-level-controllers-ovnkube-controller)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

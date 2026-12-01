@@ -1,498 +1,203 @@
 # Layer3 UDN Traffic Flow
 
-> **Last Updated**: 2026-05-05
-> **Topology**: Layer3 UDN (Per-Node Switches + Cluster Router)
-> **Controller**: [Layer3 UDN Network Controller](../../controllers/ovn-controller/udn-layer3-network-controller.md)
+A Layer3 UDN has the same shape as the cluster default network: every node gets its own subnet and
+logical switch, and a cluster router routes between them. The topology is built per zone by
+`Layer3UserDefinedNetworkController` in
+`go-controller/pkg/ovn/layer3_user_defined_network_controller.go`; see the
+[Layer3 UDN Network Controller](../../controllers/ovn-controller/udn-layer3-network-controller.md)
+page.
+
+Object names below use `<prefix>`, the network name with `-` and `/` replaced by `.` and followed
+by `_`. For the UDN `tenant-a/tenant-a-network` it is `tenant.a_tenant.a.network_`. See
+[UDN Traffic Flow](./udn-traffic.md#how-ovn-objects-are-named).
 
 ---
 
-## Overview
+## Topology
 
-Layer3 UDN provides a **routed network topology** with per-node logical switches connected via a cluster router. This provides better scalability and isolation compared to Layer2, at the cost of slightly higher complexity.
+Each node runs its own OVN zone, so the picture below is what the NB database of `node1` holds.
+Other nodes appear only as remote ports on the transit switch.
 
-**Key Characteristics**:
-- **Per-node logical switches** (one switch per node)
-- **Cluster router** for inter-node routing
-- **Per-node subnets** (e.g., node1: 172.16.0.0/24, node2: 172.16.1.0/24)
-- **Join Switch** for primary UDNs (network segmentation feature)
-- **IPAM**: Per-node subnet allocation
+```
+            pod-a 172.16.1.5        pod-b 172.16.1.6
+                   │                       │
+        ┌──────────┴───────────────────────┴──────────┐
+        │ node switch  <prefix>node1   172.16.1.0/24  │
+        └──────────────────────┬──────────────────────┘
+                               │ stor-<prefix>node1 / rtos-<prefix>node1 (172.16.1.1)
+        ┌──────────────────────┴──────────────────────┐
+        │ cluster router  <prefix>ovn_cluster_router  │
+        └───────┬──────────────────────────────┬──────┘
+                │                              │ primary role only
+   ┌────────────┴─────────────┐    ┌───────────┴────────────┐
+   │ transit switch           │    │ join switch            │
+   │ <prefix>transit_switch   │    │ <prefix>join           │
+   └────────────┬─────────────┘    └───────────┬────────────┘
+                │ Geneve                       │
+          other nodes              ┌───────────┴────────────┐
+                                   │ gateway router         │
+                                   │ GR_<prefix>node1       │
+                                   └───────────┬────────────┘
+                                   ┌───────────┴────────────┐
+                                   │ external switch        │
+                                   │ ext_<prefix>node1      │
+                                   └───────────┬────────────┘
+                                         external bridge
+```
+
+- **Node subnets** are carved out of the UDN's `subnets` by the cluster manager, one per node and
+  IP family, with the prefix length given by `hostSubnet`. They are
+  published in the node annotation `k8s.ovn.org/node-subnets` under the network name. Pods get
+  their address from the subnet of the node they run on.
+- **Transit switch**: created unless the network uses the no-overlay or EVPN transport. The local
+  node connects its cluster router to it; every other node is a port of type `remote` plus a static
+  route on the cluster router for that node's subnet.
+- **Join switch, gateway router, external switch, management port**: created only when the UDN has
+  role `Primary`. A secondary Layer3 UDN consists of the node switches, the cluster router and the
+  transit switch, and nothing else.
 
 ---
 
-## Network Topology
+## Flow 1: pods on the same node
 
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│                      Layer3 UDN: tenant-a-network                    │
-│                      Cluster Subnet: 172.16.0.0/16                   │
-└──────────────────────────────────────────────────────────────────────┘
-                                     │
-                     ┌───────────────┴────────────────┐
-                     │   Cluster Router               │
-                     │   tenant-a-network_cluster_router │
-                     │   Routes:                      │
-                     │   - 172.16.0.0/24 → node1      │
-                     │   - 172.16.1.0/24 → node2      │
-                     └────┬──────────────────┬─────────┘
-                          │                  │
-           ┌──────────────▼─────┐    ┌──────▼─────────────┐
-           │ Node Switch (node1)│    │ Node Switch (node2)│
-           │ 172.16.0.0/24      │    │ 172.16.1.0/24      │
-           └──┬──────────┬──────┘    └──┬────────────────┘
-              │          │               │
-       ┌──────▼───┐ ┌────▼─────┐  ┌─────▼────────┐
-       │ Pod LSP  │ │ Pod LSP  │  │ Pod LSP      │
-       │ pod-a    │ │ pod-b    │  │ pod-c        │
-       │.16.0.5/24│ │.16.0.6/24│  │ .16.1.5/24   │
-       └──────────┘ └──────────┘  └──────────────┘
+Pod A `172.16.1.5` and pod B `172.16.1.6` are both on `node1`.
 
-External Connectivity (Primary UDN):
-    Join Switch → Gateway Routers (per-node) → External Network
-```
+| Step | Where | Action |
+|------|-------|--------|
+| 1 | Pod A | Destination is in its own /24; resolves pod B's MAC and sends on the UDN interface |
+| 2 | `br-int` | The veth's `iface-id` maps the packet to pod A's port on `<prefix>node1` |
+| 3 | Node switch | Port security, ACLs, then L2 lookup of pod B's MAC |
+| 4 | `br-int` | Output to pod B's veth |
 
-**Key Differences from Layer2**:
-- ❌ **No cluster-wide switch** - Each node has its own switch
-- ✅ **Cluster router** - Routes between node switches
-- ✅ **Per-node subnets** - node1: /24, node2: /24, etc.
-- ✅ **Join Switch** - For primary UDNs only (network segmentation)
+OVN switches do not learn MACs for pod ports: the pod's MAC and IPs are set in the `addresses`
+column of its port, and ARP for a pod IP is answered by OVN.
 
 ---
 
-## Traffic Flow 1: Same-Node Pod-to-Pod
+## Flow 2: pods on different nodes
 
-### Scenario
+Pod A `172.16.1.5` on `node1`, pod C `172.16.2.5` on `node2`.
 
-Two pods on same node (node1), both attached to Layer3 UDN:
-- Pod A: `172.16.0.5/24` on node1
-- Pod B: `172.16.0.6/24` on node1
+| Step | Where | Action |
+|------|-------|--------|
+| 1 | Pod A | Destination is outside its /24; sends to the gateway `172.16.1.1` |
+| 2 | Node switch `<prefix>node1` | Forwards to the router port |
+| 3 | Cluster router (node1 zone) | Static route for `172.16.2.0/24` points to node2's transit switch port address |
+| 4 | Transit switch | node2's port is of type `remote`; the packet is Geneve-encapsulated to node2 |
+| 5 | Cluster router (node2 zone) | Entered from the transit switch; `172.16.2.0/24` is directly connected |
+| 6 | Node switch `<prefix>node2` | Delivers to pod C |
 
-**Command**: `kubectl exec -n tenant-a pod-a -- ping -I net1 172.16.0.6`
-
-### Sequence Diagram
-
-```mermaid
-sequenceDiagram
-    participant PodA as Pod A<br/>172.16.0.5/24
-    participant VethA as veth (host)
-    participant OVS as OVS br-int
-    participant LSP_A as LSP: pod-a
-    participant LS_node1 as Node Switch<br/>172.16.0.0/24<br/>(node1)
-    participant LSP_B as LSP: pod-b
-    participant VethB as veth (host)
-    participant PodB as Pod B<br/>172.16.0.6/24
-
-    PodA->>VethA: ICMP Echo Request<br/>src: 172.16.0.5<br/>dst: 172.16.0.6
-    VethA->>OVS: Packet enters OVS
-    OVS->>LSP_A: Match iface-id
-    LSP_A->>LS_node1: Forward to node switch
-    Note over LS_node1: Same subnet (172.16.0.0/24)<br/>No routing needed
-    LS_node1->>LS_node1: MAC lookup (0a:58:ac:10:00:06)
-    LS_node1->>LSP_B: Forward to LSP pod-b
-    LSP_B->>OVS: Output port
-    OVS->>VethB: Deliver to veth
-    VethB->>PodB: ICMP Echo Request received
-```
-
-### Packet Flow Table
-
-| Step | Component | srcIP | dstIP | Subnet | Action |
-|------|-----------|-------|-------|--------|--------|
-| 1 | Pod A | 172.16.0.5 | 172.16.0.6 | Same (/24) | Send via net1 |
-| 2 | Node Switch (node1) | 172.16.0.5 | 172.16.0.6 | Same (/24) | **L2 switching** |
-| 3 | Pod B | 172.16.0.5 | 172.16.0.6 | Same (/24) | Receive |
-
-**Key Observations**:
-- ✅ **Same subnet** - Both pods in 172.16.0.0/24
-- ✅ **L2 switching only** - No routing needed (same switch)
-- ✅ **No cluster router involved** - Local delivery
+The source address is unchanged. The reply takes the same path in reverse.
 
 ---
 
-## Traffic Flow 2: Cross-Node Pod-to-Pod (Routing)
+## Flow 3: pod to outside the cluster (primary role)
 
-### Scenario
+Pod A `172.16.1.5` on `node1` connects to `203.0.113.50`. The network's ID is 1, so with the
+default masquerade subnet its gateway router masquerade IP is `169.254.0.11`.
 
-Two pods on different nodes, both attached to Layer3 UDN:
-- Pod A: `172.16.0.5/24` on node1 (subnet: 172.16.0.0/24)
-- Pod C: `172.16.1.5/24` on node2 (subnet: 172.16.1.0/24)
+**Shared gateway mode**
 
-**Command**: `kubectl exec -n tenant-a pod-a -- ping -I net1 172.16.1.5`
+| Step | Where | Source IP | Action |
+|------|-------|-----------|--------|
+| 1 | Pod A | 172.16.1.5 | Default route via `ovn-udn1` to `172.16.1.1` |
+| 2 | Cluster router | 172.16.1.5 | Sends traffic from the node's subnet to the node's gateway router over the join switch |
+| 3 | Gateway router `GR_<prefix>node1` | 169.254.0.11 | SNAT to the network's masquerade IP |
+| 4 | External switch `ext_<prefix>node1` | 169.254.0.11 | Leaves OVN through the network's patch port into the external bridge |
+| 5 | External bridge | node1 IP | Flow matching the patch port and the masquerade source commits to conntrack with SNAT to the node IP and outputs to the physical port |
 
-### Sequence Diagram
+Replies are un-NATed in the same two places and routed back to the pod.
 
-```mermaid
-sequenceDiagram
-    participant PodA as Pod A<br/>node1<br/>172.16.0.5/24
-    participant LS1 as Node Switch<br/>node1<br/>172.16.0.0/24
-    participant LRP1 as Router Port<br/>rtos-node1<br/>172.16.0.1
-    participant CR as Cluster Router<br/>tenant-a_cluster_router
-    participant RT as Routing Table<br/>172.16.1.0/24 → node2
-    participant LRP2 as Router Port<br/>rtos-node2<br/>172.16.1.1
-    participant LS2 as Node Switch<br/>node2<br/>172.16.1.0/24
-    participant PodC as Pod C<br/>node2<br/>172.16.1.5/24
+**Local gateway mode**
 
-    PodA->>LS1: ICMP Request<br/>src: 172.16.0.5<br/>dst: 172.16.1.5
-    LS1->>LS1: Destination not local
-    LS1->>LRP1: Route to cluster router
-    LRP1->>CR: Forward packet
-    CR->>RT: Lookup destination: 172.16.1.5
-    Note over RT: Match: 172.16.1.0/24 → node2<br/>Next-hop: rtos-node2
-    RT->>LRP2: Route to node2
-    LRP2->>LS2: Forward to node2 switch
-    Note over LS2,PodC: Geneve tunnel:<br/>node1-ip → node2-ip
-    LS2->>PodC: Deliver packet
-    
-    PodC->>LS2: ICMP Reply<br/>src: 172.16.1.5<br/>dst: 172.16.0.5
-    LS2->>LRP2: Route to cluster router
-    LRP2->>CR: Forward packet
-    CR->>RT: Lookup destination: 172.16.0.5
-    Note over RT: Match: 172.16.0.0/24 → node1<br/>Next-hop: rtos-node1
-    RT->>LRP1: Route to node1
-    LRP1->>LS1: Forward to node1 switch
-    Note over LS1,PodA: Geneve tunnel:<br/>node2-ip → node1-ip
-    LS1->>PodA: Deliver packet
-```
+| Step | Where | Source IP | Action |
+|------|-------|-----------|--------|
+| 1 | Pod A | 172.16.1.5 | Default route via `ovn-udn1` |
+| 2 | Cluster router | 169.254.0.12 | Sends traffic from the node's subnet to the management port; packets leaving through it are SNATed to the management port masquerade IP |
+| 3 | Host, `ovn-k8s-mp1` | 169.254.0.12 | Packet arrives in the network's VRF and is routed with the VRF's table |
+| 4 | Host nftables | node IP | `ovn-kube-udn-masq` chain masquerades sources in the masquerade subnet |
 
-### Packet Flow Table
+The per-network masquerade IP is what keeps two UDNs with the same pod subnet apart in the host's
+conntrack. See [Egress from a primary UDN](./udn-traffic.md#egress-from-a-primary-udn) for how the
+addresses are derived.
 
-| Step | Component | srcIP | dstIP | Tunnel | Comment |
-|------|-----------|-------|-------|--------|---------|
-| 1 | Pod A (node1) | 172.16.0.5 | 172.16.1.5 | - | Send via net1 |
-| 2 | Node Switch (node1) | 172.16.0.5 | 172.16.1.5 | - | Different subnet |
-| 3 | Router Port (rtos-node1) | 172.16.0.5 | 172.16.1.5 | - | Gateway: 172.16.0.1 |
-| 4 | **Cluster Router** | 172.16.0.5 | 172.16.1.5 | - | **Routing decision** |
-| 5 | Routing Table | 172.16.0.5 | 172.16.1.5 | - | Match: 172.16.1.0/24 → node2 |
-| 6 | Router Port (rtos-node2) | 172.16.0.5 | 172.16.1.5 | - | Next-hop: 172.16.1.1 |
-| 7 | **Geneve Tunnel** | 172.16.0.5 | 172.16.1.5 | **node1-ip → node2-ip** | **Encapsulation** |
-| 8 | Node Switch (node2) | 172.16.0.5 | 172.16.1.5 | - | Decapsulated |
-| 9 | Pod C (node2) | 172.16.0.5 | 172.16.1.5 | - | Receive |
+An EgressIP that selects the pod replaces the node IP as the final source address. Advertising the
+network with BGP changes these SNAT rules; see
+[Route advertisements](../../features/bgp-integration/route-advertisements.md).
 
-**Key Observations**:
-- ✅ **Different subnets** - Routing required
-- ✅ **Cluster router routes** - Based on per-node subnet routes
-- ✅ **Geneve tunnel** - Between nodes (like Layer2)
-- ✅ **Routing Table**:
-  ```
-  172.16.0.0/24 via 172.16.0.1 (rtos-node1)
-  172.16.1.0/24 via 172.16.1.1 (rtos-node2)
-  172.16.2.0/24 via 172.16.2.1 (rtos-node3)
-  ```
+### Secondary role
+
+A secondary Layer3 UDN has no gateway router, join switch or management port, so there is no path
+from it to the outside of the cluster or to the host, and Services do not work on it. Pods reach
+only other pods of the same network; everything else leaves through the pod's primary network
+interface.
 
 ---
 
-## Traffic Flow 3: Pod-to-External via Join Switch (Primary UDN)
+## Flow 4: pod to ClusterIP (primary role)
 
-### Scenario
-
-Pod A (on primary UDN) accesses external destination:
-- Pod A: `172.16.0.5/24` on node1
-- External: `203.0.113.50`
-- **Primary UDN** with Join Switch enabled
-
-**Command**: `kubectl exec -n tenant-a pod-a -- curl --interface net1 http://203.0.113.50`
-
-### Sequence Diagram
-
-```mermaid
-sequenceDiagram
-    participant PodA as Pod A<br/>172.16.0.5/24
-    participant LS1 as Node Switch<br/>node1
-    participant CR as Cluster Router
-    participant JS as Join Switch<br/>(Primary UDN only)
-    participant GR1 as Gateway Router<br/>GR_node1
-    participant NAT as NAT Rules
-    participant Ext as External<br/>203.0.113.50
-
-    PodA->>LS1: HTTP GET<br/>src: 172.16.0.5<br/>dst: 203.0.113.50
-    LS1->>CR: Route to cluster router
-    CR->>CR: Lookup: no match in UDN routes
-    Note over CR: Default route → Join Switch
-    CR->>JS: Forward to Join Switch
-    Note over JS: Join Switch connects<br/>cluster router to GRs
-    JS->>GR1: Forward to Gateway Router (node1)
-    GR1->>NAT: Check NAT rules
-    Note over NAT: SNAT: 172.16.0.0/16 → node1-ip
-    NAT->>Ext: src: node1-ip<br/>dst: 203.0.113.50
-    
-    Ext->>NAT: HTTP Response<br/>src: 203.0.113.50<br/>dst: node1-ip
-    NAT->>GR1: Un-SNAT<br/>src: 203.0.113.50<br/>dst: 172.16.0.5
-    GR1->>JS: Route back
-    JS->>CR: Forward to cluster router
-    CR->>LS1: Route to node1 switch
-    LS1->>PodA: Deliver packet
-```
-
-### Packet Flow Table
-
-| Step | Component | srcIP | dstIP | Comment |
-|------|-----------|-------|-------|---------|
-| 1 | Pod A | 172.16.0.5 | 203.0.113.50 | Send HTTP GET |
-| 2 | Cluster Router | 172.16.0.5 | 203.0.113.50 | Default route |
-| 3 | **Join Switch** | 172.16.0.5 | 203.0.113.50 | **Primary UDN only** |
-| 4 | Gateway Router | 172.16.0.5 | 203.0.113.50 | Pre-SNAT |
-| 5 | NAT | **192.168.1.10** | 203.0.113.50 | **SNAT** |
-| 6 | External | 192.168.1.10 | 203.0.113.50 | Receive |
-| 7 | NAT | 203.0.113.50 | **172.16.0.5** | **Un-SNAT** |
-| 8 | Pod A | 203.0.113.50 | 172.16.0.5 | Receive response |
-
-**Key Observations**:
-- ✅ **Join Switch** - Only for primary UDNs (network segmentation feature)
-- ✅ **Connects cluster router to GRs** - Topology component
-- ❌ **Secondary UDNs** - No join switch (direct GR connection)
+The service controller programs the Services of the UDN's namespaces into load balancers that belong
+to the network's own load balancer groups (`<prefix>clusterLBGroup`, `<prefix>clusterSwitchLBGroup`,
+`<prefix>clusterRouterLBGroup`). The node switch references the first two, so the ClusterIP is
+DNATed to a UDN endpoint address on the client's node switch, and the rest of the path is Flow 1
+or Flow 2. The ClusterIP comes from the cluster's service CIDR, not from the UDN subnet, and the
+endpoints are taken from the mirrored EndpointSlices that carry the UDN addresses (see
+[EndpointSlices mirror controller](../../features/user-defined-networks/user-defined-networks.md#endpointslices-mirror-controller-for-user-defined-networks)).
 
 ---
 
-## Traffic Flow 4: Secondary UDN (No Join Switch)
+## Inspecting
 
-### Scenario
-
-Secondary UDN (not primary):
-- Pod A on secondary UDN accessing external
-
-**Topology Difference**:
-
-```
-Primary UDN:
-  Node Switch → Cluster Router → Join Switch → Gateway Router → External
-
-Secondary UDN:
-  Node Switch → Cluster Router → Gateway Router → External
-                                  ↑ (No Join Switch)
-```
-
-**Key Difference**: Secondary UDNs skip Join Switch, go directly to Gateway Router
-
----
-
-## IPAM and Address Allocation
-
-### Per-Node Subnet Allocation
-
-**Layer3 UDN uses per-node subnets**:
-
-```
-Cluster Subnet: 172.16.0.0/16
-
-Per-Node Allocation:
-  node1: 172.16.0.0/24  (254 usable addresses)
-  node2: 172.16.1.0/24  (254 usable addresses)
-  node3: 172.16.2.0/24  (254 usable addresses)
-  ...
-  node256: 172.16.255.0/24
-
-Pod allocations (per node):
-  node1:
-    - pod-a: 172.16.0.5
-    - pod-b: 172.16.0.6
-  node2:
-    - pod-c: 172.16.1.5
-    - pod-d: 172.16.1.6
-```
-
-**Key Characteristics**:
-- ✅ **Per-node IP pools** - Each node has dedicated subnet
-- ✅ **Scalability** - Supports up to 256 nodes (with /24 subnets)
-- ✅ **Isolation** - Node failures don't affect other nodes' IPAM
-- ⚠️  **Subnet exhaustion** - Each node limited to 254 pods (with /24)
-
----
-
-## Cluster Router Routing Table
-
-### Static Routes
-
-**Cluster router maintains routes to all node switches**:
+Run against the NB database of the node of interest (`nb-ovsdb` container of its `ovnkube-node`
+pod):
 
 ```bash
-# Show cluster router routes
-ovn-nbctl lr-route-list tenant-a-network_cluster_router
+# Node switch and its subnet
+ovn-nbctl get Logical_Switch tenant.a_tenant.a.network_<node> other_config
 
-IPv4 Routes
-Route Table <main>:
-              172.16.0.0/24             172.16.0.1 dst-ip (rtos-node1)
-              172.16.1.0/24             172.16.1.1 dst-ip (rtos-node2)
-              172.16.2.0/24             172.16.2.1 dst-ip (rtos-node3)
-         0.0.0.0/0                 100.64.0.4 dst-ip rtoj-ovn_cluster_router (Join Switch)
+# Cluster router ports and routes
+ovn-nbctl lrp-list tenant.a_tenant.a.network_ovn_cluster_router
+ovn-nbctl lr-route-list tenant.a_tenant.a.network_ovn_cluster_router
+ovn-nbctl lr-policy-list tenant.a_tenant.a.network_ovn_cluster_router
+
+# Transit switch: one router port for the local node, one remote port per other node
+ovn-nbctl lsp-list tenant.a_tenant.a.network_transit_switch
+
+# Primary role only
+ovn-nbctl lsp-list tenant.a_tenant.a.network_join
+ovn-nbctl lr-nat-list GR_tenant.a_tenant.a.network_<node>
 ```
 
-**Route Components**:
-- **Destination**: Per-node subnet (e.g., 172.16.0.0/24)
-- **Next-hop**: Router port on cluster router (e.g., 172.16.0.1)
-- **Output port**: Router port name (e.g., rtos-node1)
-- **Default route**: Via Join Switch (primary UDNs only)
-
----
-
-## Verification Commands
-
-### Check Cluster Router
-
 ```bash
-# Show cluster router
-ovn-nbctl list logical_router | grep -A20 tenant-a-network_cluster_router
-
-name                : "tenant-a-network_cluster_router"
-ports               : [<lrp-uuid1>, <lrp-uuid2>, <lrp-uuid-join>]
-static_routes       : [<route-uuid1>, <route-uuid2>]
-external_ids        : {
-    "k8s.ovn.org/topology"="Layer3"
-}
-```
-
-### Check Node Switch
-
-```bash
-# Show node1 switch
-ovn-nbctl list logical_switch | grep -A15 tenant-a-network_node1
-
-name                : "tenant-a-network_node1"
-ports               : [<lsp-uuid1>, <lsp-uuid2>]
-other_config        : {subnet="172.16.0.0/24"}
-external_ids        : {
-    "k8s.ovn.org/node"="node1"
-}
-```
-
-### Check Routing Table
-
-```bash
-# Show cluster router routes
-ovn-nbctl lr-route-list tenant-a-network_cluster_router
-
-# Verify per-node subnet routes
-ovn-nbctl lr-route-list tenant-a-network_cluster_router | grep "172.16"
-```
-
-### Test Cross-Node Connectivity
-
-```bash
-# Pod on node1 pings pod on node2
-kubectl exec -n tenant-a pod-a -- ping -I net1 -c 3 172.16.1.5
-
-# Trace packet through cluster router
-ovn-trace --detailed 'inport=="tenant-a_pod-a_net1" && eth.src==0a:58:ac:10:00:05 && ip4.src==172.16.0.5 && ip4.dst==172.16.1.5 && ip.ttl==64'
+# Per-node subnets of the network
+kubectl get node <node> -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/node-subnets}'
 ```
 
 ---
 
-## Common Issues
+## Troubleshooting
 
-### Issue 1: Cross-Node Communication Fails (Routing)
+**Same-node traffic works, cross-node does not.** In the source node's zone, check that the cluster
+router has a static route for the destination node's subnet and that the transit switch has a
+`remote` port for that node. Both are created from the remote node's annotations, so a node that
+has no subnet for this network yet has neither.
 
-**Symptoms**:
-- Same-node pods can communicate
-- Cross-node pods cannot communicate
-- No route to host error
+**Pods on one node get no address.** The node has no entry for the network in
+`k8s.ovn.org/node-subnets`. The cluster subnet may have no free host subnet left; a primary Layer3
+UDN can be extended with another cluster subnet, see
+[Expanding a Primary Layer3 UDN](../../features/user-defined-networks/user-defined-networks.md#expanding-a-primary-layer3-udn-with-additional-cluster-subnets).
 
-**Debug**:
-
-```bash
-# Check cluster router routes
-ovn-nbctl lr-route-list tenant-a-network_cluster_router
-
-# Verify router ports exist
-ovn-nbctl lrp-list tenant-a-network_cluster_router
-
-# Check node switch connection to router
-ovn-nbctl lsp-list tenant-a-network_node1 | grep rtos
-```
-
-**Cause**: Missing routes in cluster router for per-node subnets
-
-**Fix**: Verify node reconciliation completed, check controller logs
-
-### Issue 2: Join Switch Issues (Primary UDN)
-
-**Symptoms**:
-- Pod-to-pod works
-- Pod-to-external fails
-- Primary UDN only
-
-**Debug**:
-
-```bash
-# Check if Join Switch exists
-ovn-nbctl ls-list | grep join_tenant-a-network
-
-# Check Join Switch ports
-ovn-nbctl lsp-list join_tenant-a-network
-
-# Verify default route via Join Switch
-ovn-nbctl lr-route-list tenant-a-network_cluster_router | grep "0.0.0.0/0"
-```
-
-**Cause**: Join Switch not created (network segmentation disabled)
-
-**Fix**: Verify `util.IsNetworkSegmentationSupportEnabled()` returns true
-
-### Issue 3: Subnet Exhaustion on Node
-
-**Symptoms**:
-- New pods fail to get IP addresses
-- Only affects specific node
-- IPAM allocation errors
-
-**Debug**:
-
-```bash
-# Check pod count on node
-kubectl get pods --all-namespaces -o wide | grep <node-name> | grep tenant-a | wc -l
-
-# Check subnet size
-ovn-nbctl get logical_switch tenant-a-network_<node> other_config:subnet
-
-# Example: /24 = 254 usable IPs
-```
-
-**Cause**: Node subnet too small for pod count
-
-**Fix**: Use larger per-node subnets (e.g., /22 for 1,022 IPs per node)
+**Pod-to-pod works, egress does not (primary role).** Check the gateway router and its NAT, the
+join switch, and on the node the management port `ovn-k8s-mp<network ID>` and the VRF. See
+[Node plumbing of a primary UDN](./udn-traffic.md#node-plumbing-of-a-primary-udn).
 
 ---
 
-## Performance Considerations
+## See also
 
-**Layer3 Topology Performance**:
-- ✅ **Scalability**: Better than Layer2 (per-node switches)
-- ✅ **Isolation**: Node failures isolated
-- ⚠️  **Cross-node latency**: Slightly higher (routing overhead)
-- ✅ **Broadcast domain**: Limited to per-node (no cluster-wide ARP flooding)
+- [UDN Traffic Flow](./udn-traffic.md)
+- [Layer2 UDN Traffic Flow](./udn-layer2-traffic.md)
+- [Localnet UDN Traffic Flow](./udn-localnet-traffic.md)
+- [User Defined Networks](../../features/user-defined-networks/user-defined-networks.md)
 
-**Optimization Tips**:
-1. **Right-size subnets** - Balance between node count and pods-per-node
-2. **Use nodeAffinity** - Co-locate communicating pods when possible
-3. **Monitor routing table** - Large clusters may have many routes
-
----
-
-## Layer2 vs Layer3 Comparison
-
-| Aspect | Layer2 UDN | Layer3 UDN |
-|--------|-----------|------------|
-| **Switches** | 1 cluster-wide | Per-node |
-| **Routing** | None (L2 only) | Cluster router |
-| **Subnets** | Single /16 | Per-node /24 |
-| **IPAM** | Cluster-wide pool | Per-node pools |
-| **Scalability** | ~10K pods | ~250K pods |
-| **Broadcast** | Cluster-wide | Per-node only |
-| **Join Switch** | No | Primary UDNs only |
-| **Use Case** | Simple, flat network | Large-scale, multi-node |
-
----
-
-## See Also
-
-- [Layer3 UDN Network Controller](../../controllers/ovn-controller/udn-layer3-network-controller.md)
-- [Layer2 UDN Traffic Flow](./udn-layer2-traffic.md) - Comparison with Layer2
-- [Localnet UDN Traffic Flow](./udn-localnet-traffic.md) - Physical network integration
-- [UDN Traffic Flow](./udn-traffic.md) - General UDN overview
-
----
-
-## Document Control
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-05-05 | Documentation Team | Layer3 UDN traffic flow documentation |
-
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

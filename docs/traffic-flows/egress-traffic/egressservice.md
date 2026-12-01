@@ -1,644 +1,217 @@
 # EgressService Traffic Flow
 
-> **Last Updated**: 2026-04-20
-> **Architecture Mode**: Interconnect Mode (Distributed)
-> **Purpose**: Document EgressService source IP assignment for service traffic
+> **Architecture Mode**: Interconnect (one zone per node)
+> **Purpose**: Show how the egress traffic of a LoadBalancer Service's endpoints is steered and SNATed by EgressService
+
+The user-facing behaviour, the full NBDB/host walk-through and a MetalLB example are in [Egress Service](../../features/cluster-egress-controls/egress-service.md). This page summarizes the datapath and maps it to the code.
 
 ---
 
 ## Overview
 
-EgressService assigns a specific source IP to egress traffic from a Kubernetes Service's endpoints. Unlike EgressIP (which applies to pods), EgressService applies to traffic from service backends, providing a stable source IP for service-level egress.
-
-**Key Concepts**:
-- **Service-Level**: Applies to all pods behind a service (via service selector)
-- **Node Assignment**: EgressService IP assigned to specific node
-- **SNAT Override**: Service backend traffic SNATted to EgressService IP (not node IP or EgressIP)
-- **Use Case**: When external systems need to allowlist based on service identity (not pod identity)
-
----
-
-## EgressService Custom Resource
-
-**Example EgressService CR**:
+An `EgressService` is namespaced and must have the same name and namespace as a `LoadBalancer` Service. It affects only traffic from the Service's endpoint pods to destinations outside the cluster; pod-to-pod, pod-to-service and pod-to-node traffic is not changed.
 
 ```yaml
 apiVersion: k8s.ovn.org/v1
 kind: EgressService
 metadata:
-  name: backend-api-egress
+  name: backend-api      # must match the name and namespace of the LoadBalancer Service
   namespace: backend
 spec:
-  # Reference to Service
   sourceIPBy: LoadBalancerIP  # Or: Network
-
-  # Node selector for EgressService IP assignment
   nodeSelector:
     matchLabels:
       egress-zone: us-east-1a
-
-status:
-  host: node1  # Node where EgressService IP is assigned
 ```
 
-**Spec Fields**:
+**Spec fields**:
 - **sourceIPBy**:
   - `LoadBalancerIP`: Use Service's LoadBalancer external IP as source
-  - `Network`: Allocate new IP from network pool
-- **nodeSelector** (optional): Restrict EgressService IP to specific nodes
+  - `Network`: No IP is allocated and no SNAT to the LoadBalancer IP is done; the source IP is set by the masquerade rules of the host network the traffic leaves through (typically the IP of the outgoing node interface)
+- **nodeSelector** (optional): Restrict the nodes that can be selected to handle the service's traffic (applies when `sourceIPBy: LoadBalancerIP`)
+- **network** (optional): Host routing table (e.g. a VRF) used for the service's egress traffic and the corresponding ingress replies
 
-**Status Fields**:
-- **host**: Node where EgressService IP is assigned
+**Status**: `status.host` is the name of the selected node, `ALL` for `sourceIPBy: Network`, or empty when no node is allocated.
 
----
+Three controllers cooperate:
 
-## Difference: EgressIP vs EgressService
+| Component | Code | Role |
+|-----------|------|------|
+| `ovnkube-cluster-manager` | `go-controller/pkg/clustermanager/egressservice/` | Selects the node, writes `status.host`, labels the node |
+| `ovnkube-controller` (per zone) | `go-controller/pkg/ovn/controller/egressservice/` | Reroute logical router policies on the cluster router |
+| `ovnkube-node` | `go-controller/pkg/node/controllers/egressservice/` | nftables SNAT and `ip rule` entries on the host |
 
-### EgressIP
-**Scope**: Pod-level
-
-```yaml
-apiVersion: k8s.ovn.org/v1
-kind: EgressIP
-spec:
-  podSelector:
-    matchLabels:
-      app: backend
-  egressIPs:
-  - 203.0.113.10
-```
-
-**Behavior**:
-- All pods with `app=backend` label → source IP = 203.0.113.10
-- Applied to **pod identity** (pod labels)
-
-### EgressService
-**Scope**: Service-level
-
-```yaml
-apiVersion: k8s.ovn.org/v1
-kind: EgressService
-metadata:
-  name: backend-egress
-  namespace: backend
-spec:
-  sourceIPBy: LoadBalancerIP
-```
-
-**Behavior**:
-- All traffic from **Service endpoints** → source IP = Service LoadBalancer IP
-- Applied to **service identity** (service backends)
-
-**Key Difference**: EgressService uses service's external IP as source for egress traffic from service backends.
+No OVN NAT is created for an EgressService and the gateway router is not involved: the traffic leaves OVN through the selected node's management port and is routed and SNATed by the host network stack.
 
 ---
 
-## Traffic Flow Scenario
+## Node Selection (cluster-manager)
 
-**Topology**:
-```
-┌─────────────────────────────────────────────────────────────────┐
-│ Node 1                                                          │
-│                                                                 │
-│  ┌──────────────┐                                               │
-│  │ Service      │                                               │
-│  │ Backend Pod  │                                               │
-│  │              │                                               │
-│  │ 10.128.0.10  │                                               │
-│  └──────┬───────┘                                               │
-│         │                                                       │
-│         │ Accesses external API:                               │
-│         │ curl https://partner-api.example.com                 │
-│         │                                                       │
-│         │           Node Switch (node1)                         │
-│         │     ┌──────────────────────────┐                      │
-│         └────►│ Identify as service      │                      │
-│               │ backend                  │                      │
-│               └────────┬─────────────────┘                      │
-│                        │                                        │
-│               ┌────────▼─────────┐                              │
-│               │ Gateway Router   │                              │
-│               │ (GR_node1)       │                              │
-│               │                  │                              │
-│               │ NAT Rule:        │                              │
-│               │ Service backend  │                              │
-│               │ 10.128.0.10 →    │                              │
-│               │ 203.0.113.20     │                              │
-│               │ (LoadBalancer IP)│                              │
-│               └────────┬─────────┘                              │
-│                        │                                        │
-│               ┌────────▼─────────┐                              │
-│               │ eth0 (node1)     │                              │
-│               │ 203.0.113.20/32  │                              │
-│               └────────┬─────────┘                              │
-└─────────────────────────┼─────────────────────────────────────────┘
-                          │
-                          │ Source IP: 203.0.113.20
-                          │ (Service LoadBalancer IP)
-                          ▼
-┌─────────────────────────────────────────────────────────────────┐
-│ External Network                                                │
-│                                                                 │
-│  ┌──────────────┐                                               │
-│  │ Partner API  │                                               │
-│  │              │                                               │
-│  │ Allowlist:   │                                               │
-│  │ 203.0.113.20 │                                               │
-│  └──────────────┘                                               │
-└─────────────────────────────────────────────────────────────────┘
+`Controller.syncEgressService` in `egressservice_cluster.go`:
 
-Service: backend-api (LoadBalancer)
-  ClusterIP: 10.96.0.100
-  LoadBalancer IP: 203.0.113.20
-  Backends: 10.128.0.10, 10.128.0.11
+1. If `sourceIPBy` is `Network`, no node is selected. `status.host` is set to `ALL` (`types.EgressServiceNoSNATHost`) in local gateway mode; in shared gateway mode an error is logged and the host is left empty.
+2. If the Service has no LoadBalancer ingress IP, or no eligible endpoints (`backendNodesFor`), `status.host` is cleared.
+3. Otherwise `spec.nodeSelector` is used. When the Service has `externalTrafficPolicy: Local` a `kubernetes.io/hostname In <endpoint nodes>` requirement is appended. `selectNodeFor` picks a ready matching node with no allocations, or else the non-draining matching node with the fewest allocations.
+4. `status.host` is set to the node (`setEgressServiceHost`) and the node is labelled `egress-service.k8s.ovn.org/<svc-namespace>-<svc-name>: ""` (`labelNodeForService`).
 
-EgressService: backend-api-egress
-  sourceIPBy: LoadBalancerIP
-  Assigned Node: node1
+```go
+// go-controller/pkg/clustermanager/egressservice/egressservice_cluster_node.go
+func (c *Controller) selectNodeFor(selector labels.Selector) (*nodeState, error)
 ```
 
-**Test Setup**:
+Nodes holding allocations are health-checked with the EgressIP health client (`checkNodesReachability`). A node that is unreachable, not ready, deleted, or no longer matches the selector loses its services: the label and `status.host` are cleared and the services are requeued so another node is selected.
 
-```bash
-# Create LoadBalancer service
-kubectl expose deployment backend --name=backend-api --type=LoadBalancer \
-  --port=80 --target-port=8080
-
-# Wait for external IP
-kubectl get svc backend-api
-NAME          TYPE           CLUSTER-IP     EXTERNAL-IP     PORT(S)
-backend-api   LoadBalancer   10.96.0.100    203.0.113.20    80:30080/TCP
-
-# Create EgressService
-cat <<EOF | kubectl apply -f -
-apiVersion: k8s.ovn.org/v1
-kind: EgressService
-metadata:
-  name: backend-api-egress
-  namespace: backend
-spec:
-  sourceIPBy: LoadBalancerIP
-EOF
-
-# Test from backend pod (service endpoint)
-kubectl exec -n backend backend-pod-1 -- curl https://partner-api.example.com
-# Source IP seen by partner API: 203.0.113.20 (Service LoadBalancer IP)
-```
+OVN-Kubernetes does not add the LoadBalancer IP to any interface and does not announce it. The LoadBalancer provider must attract ingress traffic for the Service only to the labelled node, otherwise replies to SNATed connections arrive on a node without the conntrack entry.
 
 ---
 
-## Packet Flow - Service Backend to External
+## Steering in OVN (ovnkube-controller)
 
-### Scenario: Backend Pod Accesses External (with EgressService)
-
-**Backend pod accesses external destination**:
-
-```bash
-# From service backend pod
-kubectl exec -n backend backend-pod-1 -- curl https://partner-api.example.com
-```
-
-**Packet Flow Table**:
-
-| Step | Where | srcIP:port | dstIP:port | Comment |
-|------|-------|------------|------------|---------|
-| 1 | Pod netns | 10.128.0.10:54321 | 198.51.100.50:443 | Backend pod sends |
-| 2 | OVS br-int | 10.128.0.10:54321 | 198.51.100.50:443 | Packet enters switch |
-| 3 | Node switch | 10.128.0.10:54321 | 198.51.100.50:443 | Check if service backend |
-| 4 | Node switch | 10.128.0.10:54321 | 198.51.100.50:443 | **Match: Pod is service endpoint** |
-| 5 | Cluster router | 10.128.0.10:54321 | 198.51.100.50:443 | Route to GR |
-| 6 | Join switch | 10.128.0.10:54321 | 198.51.100.50:443 | Cluster router → GR |
-| 7 | Gateway router | 10.128.0.10:54321 | 198.51.100.50:443 | Enter GR_node1 |
-| 8 | Gateway router (SNAT) | **203.0.113.20:12345** | 198.51.100.50:443 | **SNAT to LoadBalancer IP** |
-| 9 | eth0 (node1) | 203.0.113.20:12345 | 198.51.100.50:443 | Exit via node interface |
-| 10 | External network | 203.0.113.20:12345 | 198.51.100.50:443 | Route to destination |
-| 11 | Partner API | 203.0.113.20:12345 | 198.51.100.50:443 | API receives request |
-
-**Return Traffic**:
-
-| Step | Where | srcIP:port | dstIP:port | Comment |
-|------|-------|------------|------------|---------|
-| 1 | Partner API | 198.51.100.50:443 | 203.0.113.20:12345 | API sends reply |
-| 2 | External network | 198.51.100.50:443 | 203.0.113.20:12345 | Route to node1 |
-| 3 | eth0 (node1) | 198.51.100.50:443 | 203.0.113.20:12345 | Packet arrives |
-| 4 | Gateway router | 198.51.100.50:443 | 203.0.113.20:12345 | Conntrack match |
-| 5 | Gateway router (un-SNAT) | 198.51.100.50:443 | **10.128.0.10:54321** | **Dest restored to pod IP** |
-| 6 | Join switch | 198.51.100.50:443 | 10.128.0.10:54321 | GR → cluster router |
-| 7 | Cluster router | 198.51.100.50:443 | 10.128.0.10:54321 | Route to node switch |
-| 8 | Node switch | 198.51.100.50:443 | 10.128.0.10:54321 | Route to pod |
-| 9 | OVS br-int | 198.51.100.50:443 | 10.128.0.10:54321 | Output to veth |
-| 10 | Pod netns | 198.51.100.50:443 | 10.128.0.10:54321 | Pod receives reply |
-
-**Key Observations**:
-- **Step 4**: Pod identified as service backend (matches service selector)
-- **Step 8**: SNAT to LoadBalancer IP (203.0.113.20), not node IP or EgressIP
-- **External API sees**: Source IP = 203.0.113.20 (Service identity)
-- **Return traffic**: Routed to node1 (where LoadBalancer IP is assigned)
-
----
-
-## sourceIPBy Modes
-
-### Mode 1: LoadBalancerIP
-
-**Use Service's LoadBalancer external IP as source**:
-
-```yaml
-spec:
-  sourceIPBy: LoadBalancerIP
-```
-
-**Requirements**:
-- Service must be type `LoadBalancer`
-- Service must have `.status.loadBalancer.ingress[].ip` allocated
-
-**Behavior**:
-```
-Service LoadBalancer IP: 203.0.113.20
-Backend pod egress → SNAT to 203.0.113.20
-```
-
-**Advantages**:
-- Reuses existing LoadBalancer IP (no additional IP needed)
-- Source IP matches service's public identity
-
-**Limitations**:
-- Only works with LoadBalancer services (not ClusterIP or NodePort)
-- LoadBalancer IP must be allocated
-
-### Mode 2: Network
-
-**Source IP decided by the host network the traffic is routed through**:
-
-```yaml
-spec:
-  sourceIPBy: Network
-  network: <network-name>  # Optional: specify network
-```
-
-**Behavior**:
-- No IP is allocated and no node is selected: cluster-manager sets `status.host` to a special "no SNAT" value
-- Each node keeps its local endpoints' egress traffic on that node and does not SNAT it to the LoadBalancer IP
-- `network` names a host routing table (e.g. a VRF); ovnkube-node adds `ip rule` entries (priority 5000) so the endpoints' traffic is routed with that table, and the source IP is whatever that network's routing/masquerading yields
-- Only supported in local gateway mode
-
-**Advantages**:
-- Works with any service type (ClusterIP, NodePort, LoadBalancer)
-- Dedicated IP for service egress (independent of LoadBalancer IP)
-
-**Limitations**:
-- Requires additional IP allocation
-- Must configure external routing for allocated IP
-
----
-
-## OVN Database State
-
-### NBDB NAT Rule for EgressService
-
-```bash
-# Show NAT rule on gateway router
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl find NAT type=snat external_ip="203.0.113.20"
-
-_uuid               : egresssvc-uuid
-external_ip         : "203.0.113.20"  # Service LoadBalancer IP
-external_mac        : []
-logical_ip          : "10.128.0.10,10.128.0.11"  # Service backend IPs
-logical_port        : []
-options             : {
-    stateless="false",
-    egressservice="backend/backend-api-egress"
-}
-type                : snat
-
-# List all SNAT rules
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl lr-nat-list GR_node1
-
-TYPE             EXTERNAL_IP        LOGICAL_IP            EXTERNAL_MAC         LOGICAL_PORT
-snat             203.0.113.20       10.128.0.10           []                   []
-snat             203.0.113.20       10.128.0.11           []                   []
-```
-
-**NAT Rule Fields**:
-- **external_ip**: Service LoadBalancer IP (or Network-allocated IP)
-- **logical_ip**: Service backend pod IPs
-- **options.egressservice**: Reference to EgressService CR
-
-### Identifying and Steering Service Backends
-
-**EgressService identifies backends via the Service's EndpointSlices**. In ovnkube-controller (`go-controller/pkg/ovn/controller/egressservice/`), `Controller.syncEgressService` calls `allEndpointsFor`:
+`Controller.syncEgressService` in `egressservice_zone.go` does nothing (and removes existing configuration) when `status.host` is empty or `ALL`, the Service is missing, or it has no ingress IP. Otherwise it computes the endpoints with `allEndpointsFor`:
 
 ```go
 // go-controller/pkg/ovn/controller/egressservice/egressservice_zone_service.go
-// Returns cluster-networked endpoints for the given service grouped by IPv4/IPv6.
-// v[4|6]LocalEndpoints contains endpoints hosted in the local zone.
-// v[4|6]RemoteEndpoints contains endpoints hosted in remote zones.
 func (c *Controller) allEndpointsFor(svc *corev1.Service) (
     v4LocalEndpoints, v6LocalEndpoints, v4RemoteEndpoints, v6RemoteEndpoints sets.Set[string],
-    err error) {
-    // Get the endpoint slices associated to the Service
-    // ...
-    endpointSlices, err := c.endpointSliceLister.EndpointSlices(svc.Namespace).List(esLabelSelector)
-    // ...
-    podIPs, err := util.EgressServicePodIPs(svc, c.podLister)
-    // ...
-    for _, eps := range endpointSlices {
-        // ... skip FQDN slices, pick the v4 or v6 sets
-        for _, ep := range eps.Endpoints {
-            // ... ignore endpoints without a node or with an unknown zone
-            for _, ip := range ep.Addresses {
-                ipStr := utilnet.ParseIPSloppy(ip).String()
-                if podIPs[ipStr] == *ep.NodeName && !services.IsHostEndpoint(ipStr, &util.DefaultNetInfo{}) {
-                    // ... insert into the local or remote set
-                }
-            }
-        }
-    }
-    return
-}
+    err error)
 ```
 
-Endpoint readiness is not checked. An endpoint address is only used if it belongs to a non-host-networked pod of the namespace that runs on the endpoint's node (`util.EgressServicePodIPs`).
+Endpoint readiness is not checked. An endpoint address is only used if it is the status IP of a non-host-networked pod in the Service's namespace that runs on the endpoint's `nodeName` (`util.EgressServicePodIPs`). Endpoints are split into those on nodes of the local zone and those on remote zones.
 
-For each endpoint the zone controller then creates a reroute logical router policy on the cluster router (`createOrUpdateLogicalRouterPoliciesOps`): match `ip4.src == <endpoint IP>`, priority `EgressSVCReroutePriority` (101), next hop the management port IP of the node in `status.host` when that node is in the local zone, or that node's transit switch IP when it is in a remote zone. This steers the backend's egress traffic to the host network stack of the selected node, where ovnkube-node performs the SNAT to the LoadBalancer IP.
+For each endpoint a reroute logical router policy is created on the cluster router (`createOrUpdateLogicalRouterPoliciesOps`):
+
+| Field | Value |
+|-------|-------|
+| `priority` | 101 (`types.EgressSVCReroutePriority`) |
+| `match` | `ip4.src == <endpoint IP>` / `ip6.src == <endpoint IP>` |
+| `action` | `reroute` |
+| `nexthops` | one IP, see below |
+| `external_ids` | `EgressSVC=<namespace>/<name>` (local endpoints) or `EgressSVC=<namespace>/<name>:ic` (remote endpoints) |
+
+| Selected node | Endpoint | Policy in this zone |
+|---------------|----------|---------------------|
+| In local zone | In local zone | next hop = selected node's management port IP |
+| In local zone | In remote zone | next hop = selected node's management port IP, `:ic` key |
+| In remote zone | In local zone | next hop = selected node's transit switch IP |
+| In remote zone | In remote zone | none |
+
+So with one zone per node, the endpoint's zone sends the packet over the transit switch to the selected node's zone, and the selected node's zone has an `:ic` policy that reroutes it to the management port.
+
+The IPs of local endpoints are also added to the `egresssvc-served-pods` address set (`EgressServiceServedPodsAddrSetName`). The priority 102 (`types.DefaultNoRereoutePriority`) allow policies shared with EgressIP use this address set so that pod-to-node-IP traffic is not rerouted; the other 102 policies exempt pod-to-pod and pod-to-join-subnet traffic.
+
+```bash
+# On the zone of an endpoint or of the selected node
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
+  ovn-nbctl --columns=priority,match,action,nexthops,external_ids \
+  find Logical_Router_Policy priority=101
+
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
+  ovn-nbctl find Address_Set external_ids:name=egresssvc-served-pods
+```
 
 ---
 
-## SBDB Logical Flows
+## Host Configuration (ovnkube-node)
 
-### SNAT Flow for EgressService
+`Controller.syncEgressService` in `egressservice_node.go` configures a service when `shouldConfigureEgressSVC` is true: `status.host` is this node or `ALL`, and the Service is a LoadBalancer with an ingress IP.
+
+**SNAT** (only when `status.host` is this node). The controller owns the chain `egress-services` in table `inet ovn-kubernetes` (type nat, hook postrouting, SNAT priority):
+
+```text
+mark == 0x3f0 return                               # comment "DoNotSNAT"
+snat to ip saddr map @egress-service-snat-v4
+snat to ip6 saddr map @egress-service-snat-v6
+```
+
+Each map element is `<endpoint IP> : <LoadBalancer ingress IP>` with the service key `<namespace>/<name>` as comment. All endpoints of the service are added, whichever node they run on. Only the address family rules for the cluster's IP families are created.
+
+**ip rules** (only when `spec.network` is set). For every endpoint IP and every ClusterIP of the Service:
+
+```text
+ip rule add prio 5000 from <IP> table <spec.network>
+```
+
+When the Service has `externalTrafficPolicy: Local`, a rule `from <host ETP-local masquerade IP> sport <nodePort> table <spec.network>` is added per node port so that replies to ingress traffic use the same table. When `status.host` is `ALL` only endpoints running on this node are considered and no SNAT elements are written.
 
 ```bash
-# Show logical flows for EgressService SNAT
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-sbctl lflow-list GR_node1 | grep "nat_snat.*203.0.113.20"
-
-table=3(lr_out_snat), priority=125, match=(ip4 && ip4.src == 10.128.0.10),
-    action=(ct_snat(203.0.113.20);)
-
-table=3(lr_out_snat), priority=125, match=(ip4 && ip4.src == 10.128.0.11),
-    action=(ct_snat(203.0.113.20);)
+# On the selected node
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c ovnkube-controller -- \
+  nft list chain inet ovn-kubernetes egress-services
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c ovnkube-controller -- \
+  nft list map inet ovn-kubernetes egress-service-snat-v4
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c ovnkube-controller -- \
+  ip rule show priority 5000
 ```
 
-**Flow Breakdown**:
-- **table=3**: `lr_out_snat` (Logical Router Egress SNAT)
-- **priority=125**: Higher than EgressIP (120) and default node SNAT (100)
-- **match**: Service backend pod IPs
-- **action**: `ct_snat(203.0.113.20)` - SNAT to Service LoadBalancer IP
+---
 
-**Priority Hierarchy**:
-```
-Priority 125: EgressService SNAT (highest)
-  ↓
-Priority 120: EgressIP SNAT
-  ↓
-Priority 100: Default node IP SNAT (lowest)
-```
+## Packet Flow (`sourceIPBy: LoadBalancerIP`)
 
-**Why higher priority?**
-- EgressService should override EgressIP and default SNAT for service backends
-- Service identity takes precedence over pod or node identity
+Example values: endpoint pod `10.244.1.6` on `node2`, selected node `node1`, LoadBalancer ingress IP `203.0.113.20`, external destination `198.51.100.50`.
+
+| Step | Where | srcIP | dstIP | Comment |
+|------|-------|-------|-------|---------|
+| 1 | Pod on node2 | 10.244.1.6 | 198.51.100.50 | Pod sends to its default gateway |
+| 2 | Cluster router, node2 zone | 10.244.1.6 | 198.51.100.50 | Priority 101 policy reroutes to node1's transit switch IP |
+| 3 | Transit switch (Geneve to node1) | 10.244.1.6 | 198.51.100.50 | |
+| 4 | Cluster router, node1 zone | 10.244.1.6 | 198.51.100.50 | Priority 101 `:ic` policy reroutes to node1's management port IP |
+| 5 | node1 host, `ovn-k8s-mp0` | 10.244.1.6 | 198.51.100.50 | Host routing (table `spec.network` if set) |
+| 6 | node1 host, nftables `egress-services` | **203.0.113.20** | 198.51.100.50 | SNAT from the map |
+| 7 | node1 egress interface | 203.0.113.20 | 198.51.100.50 | Interface chosen by the host routing table |
+
+If the endpoint runs on the selected node, steps 2-4 collapse into one policy that reroutes directly to the management port.
+
+The reply is addressed to the LoadBalancer IP and must arrive on node1. The host conntrack entry created in step 6 reverses the SNAT and the host routes the packet to the pod through `ovn-k8s-mp0` and the cluster router.
+
+Because the SNAT is installed by `ovnkube-node` independently of the OVN policies, traffic can briefly reach the selected node before its SNAT element exists and leave with the pod IP; see "Dealing with non SNATed traffic" in the feature page.
+
+---
+
+## `sourceIPBy: Network`
+
+- `status.host` is `ALL`; no node is selected and the node label is not set.
+- `ovnkube-controller` creates no logical router policies; traffic leaves through each endpoint's own node as usual.
+- Each `ovnkube-node` adds the priority 5000 `ip rule` entries for its local endpoints (and the Service ClusterIPs) when `spec.network` is set, and no SNAT elements.
+- The source IP is whatever the masquerade rules of that host network produce.
+- Local gateway mode only. In shared gateway mode cluster-manager logs `Using SourceIPBy=Network is not supported on Shared gateway mode` and leaves the host empty.
+- The Service must still be type `LoadBalancer` with an ingress IP for `ovnkube-node` to configure it.
 
 ---
 
 ## Interaction with EgressIP
 
-### Scenario: Pod has Both EgressIP and is Service Backend
-
-**Setup**:
-
-```yaml
-# EgressIP for all production pods
-apiVersion: k8s.ovn.org/v1
-kind: EgressIP
-metadata:
-  name: production-egressip
-spec:
-  podSelector:
-    matchLabels:
-      env: production
-  egressIPs:
-  - 203.0.113.10
-
----
-# EgressService for backend-api service
-apiVersion: k8s.ovn.org/v1
-kind: EgressService
-metadata:
-  name: backend-api-egress
-  namespace: backend
-spec:
-  sourceIPBy: LoadBalancerIP  # Service IP: 203.0.113.20
-
----
-# Backend pod (matches both EgressIP and is service endpoint)
-apiVersion: v1
-kind: Pod
-metadata:
-  name: backend-pod-1
-  namespace: backend
-  labels:
-    env: production  # Matches EgressIP selector
-    app: backend-api  # Service selector
-```
-
-**Which SNAT rule applies?**
-
-**Answer**: **EgressService SNAT takes precedence** (priority 125 > 120)
-
-**Behavior**:
-```
-Backend pod egress traffic → SNAT to 203.0.113.20 (Service LoadBalancer IP)
-  (NOT 203.0.113.10 - EgressIP)
-```
-
-**NAT Rule Evaluation**:
-
-| Source Pod | EgressIP Match? | EgressService Match? | SNAT Result |
-|------------|-----------------|----------------------|-------------|
-| backend-pod-1 | Yes (env=production) | Yes (service backend) | **203.0.113.20** (EgressService) |
-| other-pod (env=production) | Yes | No | 203.0.113.10 (EgressIP) |
-| another-pod (no labels) | No | No | 192.168.1.10 (node IP) |
+EgressIP reroute policies on the cluster router use priority 100 (`types.EgressIPReroutePriority`), EgressService policies use 101. For a pod selected by an EgressIP that is also an endpoint of an EgressService with `sourceIPBy: LoadBalancerIP`, the EgressService policy wins and the traffic leaves with the LoadBalancer IP.
 
 ---
 
-## Node Assignment for EgressService IP
-
-### Assignment Logic
-
-**One node is selected as the egress host for each EgressService**. The selection is done centrally by cluster-manager (`go-controller/pkg/clustermanager/egressservice/`), in `Controller.syncEgressService`:
-
-1. The EgressService and the Service with the same namespace/name are fetched. If `sourceIPBy` is `Network`, no node is selected: the status host is set to the special "no SNAT" value (only supported in local gateway mode) and the function returns.
-2. If the Service has no LoadBalancer ingress IP, or has no cluster-networked endpoints (`backendNodesFor`), the status host is cleared.
-3. Otherwise the node selector from `spec.nodeSelector` is used (restricted to the endpoints' nodes when the Service has `externalTrafficPolicy: Local`) and a node is picked with `selectNodeFor`.
-4. The result is written to `status.host` (`setEgressServiceHost`) and the node is labelled for the service (`labelNodeForService`).
-
-```go
-// go-controller/pkg/clustermanager/egressservice/egressservice_cluster_node.go
-// Returns the most suitable nodeState of the node for the given selector -
-// The most suitable node being one that matches the selector with the
-// least amount of allocations and is not in a "draining" state.
-func (c *Controller) selectNodeFor(selector labels.Selector) (*nodeState, error) {
-    nodes, err := c.watchFactory.GetNodesBySelector(selector)
-    // ...
-    allReadyNodes := sets.New[string]()
-    for _, n := range nodes {
-        if nodeIsReady(n) {
-            allReadyNodes.Insert(n.Name)
-        }
-    }
-
-    cachedNames, cachedStates := c.cachedNodesFor(selector)
-
-    freeNodes := allReadyNodes.Difference(cachedNames)
-    if freeNodes.Len() > 0 {
-        // We have a matching node with 0 allocations, we can just use it
-        // instead of using one from the cache.
-        node, _ := freeNodes.PopAny()
-        return c.nodeStateFor(node)
-    }
-
-    // ... otherwise sort cachedStates by number of allocations and return
-    // the first node that is not draining
-
-    return nil, fmt.Errorf("no suitable node for selector: %s", selector.String())
-}
-```
-
-**Node Configuration**:
-
-Cluster-manager does not configure any IP. The LoadBalancer ingress IP is not added to a node interface by OVN-Kubernetes; attracting return traffic for it to the selected node is left to the LoadBalancer implementation (the node label lets it announce the service only from that node). On the selected node, the ovnkube-node EgressService controller (`go-controller/pkg/node/controllers/egressservice/egressservice_node.go`, `Controller.syncEgressService`) programs the SNAT when `shouldConfigureEgressSVC` is true for this node:
+## Troubleshooting
 
 ```bash
-# On assigned node (node1): endpoint IP -> LoadBalancer IP SNAT mappings
-nft list map inet ovn-kubernetes egress-service-snat-v4
+# Selected node and label
+kubectl get egressservice -n <namespace> <name> -o jsonpath='{.status.host}'
+kubectl get nodes -l egress-service.k8s.ovn.org/<namespace>-<name>=
 
-# ip rules created when spec.network is set (priority 5000)
-ip rule show | grep 5000
+# Service must be a LoadBalancer with an ingress IP
+kubectl get svc -n <namespace> <name> -o jsonpath='{.status.loadBalancer.ingress}'
 ```
 
----
-
-## Verification Commands
-
-### Check EgressService Status
-
-```bash
-# Get EgressService
-kubectl get egressservice -n backend backend-api-egress
-
-# Check assigned node
-kubectl get egressservice -n backend backend-api-egress -o jsonpath='{.status.host}'
-# Output: node1
-```
-
-### Check Service LoadBalancer IP
-
-```bash
-# Get service LoadBalancer IP
-kubectl get svc backend-api -o jsonpath='{.status.loadBalancer.ingress[0].ip}'
-# Output: 203.0.113.20
-```
-
-### Check NAT Rules
-
-```bash
-# List SNAT rules for EgressService
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl find NAT options:egressservice="backend/backend-api-egress"
-
-# Check SNAT to Service LoadBalancer IP
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl lr-nat-list GR_node1 | grep 203.0.113.20
-```
-
-### Test Source IP
-
-```bash
-# From service backend pod, check source IP
-kubectl exec -n backend backend-pod-1 -- curl -s https://ifconfig.me
-# Should return: 203.0.113.20 (Service LoadBalancer IP)
-
-# From non-backend pod, check source IP
-kubectl exec -n backend other-pod -- curl -s https://ifconfig.me
-# Returns: node IP or EgressIP (not Service LoadBalancer IP)
-```
-
----
-
-## Common Issues
-
-### Issue 1: Backend Pod Still Using Node IP
-
-**Symptom**: Service backend egress shows node IP, not Service LoadBalancer IP
-
-**Possible Causes**:
-1. EgressService not created or not applied to service
-2. Service doesn't have LoadBalancer IP allocated
-3. NAT rule not created
-
-**Debug**:
-
-```bash
-# Check EgressService status
-kubectl get egressservice -n backend
-
-# Check Service LoadBalancer IP
-kubectl get svc backend-api -o yaml | grep -A5 loadBalancer
-
-# Check NAT rules
-ovn-nbctl lr-nat-list GR_node1 | grep <loadbalancer-ip>
-```
-
-**Fix**: Verify LoadBalancer IP allocated, restart EgressService controller.
-
-### Issue 2: sourceIPBy: LoadBalancerIP but Service is ClusterIP
-
-**Symptom**: EgressService not working, no SNAT rule created
-
-**Cause**: sourceIPBy: LoadBalancerIP requires Service type LoadBalancer
-
-**Fix**: Change Service to type LoadBalancer or use sourceIPBy: Network
-
-```yaml
-spec:
-  sourceIPBy: Network
-  network: default
-```
-
-### Issue 3: EgressService IP Not on Node Interface
-
-**Symptom**: EgressService IP assigned but not configured on interface
-
-**Debug**:
-
-```bash
-# Check assigned node
-kubectl get egressservice <name> -o jsonpath='{.status.host}'
-
-# On assigned node, check interface
-ip addr show eth0 | grep <egressservice-ip>
-```
-
-**Fix**: Restart zone controller on assigned node, check permissions.
+| Symptom | Check |
+|---------|-------|
+| `status.host` empty | Service has no ingress IP or no eligible endpoints; no ready node matches `nodeSelector` (cluster-manager returns `no suitable node for selector`); `sourceIPBy: Network` in shared gateway mode |
+| Traffic leaves with the node IP | No priority 101 policy for the pod IP in the pod's zone: the EndpointSlice endpoint has no `nodeName`, or its address is not a pod IP of the Service's namespace |
+| Traffic leaves with the pod IP | Element missing from `egress-service-snat-v4`/`-v6` on the selected node |
+| Replies are lost | Ingress for the LoadBalancer IP is not attracted exclusively to the labelled node |
+| Traffic uses the wrong interface | `ip rule show priority 5000` and `ip route show table <spec.network>` on the node |
 
 ---
 
 ## See Also
 
-- [EgressIP Traffic Flow](egressip-traffic.md) - Pod-level egress IP assignment
-- [EgressFirewall](egressfirewall.md) - Firewall rules for egress traffic
-- [EgressQoS](egressqos.md) - QoS marking for egress traffic
-- [EgressService Controller](../../controllers/ovn-controller/egressservice-zone-controller.md) - Controller implementation
+- [Egress Service feature](../../features/cluster-egress-controls/egress-service.md)
+- [EgressService CRD](../../api-reference/crds/egressservice.md)
+- [EgressService Cluster Controller](../../controllers/cluster-manager/egressservice-cluster.md)
+- [EgressService Zone Controller](../../controllers/ovn-controller/egressservice-zone-controller.md)
+- [EgressService Node Controller](../../controllers/node/egressservice-node-controller.md)
+- [EgressIP Traffic Flow](egressip-traffic.md)
 
----
-
-## Document Control
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-04-20 | Documentation Team | Initial EgressService flow (Phase 4, Week 19) |
-
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

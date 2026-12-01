@@ -687,17 +687,6 @@ iperf3 -c <destination> -b 20M  # Test 20 Mbps
 
 ---
 
-## Performance Metrics
-
-| Metric | Value | Notes |
-|--------|-------|-------|
-| **NetworkQoS creation** | ~1-2s | Meter + QoS programming |
-| **DSCP marking overhead** | ~10µs | Per packet |
-| **Metering overhead** | ~20µs | Token bucket check per packet |
-| **Max rules per NetworkQoS** | 20 | Hard limit (`MaxItems`) |
-
----
-
 ## Comparison: NetworkQoS vs EgressQoS
 
 | Feature | NetworkQoS (v1alpha1) | EgressQoS (v1) |
@@ -748,4 +737,4 @@ iperf3 -c <destination> -b 20M  # Test 20 Mbps
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial NetworkQoS API reference (Phase 5, Week 21) |
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

@@ -200,9 +200,9 @@ Follow these steps to migrate your [CRD Name] resources:
 ### Step 1: Upgrade OVN-Kubernetes
 
 ```bash
-# Upgrade to version with [TargetVersion] support
-# (Exact procedure depends on deployment method)
-kubectl apply -f ovn-kubernetes-vX.Y.Z.yaml
+# Upgrade to a release with [TargetVersion] support.
+# The exact procedure depends on the deployment method.
+[Upgrade commands]
 ```
 
 Verify both [SourceVersion] and [TargetVersion] are served:
@@ -543,18 +543,17 @@ kubectl get [crd-resource-name] -n [crd-name]-migration-test test-resource -o ya
 
 ## Getting Help
 
-- **GitHub Issues**: https://github.com/ovn-org/ovn-kubernetes/issues
-- **Migration Questions**: Tag issues with `migration` and `[crd-name]`
-- **Mailing List**: ovn-kubernetes@lists.ovn.org
-- **Slack**: #ovn-kubernetes on Kubernetes Slack
+- **GitHub Issues**: https://github.com/ovn-kubernetes/ovn-kubernetes/issues
+- **Mailing List**: https://groups.google.com/g/ovn-kubernetes
+- **Slack**: #ovn-kubernetes on the CNCF Slack workspace (https://cloud-native.slack.com/)
 
 ---
 
 ## Related Documentation
 
 - [API Versions Overview](api-versions.md)
-- [Compatibility Matrix](compatibility-matrix.md)
-- `[CRD Name]` API Reference - link to `../api-reference/crds/[crd-filename].md`
+- [External requirements](../features/requirements.md)
+- `[CRD Name]` API Reference - link to `../api-reference/[crd-filename]-api-spec.md`
 - `[CRD Name]` Examples - link to `../examples/by-feature/[crd-name]/`
 
 ---
@@ -592,7 +591,7 @@ kubectl get [crd-resource-name] -n [crd-name]-migration-test test-resource -o ya
 - `[TargetVersion]` - Target API version (e.g., "v1")
 - `[crd-resource-name]` - Plural kubectl resource name (e.g., "networkqoses")
 - `[crd-plural-name]` - CRD plural name (e.g., "networkqoses")
-- `[crd-filename]` - API reference filename (e.g., "networkqos")
+- `[crd-filename]` - API reference filename prefix (e.g., "network-qos")
 - `[source-version]` - Source version (e.g., "v1alpha1")
 - `[target-version]` - Target version (e.g., "v1")
 - All `[Field1]`, `[Field2]`, etc. - Actual field names

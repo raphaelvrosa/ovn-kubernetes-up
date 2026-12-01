@@ -1599,4 +1599,4 @@ spec:
 **Status**: Production
 **Maintained by**: OVN-Kubernetes Team
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

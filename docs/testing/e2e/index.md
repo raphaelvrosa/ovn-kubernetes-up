@@ -6,43 +6,55 @@ render_macros: false
 
 # E2E Testing Patterns
 
-> **Last Updated**: 2026-04-17
 > **Test Location**: `test/e2e/`
 > **Framework**: Ginkgo v2 + Kubernetes E2E Framework
 > **Infrastructure**: KIND (Kubernetes in Docker)
-> **Test Suites**: 80 suites covering 22 features
+
+How to set up a cluster and run the tests is described in the
+[local testing guide](../../developer-guide/local_testing_guide.md). This page
+describes how the tests are written.
 
 ---
 
 ## Overview
 
-**End-to-End (E2E) tests** validate OVN-Kubernetes behavior in a real Kubernetes cluster. Unlike unit and integration tests, E2E tests run against an actual cluster and verify complete user-facing workflows.
+**End-to-End (E2E) tests** validate OVN-Kubernetes behavior in a real Kubernetes cluster. Unlike unit tests, E2E tests run against an actual cluster and verify complete user-facing workflows.
 
 **Key Characteristics**:
 - Real Kubernetes cluster (KIND-based)
-- Multi-node scenarios (3+ node clusters)
+- Multi-node scenarios
 - Real network traffic validation
 - External container testing
 - Full controller integration
 
 **Test Organization**:
 ```
-test/e2e/
-├── e2e_suite_test.go           # Suite setup (BeforeSuite, TestMain)
-├── e2e.go                       # Common helpers (pod creation, connectivity checks)
-├── service.go                   # Service E2E tests
-├── pod.go                       # Pod networking E2E tests
-├── egressip.go                  # EgressIP E2E tests
-├── networkpolicy.go             # Network Policy E2E tests
-└── ...                          # Additional feature tests
-
-infraprovider/                   # Infrastructure abstraction
-├── providers/kind/              # KIND-specific implementation
-└── api/                         # Provider interface
-
-deploymentconfig/                # Deployment abstraction
-└── configs/kind/                # KIND configuration
+test/
+├── Makefile                     # control-plane, shard-*, conformance, test-crd targets
+├── scripts/                     # e2e-cp.sh, e2e-kind.sh, install-kind.sh, ...
+├── crd-integration/             # CRD admission tests (envtest, no cluster)
+└── e2e/                         # A single Go package and Ginkgo suite
+    ├── e2e_suite_test.go        # Suite setup (TestMain, BeforeSuite, TestE2E)
+    ├── util.go, e2e.go          # Common helpers (wrappedTestFramework, pod creation, ...)
+    ├── service.go               # Service E2E tests
+    ├── pod.go                   # Pod networking E2E tests
+    ├── egressip.go              # EgressIP E2E tests
+    ├── ...                      # Additional feature tests
+    ├── feature/                 # Feature labels
+    ├── label/                   # Label construction
+    ├── images/                  # Test image names
+    ├── infraprovider/           # Infrastructure abstraction
+    │   ├── api/                 # Provider interface
+    │   ├── engine/              # Container engine helpers
+    │   └── providers/kind/      # KIND-specific implementation
+    └── deploymentconfig/        # Deployment abstraction
+        ├── api/
+        └── configs/kind/        # KIND configuration
 ```
+
+CRD admission behavior (defaulting, validation, CEL rules) is not tested here
+but in `test/crd-integration/`; see
+[CRD integration tests](../../developer-guide/local_testing_guide.md#crd-integration-tests).
 
 ---
 
@@ -50,66 +62,57 @@ deploymentconfig/                # Deployment abstraction
 
 ### Suite Setup
 
-All E2E tests use a common suite setup pattern:
+The suite is set up in `test/e2e/e2e_suite_test.go`:
 
 ```go
-package e2e
-
-import (
-    "testing"
-    "github.com/onsi/ginkgo/v2"
-    "github.com/onsi/gomega"
-    "k8s.io/kubernetes/test/e2e/framework"
-)
-
 var _ = ginkgo.BeforeSuite(func() {
-    // Verify kubeconfig is set
+    // Make sure the framework's kubeconfig is set.
     gomega.Expect(framework.TestContext.KubeConfig).NotTo(gomega.Equal(""))
 
-    // Load K8s clientset
+    // Preload e2e test images into the cluster
+    infraprovider.Get().PreloadImages(deploymentconfig.Get().GetRequiredImages())
+
     _, err := framework.LoadClientset()
     framework.ExpectNoError(err)
-
-    // Initialize IP allocator for test IP ranges
     config, err := framework.LoadConfig()
     framework.ExpectNoError(err)
     client, err := clientset.NewForConfig(config)
-    framework.ExpectNoError(err)
+    framework.ExpectNoError(err, "k8 clientset is required to list nodes")
 
-    err = ipalloc.InitPrimaryIPAllocator(client.CoreV1().Nodes())
-    framework.ExpectNoError(err)
+    // Skipped for the DPU Uplink e2e environment
+    err = allocators.InitPrimaryIPAllocator(client.CoreV1().Nodes())
+    framework.ExpectNoError(err, "failed to initialize node primary IP allocator")
 })
 
 func TestE2E(t *testing.T) {
+    // ...
     gomega.RegisterFailHandler(framework.Fail)
     ginkgo.RunSpecs(t, "E2E Suite", label.ComponentName())
 }
 ```
 
 **What BeforeSuite does**:
-1. Validates kubeconfig environment variable
-2. Initializes Kubernetes client
-3. Sets up IP allocator for test resources
-4. Validates infrastructure provider (KIND)
+1. Checks that a kubeconfig was given to the test framework
+2. Preloads the test images into the cluster
+3. Initializes a Kubernetes client
+4. Initializes the allocator of node primary network IPs used by tests
 
 ### Test Framework Pattern
 
-E2E tests use `wrappedTestFramework()` helper:
+E2E tests use the `wrappedTestFramework()` helper:
 
 ```go
 var _ = ginkgo.Describe("Services", feature.Service, func() {
     f := wrappedTestFramework("services")
 
-    var cs clientset.Interface
+    var (
+        cs          clientset.Interface
+        providerCtx infraapi.Context
+    )
 
     ginkgo.BeforeEach(func() {
         cs = f.ClientSet
-    })
-
-    cleanupFn := func() {}
-
-    ginkgo.AfterEach(func() {
-        cleanupFn()
+        providerCtx = infraprovider.Get().NewTestContext()
     })
 
     ginkgo.It("should create a ClusterIP service", func() {
@@ -118,12 +121,16 @@ var _ = ginkgo.Describe("Services", feature.Service, func() {
 })
 ```
 
-**What `wrappedTestFramework` provides**:
+`wrappedTestFramework` returns a Kubernetes `*framework.Framework` with
+privileged pod security, so tests get:
+
 - `f.ClientSet` - Kubernetes client
 - `f.Namespace` - Isolated test namespace (auto-created, auto-cleaned)
 - `f.DynamicClient` - Dynamic K8s client for CRDs
 
-**Cleanup Pattern**: Tests set `cleanupFn` to custom cleanup logic that runs in `AfterEach`.
+It also registers a `JustAfterEach` that, when a spec fails or a coredump is
+found, copies the OVS and OVN database files of every node to
+`/var/log/e2e-dbs/` on that node, and aborts the suite if a coredump is found.
 
 ---
 
@@ -131,20 +138,19 @@ var _ = ginkgo.Describe("Services", feature.Service, func() {
 
 ### Overview
 
-E2E tests run on **KIND (Kubernetes in Docker)** clusters:
+E2E tests run on **KIND (Kubernetes in Docker)** clusters. `TestMain` selects
+the KIND infrastructure provider and deployment configuration:
 
 ```go
 func TestMain(m *testing.M) {
+    // Register test flags, then parse flags.
     handleFlags()
     ProcessTestContextAndSetupLogging()
 
-    // Verify KIND infrastructure
-    if !infrakind.IsProvider() {
-        klog.Fatal("Cluster provider must be KinD type")
-    }
-    infrastructure := infrakind.New()
-    infraprovider.Set(infrastructure)
-
+    infraprovider.Set(infraproviderkind.New())
+    // ...
+    deploymentconfig.Set(deploymentkind.New(restConfig))
+    // ...
     os.Exit(m.Run())
 }
 ```
@@ -155,29 +161,31 @@ The `infraprovider` package abstracts infrastructure operations:
 
 ```go
 import (
-    "github.com/ovn-org/ovn-kubernetes/test/e2e/infraprovider"
-    infraapi "github.com/ovn-org/ovn-kubernetes/test/e2e/infraprovider/api"
+    "github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/images"
+    "github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/infraprovider"
+    infraapi "github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/infraprovider/api"
 )
 
-// Get infrastructure provider
-provider := infraprovider.Get()
+// Per-test context: everything created through it is removed after the test
+providerCtx := infraprovider.Get().NewTestContext()
 
-// Create test context
-providerCtx := provider.NewTestContext()
+// The network the cluster nodes are attached to
+primaryProviderNetwork, err := infraprovider.Get().PrimaryNetwork()
 
-// Create external container (runs in Docker)
+// Create an external container (runs outside the cluster)
+externalContainerPort := infraprovider.Get().GetExternalContainerPort()
 externalContainer := infraapi.ExternalContainer{
     Name:    "echo-server",
     Image:   images.AgnHost(),
-    Network: "kind",  // KIND Docker network
-    CmdArgs: []string{"netexec", "--http-port", "8080"},
-    ExtPort: 8080,
+    Network: primaryProviderNetwork,
+    CmdArgs: getAgnHostHTTPPortBindCMDArgs(externalContainerPort),
+    ExtPort: externalContainerPort,
 }
-container, err := providerCtx.CreateExternalContainer(externalContainer)
+externalContainer, err = providerCtx.CreateExternalContainer(externalContainer)
 
-// Execute commands in external container
-output, err := provider.ExecExternalContainerCommand(
-    container,
+// Execute commands in the external container
+output, err := infraprovider.Get().ExecExternalContainerCommand(
+    externalContainer,
     []string{"ip", "addr", "show"},
 )
 ```
@@ -201,8 +209,8 @@ ginkgo.It("should allow pod-to-pod communication", func() {
     namespace := f.Namespace.Name
 
     ginkgo.By("Creating server pod")
-    serverPod := e2epod.NewAgnhostPod(namespace, "server", nil, nil, nil)
-    e2epod.NewPodClient(f).CreateSync(context.TODO(), serverPod)
+    serverPod := e2epod.NewAgnhostPod(namespace, "server", nil, nil, nil, "netexec", "--http-port=8080")
+    serverPod = e2epod.NewPodClient(f).CreateSync(context.TODO(), serverPod)
 
     ginkgo.By("Creating client pod")
     clientPod := e2epod.NewAgnhostPod(namespace, "client", nil, nil, nil)
@@ -211,7 +219,7 @@ ginkgo.It("should allow pod-to-pod communication", func() {
     ginkgo.By("Testing connectivity from client to server")
     serverIP := serverPod.Status.PodIP
 
-    cmd := fmt.Sprintf("curl -s http://%s:8080/hostname", serverIP)
+    cmd := fmt.Sprintf("curl -s http://%s/hostname", net.JoinHostPort(serverIP, "8080"))
     stdout, err := e2epodoutput.RunHostCmdWithRetries(
         clientPod.Namespace,
         clientPod.Name,
@@ -224,10 +232,10 @@ ginkgo.It("should allow pod-to-pod communication", func() {
 })
 ```
 
-**Key helpers**:
-- `e2epod.NewAgnhostPod()` - Create pod running agnhost image
-- `e2epod.NewPodClient(f).CreateSync()` - Create pod and wait for Ready
-- `e2epodoutput.RunHostCmdWithRetries()` - Execute command in pod with retries
+**Key helpers** (from `k8s.io/kubernetes/test/e2e/framework`):
+- `e2epod.NewAgnhostPod` - Build a pod running the agnhost image
+- `e2epod.NewPodClient(f).CreateSync` - Create pod, wait for it to be running, return the updated pod
+- `e2epodoutput.RunHostCmdWithRetries` - Execute command in pod with retries
 
 ### Pattern 2: Service Testing
 
@@ -247,13 +255,13 @@ ginkgo.It("should create ClusterIP service and route traffic", func() {
             Name:       "http",
             Protocol:   v1.ProtocolTCP,
             Port:       80,
-            TargetPort: intstr.FromInt(8080),
+            TargetPort: intstr.FromInt32(8080),
         }}
     })
     framework.ExpectNoError(err)
 
     ginkgo.By("Creating backend pod")
-    serverPod := e2epod.NewAgnhostPod(namespace, "backend", nil, nil, nil)
+    serverPod := e2epod.NewAgnhostPod(namespace, "backend", nil, nil, nil, "netexec", "--http-port=8080")
     serverPod.Labels = jig.Labels  // Match service selector
     e2epod.NewPodClient(f).CreateSync(context.TODO(), serverPod)
 
@@ -261,8 +269,7 @@ ginkgo.It("should create ClusterIP service and route traffic", func() {
     clientPod := e2epod.NewAgnhostPod(namespace, "client", nil, nil, nil)
     e2epod.NewPodClient(f).CreateSync(context.TODO(), clientPod)
 
-    svcIP := service.Spec.ClusterIP
-    cmd := fmt.Sprintf("curl -s http://%s:80/hostname", svcIP)
+    cmd := fmt.Sprintf("curl -s http://%s/hostname", net.JoinHostPort(service.Spec.ClusterIP, "80"))
 
     gomega.Eventually(func() string {
         stdout, _ := e2epodoutput.RunHostCmd(
@@ -276,8 +283,8 @@ ginkgo.It("should create ClusterIP service and route traffic", func() {
 ```
 
 **Service patterns**:
-- Use `e2eservice.NewTestJig()` for service creation
-- Jig automatically generates labels and selectors
+- Use `e2eservice.NewTestJig` for service creation
+- The jig generates labels and uses them as the service selector
 - Set `serverPod.Labels = jig.Labels` to select pod
 - Use `Eventually` for service readiness
 
@@ -286,46 +293,41 @@ ginkgo.It("should create ClusterIP service and route traffic", func() {
 Test pod-to-external communication:
 
 ```go
-ginkgo.It("should connect to external service", func() {
-    var externalContainer infraapi.ExternalContainer
+var _ = ginkgo.Describe("External connectivity", func() {
+    f := wrappedTestFramework("external")
+
     var providerCtx infraapi.Context
 
     ginkgo.BeforeEach(func() {
         providerCtx = infraprovider.Get().NewTestContext()
     })
 
-    cleanupFn := func() {}
-
-    ginkgo.AfterEach(func() {
-        cleanupFn()
-    })
-
     ginkgo.It("allows pod to external traffic", func() {
         ginkgo.By("Creating external server")
-        providerNetwork, err := infraprovider.Get().PrimaryNetwork()
-        framework.ExpectNoError(err)
+        primaryProviderNetwork, err := infraprovider.Get().PrimaryNetwork()
+        framework.ExpectNoError(err, "failed to get primary network")
 
-        externalContainer = infraapi.ExternalContainer{
+        externalContainerPort := infraprovider.Get().GetExternalContainerPort()
+        externalContainer := infraapi.ExternalContainer{
             Name:    "external-server",
             Image:   images.AgnHost(),
-            Network: providerNetwork,
-            CmdArgs: []string{"netexec", "--http-port", "8080"},
-            ExtPort: 8080,
+            Network: primaryProviderNetwork,
+            CmdArgs: getAgnHostHTTPPortBindCMDArgs(externalContainerPort),
+            ExtPort: externalContainerPort,
         }
-        container, err := providerCtx.CreateExternalContainer(externalContainer)
-        framework.ExpectNoError(err)
-
-        externalIP := container.GetIPv4()
-        gomega.Expect(externalIP).NotTo(gomega.BeEmpty())
+        externalContainer, err = providerCtx.CreateExternalContainer(externalContainer)
+        framework.ExpectNoError(err, "external container %s must be created", externalContainer.Name)
 
         ginkgo.By("Creating client pod")
         clientPod := e2epod.NewAgnhostPod(f.Namespace.Name, "client", nil, nil, nil)
         e2epod.NewPodClient(f).CreateSync(context.TODO(), clientPod)
 
         ginkgo.By("Testing connectivity to external container")
-        cmd := fmt.Sprintf("curl -s http://%s:8080/hostname", externalIP)
+        // Use GetIPv6() on an IPv6-only cluster
+        cmd := fmt.Sprintf("curl -s http://%s/hostname",
+            net.JoinHostPort(externalContainer.GetIPv4(), externalContainer.GetPortStr()))
 
-        stdout, err := e2epodoutput.RunHostCmdWithRetries(
+        _, err = e2epodoutput.RunHostCmdWithRetries(
             clientPod.Namespace,
             clientPod.Name,
             cmd,
@@ -333,17 +335,16 @@ ginkgo.It("should connect to external service", func() {
             60*time.Second,
         )
         framework.ExpectNoError(err)
-        gomega.Expect(stdout).To(gomega.ContainSubstring("external-server"))
     })
 })
 ```
 
 **External container workflow**:
 1. Create `providerCtx` in `BeforeEach`
-2. Create external container with `CreateExternalContainer()`
+2. Get a port with `GetExternalContainerPort()` and create the external container with `CreateExternalContainer()`
 3. Get container IP (`GetIPv4()` / `GetIPv6()`)
 4. Test connectivity from pod to external IP
-5. Container auto-cleanup on test completion
+5. The container is removed with the test context after the test
 
 ### Pattern 4: Multi-Node Tests
 
@@ -351,14 +352,16 @@ Test traffic across nodes:
 
 ```go
 ginkgo.It("should route traffic between nodes", func() {
-    ginkgo.By("Selecting 3 schedulable nodes")
+    ginkgo.By("Selecting schedulable nodes")
     nodes, err := e2enode.GetBoundedReadySchedulableNodes(
         context.TODO(),
         f.ClientSet,
-        3,
+        2,
     )
-    gomega.Expect(err).NotTo(gomega.HaveOccurred())
-    gomega.Expect(len(nodes.Items)).To(gomega.BeNumerically(">", 2))
+    framework.ExpectNoError(err)
+    if len(nodes.Items) < 2 {
+        e2eskipper.Skipf("Test requires at least 2 schedulable nodes")
+    }
 
     node1 := nodes.Items[0].Name
     node2 := nodes.Items[1].Name
@@ -366,7 +369,7 @@ ginkgo.It("should route traffic between nodes", func() {
     ginkgo.By("Creating server pod on node1")
     serverPod := e2epod.NewAgnhostPod(f.Namespace.Name, "server", nil, nil, nil)
     serverPod.Spec.NodeName = node1  // Pin to node
-    e2epod.NewPodClient(f).CreateSync(context.TODO(), serverPod)
+    serverPod = e2epod.NewPodClient(f).CreateSync(context.TODO(), serverPod)
 
     ginkgo.By("Creating client pod on node2")
     clientPod := e2epod.NewAgnhostPod(f.Namespace.Name, "client", nil, nil, nil)
@@ -374,8 +377,7 @@ ginkgo.It("should route traffic between nodes", func() {
     e2epod.NewPodClient(f).CreateSync(context.TODO(), clientPod)
 
     ginkgo.By("Testing cross-node connectivity")
-    serverIP := serverPod.Status.PodIP
-    cmd := fmt.Sprintf("ping -c 3 %s", serverIP)
+    cmd := fmt.Sprintf("ping -c 3 %s", serverPod.Status.PodIP)
 
     _, err = e2epodoutput.RunHostCmdWithRetries(
         clientPod.Namespace,
@@ -389,7 +391,7 @@ ginkgo.It("should route traffic between nodes", func() {
 ```
 
 **Multi-node patterns**:
-- Use `e2enode.GetBoundedReadySchedulableNodes()` to get nodes
+- Use `e2enode.GetBoundedReadySchedulableNodes` to get nodes
 - Set `pod.Spec.NodeName` to pin pods to specific nodes
 - Validate cross-node routing, tunnel encapsulation
 
@@ -402,10 +404,9 @@ ginkgo.It("should enforce NetworkPolicy", func() {
     namespace := f.Namespace.Name
 
     ginkgo.By("Creating server pod with label app=server")
-    serverPod := e2epod.NewAgnhostPod(namespace, "server", nil, nil, nil)
+    serverPod := e2epod.NewAgnhostPod(namespace, "server", nil, nil, nil, "netexec", "--http-port=8080")
     serverPod.Labels = map[string]string{"app": "server"}
-    e2epod.NewPodClient(f).CreateSync(context.TODO(), serverPod)
-    serverIP := serverPod.Status.PodIP
+    serverPod = e2epod.NewPodClient(f).CreateSync(context.TODO(), serverPod)
 
     ginkgo.By("Creating client pod")
     clientPod := e2epod.NewAgnhostPod(namespace, "client", nil, nil, nil)
@@ -413,7 +414,7 @@ ginkgo.It("should enforce NetworkPolicy", func() {
     e2epod.NewPodClient(f).CreateSync(context.TODO(), clientPod)
 
     ginkgo.By("Verifying connectivity before NetworkPolicy")
-    cmd := fmt.Sprintf("curl -s --max-time 5 http://%s:8080", serverIP)
+    cmd := fmt.Sprintf("curl -s --max-time 5 http://%s", net.JoinHostPort(serverPod.Status.PodIP, "8080"))
     _, err := e2epodoutput.RunHostCmd(clientPod.Namespace, clientPod.Name, cmd)
     framework.ExpectNoError(err, "connectivity should work before policy")
 
@@ -440,7 +441,11 @@ ginkgo.It("should enforce NetworkPolicy", func() {
     )
     framework.ExpectNoError(err)
 
-    ginkgo.By("Verifying connectivity blocked after NetworkPolicy")
+    ginkgo.By("Verifying connectivity is blocked after NetworkPolicy")
+    gomega.Eventually(func() error {
+        _, err := e2epodoutput.RunHostCmd(clientPod.Namespace, clientPod.Name, cmd)
+        return err
+    }, 30*time.Second, 2*time.Second).Should(gomega.HaveOccurred())
     gomega.Consistently(func() error {
         _, err := e2epodoutput.RunHostCmd(clientPod.Namespace, clientPod.Name, cmd)
         return err
@@ -450,26 +455,28 @@ ginkgo.It("should enforce NetworkPolicy", func() {
 
 **NetworkPolicy patterns**:
 - Test connectivity **before** and **after** policy creation
+- Use `Eventually` to wait until the policy takes effect
 - Use `Consistently` to verify persistent blocking
-- Use `Eventually` to verify policy application takes effect
 
 ---
 
 ## Feature Labels
 
-E2E tests use feature labels for organization and filtering:
+E2E tests use feature labels, defined in `test/e2e/feature/features.go`, for organization and filtering:
 
 ```go
-import "github.com/ovn-org/ovn-kubernetes/test/e2e/feature"
+import "github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/feature"
 
-var _ = ginkgo.Describe("EgressIP", feature.EgressIP, func() {
-    // Tests labeled with EgressIP feature
+var _ = ginkgo.Describe("e2e egress IP validation", feature.EgressIP, func() {
+    // Tests labeled Feature:EgressIP
 })
 
 var _ = ginkgo.Describe("Services", feature.Service, func() {
-    // Tests labeled with Service feature
+    // Tests labeled Feature:Service
 })
 ```
+
+Each label has the form `Feature:<Name>`.
 
 **Common feature labels**:
 - `feature.Service` - Service tests
@@ -477,99 +484,77 @@ var _ = ginkgo.Describe("Services", feature.Service, func() {
 - `feature.EgressFirewall` - EgressFirewall tests
 - `feature.NetworkPolicy` - NetworkPolicy tests
 - `feature.AdminNetworkPolicy` - ANP tests
-- `feature.MultiNetworkPolicy` - Multi-network policy
+- `feature.MultiHoming` - Multi-homing tests
 - `feature.RouteAdvertisements` - BGP/route advertisement
 - `feature.NetworkSegmentation` - Network segmentation
 
-**Run tests by feature**:
-```bash
-# Run only EgressIP tests
-ginkgo --label-filter="EgressIP" test/e2e
-
-# Run Service and NetworkPolicy tests
-ginkgo --label-filter="Service || NetworkPolicy" test/e2e
-```
+`test/scripts/e2e-cp.sh` builds a Ginkgo label filter from these labels
+depending on the features enabled in the cluster (for example it excludes
+`Feature:PersistentIPs` unless `OVN_ENABLE_PERSISTENT_IPS=true`). When invoking
+the test binary directly, pass the filter yourself, for example
+`-ginkgo.label-filter='Feature:EgressIP'`.
 
 ---
 
 ## Running E2E Tests
 
+The authoritative instructions, including the environment variables that
+select cluster features, are in the
+[local testing guide](../../developer-guide/local_testing_guide.md). In short:
+
 ### Prerequisites
 
+Deploy a KIND cluster with OVN-Kubernetes (see
+[OVN-Kubernetes KinD Setup](../../installation/launching-ovn-kubernetes-on-kind.md)):
+
 ```bash
-# Install KIND
-GO111MODULE="on" go install sigs.k8s.io/kind@latest
-
-# Install kubectl
-# Follow: https://kubernetes.io/docs/tasks/tools/install-kubectl/
-
-# Build OVN-Kubernetes images
-make
+cd contrib
+./kind.sh
 ```
 
 ### Run All E2E Tests
 
 ```bash
-# Run all E2E tests (creates KIND cluster)
-make test-e2e
+cd test
+make control-plane
 ```
 
-**What happens**:
-1. Creates KIND cluster (3 nodes by default)
-2. Builds OVN-Kubernetes images
-3. Deploys OVN-Kubernetes to cluster
-4. Runs Ginkgo E2E test suite
-5. Collects logs on failure
-6. Tears down cluster
+This runs `test/scripts/e2e-cp.sh`, which runs `go test` in `test/e2e` against
+the existing cluster (`KUBECONFIG`, default `${HOME}/ovn.conf`). It does not
+create or delete the cluster. The script skips the suites whose feature is not
+enabled through the corresponding environment variable, and some suites only
+run when requested explicitly through `WHAT`.
 
 ### Run Specific Tests
 
 ```bash
-# Run tests matching pattern
-ginkgo --focus="Services" test/e2e
+cd test
 
-# Run tests by feature label
-ginkgo --label-filter="EgressIP" test/e2e
-
-# Run single test
-ginkgo --focus="should create ClusterIP service" test/e2e
-
-# Skip slow tests
-ginkgo --skip="slow" test/e2e
+# Run the specs whose text matches (used as the Ginkgo focus)
+make control-plane WHAT="should be able to send multicast UDP traffic between nodes"
 ```
 
-### Run Against Existing Cluster
+### Upstream Kubernetes Tests
 
 ```bash
-# Set kubeconfig
-export KUBECONFIG=/path/to/kubeconfig
-
-# Run E2E tests
-ginkgo -v test/e2e
+cd test
+make shard-network       # Kubernetes e2e network tests
+make shard-conformance   # Kubernetes conformance tests
+make conformance
 ```
+
+These targets run the upstream Kubernetes `e2e.test` binary, not the specs in
+`test/e2e`.
 
 ### Parallel Execution
 
-```bash
-# Run with parallelism (4 processes)
-ginkgo -p -procs=4 test/e2e
-
-# Note: Not all tests support parallelism
-```
+`e2e-cp.sh` runs the suite with `go test`, which executes the specs serially
+in one process. The only exception is the EVPN lane (`ENABLE_EVPN=true`), which
+runs through `go tool ginkgo run -procs=3`.
 
 ---
 
 ## Debugging E2E Tests
-
-### Enable Verbose Output
-
-```bash
-# Verbose Ginkgo output
-ginkgo -v test/e2e
-
-# Extra verbose (trace level)
-ginkgo -vv test/e2e
-```
 
 ### Inspect Cluster State
 
@@ -579,8 +564,9 @@ When test fails, inspect cluster:
 # Get pods
 kubectl get pods -A
 
-# Get OVN logs
-kubectl logs -n ovn-kubernetes ovnkube-master-xxxxx -c ovnkube-master
+# Get OVN-Kubernetes logs
+kubectl logs -n ovn-kubernetes <ovnkube-node-pod> -c ovnkube-controller
+kubectl logs -n ovn-kubernetes <ovnkube-control-plane-pod>
 
 # Get events
 kubectl get events -A --sort-by='.lastTimestamp'
@@ -589,52 +575,31 @@ kubectl get events -A --sort-by='.lastTimestamp'
 kubectl describe pod <pod-name> -n <namespace>
 ```
 
-### Collect Test Logs
+See also the [debugging guide](../../developer-guide/debugging.md).
 
-E2E framework auto-collects logs on failure:
+### Collect Test Artifacts
 
-```bash
-# Logs written to: /tmp/kind/logs
-ls /tmp/kind/logs/
-```
-
-**Collected artifacts**:
-- Pod logs
-- OVN database dumps (NBDB, SBDB)
-- Node logs
-- Kernel logs
-- OVS logs
+- JUnit reports are written to `test/_artifacts` (`E2E_REPORT_DIR`).
+- On a spec failure, `wrappedTestFramework` copies the OVS and OVN database
+  files to `/var/log/e2e-dbs/` on each node.
+- The `-report-path` flag of the suite (default `/tmp/kind/logs`) is the
+  directory used by the specs that dump additional failure information.
+- Coredumps are looked up in `/tmp/kind/logs/coredumps`.
 
 ### Use Focus for Quick Iteration
 
-```bash
-# Mark test with FDescribe for focus
+```go
+// Mark a container with FDescribe for focus
 var _ = ginkgo.FDescribe("Services", func() {
-    // Only this suite runs
+    // Only this container runs
 })
 
-# Or FIt for single test
+// Or FIt for single test
 ginkgo.FIt("should create service", func() {
     // Only this test runs
 })
 
-# Remember to remove F prefix before committing!
-```
-
-### Pause Test for Manual Inspection
-
-```go
-ginkgo.It("should test something", func() {
-    // Create resources
-    pod := createPod()
-
-    // Pause for manual inspection
-    fmt.Println("Press enter to continue...")
-    fmt.Scanln()
-
-    // Continue test
-    validatePod(pod)
-})
+// Remember to remove F prefix before committing!
 ```
 
 ---
@@ -644,11 +609,11 @@ ginkgo.It("should test something", func() {
 ### Pod Helpers
 
 ```go
-// Create agnhost pod
+// Build agnhost pod
 pod := e2epod.NewAgnhostPod(namespace, name, nil, nil, nil)
 
-// Create and wait for Ready
-e2epod.NewPodClient(f).CreateSync(context.TODO(), pod)
+// Create and wait for it to be running
+pod = e2epod.NewPodClient(f).CreateSync(context.TODO(), pod)
 
 // Execute command in pod
 output, err := e2epodoutput.RunHostCmd(namespace, podName, command)
@@ -662,7 +627,7 @@ output, err := e2epodoutput.RunHostCmdWithRetries(
     timeout,
 )
 
-// Wait for pod Ready
+// Wait for pod Running
 err := e2epod.WaitForPodRunningInNamespace(context.TODO(), f.ClientSet, pod)
 ```
 
@@ -679,9 +644,6 @@ svc, err := jig.CreateTCPService(context.TODO(), func(s *v1.Service) {
 
 // Create UDP service
 svc, err := jig.CreateUDPService(context.TODO(), nil)
-
-// Create LoadBalancer service
-svc, err := jig.CreateLoadBalancerService(context.TODO(), 5*time.Minute, nil)
 ```
 
 ### Node Helpers
@@ -709,12 +671,8 @@ node, err := f.ClientSet.CoreV1().Nodes().Get(
 
 ```go
 // Check TCP connectivity
-cmd := fmt.Sprintf("curl -s --max-time 5 http://%s:%d", ip, port)
+cmd := fmt.Sprintf("curl -s --max-time 5 http://%s", net.JoinHostPort(ip, port))
 output, err := e2epodoutput.RunHostCmd(namespace, podName, cmd)
-
-// Check UDP connectivity
-cmd := fmt.Sprintf("nc -u -z -w 2 %s %d", ip, port)
-_, err := e2epodoutput.RunHostCmd(namespace, podName, cmd)
 
 // Ping test
 cmd := fmt.Sprintf("ping -c 3 %s", ip)
@@ -740,30 +698,25 @@ gomega.Eventually(func() bool {
 
 // ❌ Bad: Sleep and hope
 time.Sleep(30 * time.Second)
-pod, _ := f.ClientSet.CoreV1().Pods(namespace).Get(...)
 ```
 
 ### 2. Clean Up Resources
 
 ```go
-// ✅ Good: Use cleanupFn pattern
-cleanupFn := func() {}
+// Namespaces created by the framework are deleted by the framework.
 
-ginkgo.AfterEach(func() {
-    cleanupFn()
+// Infrastructure created through the provider test context (external
+// containers, networks, attachments) is removed with the context. Additional
+// cleanup can be registered on it:
+providerCtx.AddCleanUpFn(func() error {
+    // ...
+    return nil
 })
 
-ginkgo.It("test with external container", func() {
-    container, _ := createExternalContainer()
-
-    cleanupFn = func() {
-        deleteExternalContainer(container)
-    }
-
-    // Test logic
+// Cluster-scoped objects need explicit cleanup
+ginkgo.DeferCleanup(func() {
+    // ...
 })
-
-// Namespace cleanup is automatic via framework
 ```
 
 ### 3. Descriptive Test Names
@@ -789,8 +742,6 @@ ginkgo.It("should create and access service", func() {
     ginkgo.By("Testing connectivity")
     // Connectivity test
 })
-
-// Output shows clear test progression
 ```
 
 ### 5. Check Both IPv4 and IPv6
@@ -822,24 +773,28 @@ gomega.Eventually(func() bool {
 }, retryTimeout, retryInterval).Should(gomega.BeTrue())
 ```
 
+### 7. Make Sure a CI Lane Runs the Test
+
+A new spec is only useful if a CI lane selects it with its prerequisites
+enabled. Trace the lane in `.github/workflows/` through `test/Makefile` and
+`test/scripts/` to the spec: focus and skip expressions, feature labels and
+cluster feature flags.
+
 ---
 
 ## E2E Test Catalog
 
-For a comprehensive list of all E2E tests, see the auto-generated catalog:
+A list of the E2E tests is generated from the sources in `test/e2e`:
 
-📋 **[E2E Test Catalog](TEST_CATALOG.md)** - Auto-generated test inventory
-
-The catalog includes:
-- **80 test suites** across **22 features**
-- **555 test cases** covering core OVN-Kubernetes functionality
-- **2,705 table entries** for parameterized tests
-- File locations and line numbers for all tests
+📋 **[E2E Test Catalog](TEST_CATALOG.md)** - Generated test inventory
 
 **Regenerate catalog**:
 ```bash
-Manual catalog maintenance
+python3 docs/scripts/generate-e2e-catalog.py
 ```
+
+By default the script overwrites the catalog page and its JSON companion in
+`docs/testing/e2e`; use `--output-dir` to write elsewhere.
 
 ---
 
@@ -847,36 +802,22 @@ Manual catalog maintenance
 
 | Pattern | Use Case | Example |
 |---------|----------|---------|
-| **Pod Connectivity** | Pod-to-pod communication | `e2epod.NewAgnhostPod()` |
-| **Service Testing** | ClusterIP, NodePort, LoadBalancer | `e2eservice.NewTestJig()` |
+| **Pod Connectivity** | Pod-to-pod communication | `e2epod.NewAgnhostPod` |
+| **Service Testing** | ClusterIP, NodePort, LoadBalancer | `e2eservice.NewTestJig` |
 | **External Containers** | Pod-to-external, egress testing | `CreateExternalContainer()` |
 | **Multi-Node** | Cross-node routing | Pin pods with `NodeName` |
 | **Network Policy** | Policy enforcement | Create policy, test before/after |
 | **Feature Labels** | Organize tests by feature | `feature.EgressIP` |
 
-**Key Takeaways**:
-- ✅ E2E tests run on real KIND clusters
-- ✅ Use `wrappedTestFramework()` for isolated namespaces
-- ✅ External containers simulate external services
-- ✅ Always use `Eventually` for async operations
-- ✅ Clean up resources with `cleanupFn` pattern
-- ✅ Use feature labels for test organization
-- ✅ Collect logs from `/tmp/kind/logs` on failure
-
 ---
 
 ## See Also
 
-- [E2E Test Catalog](TEST_CATALOG.md) - Complete test inventory
+- [Local testing guide](../../developer-guide/local_testing_guide.md) - Cluster setup and how to run the tests
+- [E2E Test Catalog](TEST_CATALOG.md) - Generated test inventory
 - [Unit Testing Patterns](../unit/ginkgo-gomega.md) - Ginkgo/Gomega fundamentals
-- [Integration Testing](../integration/index.md) - Controller integration tests
+- [Integration Testing](../integration/index.md) - Controller tests against an in-memory OVSDB server
 - [KIND Documentation](https://kind.sigs.k8s.io/) - Kubernetes in Docker
 - [Kubernetes E2E Framework](https://github.com/kubernetes/kubernetes/tree/master/test/e2e/framework) - Upstream framework
 
----
-
-## Document Control
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-04-17 | Documentation Team | Initial E2E testing patterns documentation (Phase 3, Week 15) |
+<!-- code-validated: d1130b92a 2026-12-01 -->

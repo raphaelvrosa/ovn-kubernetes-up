@@ -614,17 +614,6 @@ tcpdump -i eth0 -nn -v -c 5 src <pod-ip> | grep "tos"
 
 ---
 
-## Performance Metrics
-
-| Metric | Value | Notes |
-|--------|-------|-------|
-| **EgressQoS creation** | ~1s | QoS entry programming in NBDB |
-| **DSCP marking overhead** | ~10µs | QoS table processing per packet |
-| **Max rules per namespace** | 1000 | Enforced by the controller; rule N gets OVN QoS priority 1000 - N |
-| **Rule evaluation** | ~5µs | Per rule, first match wins |
-
----
-
 ## Related Resources
 
 - **Feature Documentation**: [EgressQoS](../../features/cluster-egress-controls/egress-qos.md)
@@ -651,4 +640,4 @@ tcpdump -i eth0 -nn -v -c 5 src <pod-ip> | grep "tos"
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial EgressQoS API reference (Phase 5, Week 21) |
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

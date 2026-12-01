@@ -104,6 +104,9 @@ class APIExampleValidator:
     # Required Kubernetes fields
     K8S_REQUIRED_FIELDS = {'apiVersion', 'kind', 'metadata'}
 
+    SHELL_LANGUAGES = {'bash', 'sh', 'shell', 'console', 'zsh'}
+    HEREDOC_START = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+
     def __init__(self, crd_dir: Optional[Path] = None):
         self.crd_dir = crd_dir
         self.result = ValidationResult()
@@ -114,6 +117,9 @@ class APIExampleValidator:
 
     def should_ignore(self, path: Path) -> bool:
         """Check if path should be ignored"""
+        # Reason: templates hold placeholders such as [CRDName], not examples to copy.
+        if path.name.endswith('-template.md'):
+            return True
         parts = path.parts
         return any(pattern in parts for pattern in self.IGNORE_PATTERNS)
 
@@ -186,11 +192,33 @@ class APIExampleValidator:
                     if code_block_lang in self.YAML_LANGUAGES or code_block_lang in self.JSON_LANGUAGES:
                         self.validate_example(file, code_block_start, code_block_lang,
                                              '\n'.join(code_block_lines))
+                    elif code_block_lang in self.SHELL_LANGUAGES:
+                        self.validate_heredocs(file, code_block_start, code_block_lines)
 
                     code_block_lang = None
                     code_block_lines = []
             elif in_code_block:
                 code_block_lines.append(line)
+
+    def validate_heredocs(self, file: str, block_start: int, block_lines: List[str]) -> None:
+        """Validate manifests passed to a command through a here-document (cat <<EOF | kubectl apply -f -)"""
+        delimiter = None
+        start = 0
+        body: List[str] = []
+        for offset, line in enumerate(block_lines, start=1):
+            if delimiter is None:
+                match = self.HEREDOC_START.search(line)
+                if match:
+                    delimiter, start, body = match.group(1), block_start + offset, []
+            elif line.strip() == delimiter:
+                content = '\n'.join(body)
+                # Reason: here-documents also carry scripts and configuration files;
+                # only those that hold a Kubernetes object are examples to check.
+                if re.search(r'^apiVersion:', content, re.MULTILINE):
+                    self.validate_example(file, start, 'yaml', content)
+                delimiter = None
+            else:
+                body.append(line)
 
     def validate_example(self, file: str, line: int, lang: str, content: str) -> None:
         """Validate a single YAML/JSON example"""
@@ -378,15 +406,20 @@ class APIExampleValidator:
         print(json.dumps(output, indent=2))
 
 
+# Every tree whose pages show manifests a reader may copy.
+DEFAULT_PATHS = ['docs/api-reference', 'docs/examples', 'docs/controllers', 'docs/architecture',
+                 'docs/traffic-flows', 'docs/testing', 'docs/migration-guides']
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='Validate API examples in OVN-Kubernetes documentation',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__
     )
-    parser.add_argument('paths', nargs='*', default=['docs/api-reference', 'docs/examples'],
+    parser.add_argument('paths', nargs='*', default=DEFAULT_PATHS,
                        help='Files or directories to validate '
-                            '(default: docs/api-reference/ and docs/examples/)')
+                            '(default: the validated documentation trees and docs/examples/)')
     parser.add_argument('--all', action='store_true',
                        help='Validate all documentation in docs/')
     parser.add_argument('--crd-dir', type=str,

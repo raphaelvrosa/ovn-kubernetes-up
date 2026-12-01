@@ -1,412 +1,103 @@
 # OVN-Kubernetes CRD API Versions
 
-**Status**: Living Document
-**Last Updated**: 2026-04-20
-**Audience**: Platform Administrators, Developers, Operators
+This page lists the API version of every `k8s.ovn.org` Custom Resource
+Definition (CRD) shipped by this repository and shows how to check the versions
+installed in a cluster.
 
----
+The table is derived from the Go API packages under `go-controller/pkg/crd/`
+and from the generated CRD manifests under `helm/ovn-kubernetes/crds/`. Check
+those two places when in doubt; they are the source of truth.
 
-## Overview
+## Current API versions
 
-This document provides a comprehensive overview of all OVN-Kubernetes Custom Resource Definition (CRD) API versions, their stability guarantees, and versioning policies.
+Every CRD defines exactly one version. That version is both served and stored.
 
----
+| Kind | API version | Scope | Resource (plural) | Go API package | API reference |
+|------|-------------|-------|-------------------|----------------|---------------|
+| AdminPolicyBasedExternalRoute | `k8s.ovn.org/v1` | Cluster | `adminpolicybasedexternalroutes` | `go-controller/pkg/crd/adminpolicybasedroute/v1` | [spec](../api-reference/admin-epbr-api-spec.md) |
+| ClusterNetworkConnect | `k8s.ovn.org/v1` | Cluster | `clusternetworkconnects` | `go-controller/pkg/crd/clusternetworkconnect/v1` | [spec](../api-reference/clusternetworkconnect-api-spec.md) |
+| ClusterUserDefinedNetwork | `k8s.ovn.org/v1` | Cluster | `clusteruserdefinednetworks` | `go-controller/pkg/crd/userdefinednetwork/v1` | [spec](../api-reference/userdefinednetwork-api-spec.md) |
+| EgressFirewall | `k8s.ovn.org/v1` | Namespaced | `egressfirewalls` | `go-controller/pkg/crd/egressfirewall/v1` | [spec](../api-reference/egress-firewall-api-spec.md) |
+| EgressIP | `k8s.ovn.org/v1` | Cluster | `egressips` | `go-controller/pkg/crd/egressip/v1` | [spec](../api-reference/egress-ip-api-spec.md) |
+| EgressQoS | `k8s.ovn.org/v1` | Namespaced | `egressqoses` | `go-controller/pkg/crd/egressqos/v1` | [spec](../api-reference/egress-qos-api-spec.md) |
+| EgressService | `k8s.ovn.org/v1` | Namespaced | `egressservices` | `go-controller/pkg/crd/egressservice/v1` | [spec](../api-reference/egress-service-api-spec.md) |
+| NetworkQoS | `k8s.ovn.org/v1alpha1` | Namespaced | `networkqoses` | `go-controller/pkg/crd/networkqos/v1alpha1` | [spec](../api-reference/network-qos-api-spec.md) |
+| RouteAdvertisements | `k8s.ovn.org/v1` | Cluster | `routeadvertisements` | `go-controller/pkg/crd/routeadvertisements/v1` | [spec](../api-reference/routeadvertisements-api-spec.md) |
+| Uplink | `k8s.ovn.org/v1alpha1` | Cluster | `uplinks` | `go-controller/pkg/crd/uplink/v1alpha1` | [spec](../api-reference/uplink-api-spec.md) |
+| UplinkState | `k8s.ovn.org/v1alpha1` | Cluster | `uplinkstates` | `go-controller/pkg/crd/uplink/v1alpha1` | [spec](../api-reference/uplink-api-spec.md) |
+| UserDefinedNetwork | `k8s.ovn.org/v1` | Namespaced | `userdefinednetworks` | `go-controller/pkg/crd/userdefinednetwork/v1` | [spec](../api-reference/userdefinednetwork-api-spec.md) |
+| VTEP | `k8s.ovn.org/v1` | Cluster | `vteps` | `go-controller/pkg/crd/vtep/v1` | [spec](../api-reference/vtep-api-spec.md) |
 
-## Current API Versions
+Ten kinds are at `v1`. Three kinds are at `v1alpha1`: NetworkQoS, Uplink and
+UplinkState.
 
-### Production-Ready (v1) CRDs
+## Version changes, deprecations and conversion
 
-The following CRDs are at **v1** (stable) and follow Kubernetes API versioning guarantees:
+- No CRD has more than one version, so there is no version migration to
+  perform and no migration guide exists yet.
+- No CRD version is marked deprecated (there is no
+  `+kubebuilder:deprecatedversion` marker in the API packages and no
+  `deprecated` version in the manifests), and no field in the API types is
+  documented as deprecated.
+- No CRD configures a conversion webhook. If a second version of a kind is
+  ever added, the change has to define how existing objects are converted.
+- This repository does not define a deprecation policy or a compatibility
+  guarantee specific to its CRD API versions. The general meaning of `v1` and
+  `v1alpha1` follows the
+  [Kubernetes API versioning conventions](https://kubernetes.io/docs/reference/using-api/#api-versioning):
+  alpha APIs may change incompatibly.
 
-| CRD | API Version | Status | Introduced | Notes |
-|-----|-------------|--------|------------|-------|
-| **EgressIP** | `k8s.ovn.org/v1` | ✅ Stable | v0.3.0 | Production-ready |
-| **EgressFirewall** | `k8s.ovn.org/v1` | ✅ Stable | v0.3.0 | Production-ready |
-| **EgressQoS** | `k8s.ovn.org/v1` | ✅ Stable | v0.4.0 | Production-ready |
-| **EgressService** | `k8s.ovn.org/v1` | ✅ Stable | v0.5.0 | Production-ready |
-| **RouteAdvertisements** | `k8s.ovn.org/v1` | ✅ Stable | v0.6.0 | Production-ready |
-| **VTEP** | `k8s.ovn.org/v1` | ✅ Stable | v0.7.0 | Production-ready |
-| **UserDefinedNetwork** | `k8s.ovn.org/v1` | ✅ Stable | v0.7.0 | Production-ready |
-| **ClusterUserDefinedNetwork** | `k8s.ovn.org/v1` | ✅ Stable | v0.7.0 | Production-ready |
-| **ClusterNetworkConnect** | `k8s.ovn.org/v1` | ✅ Stable | v0.8.0 | Production-ready |
-| **AdminPolicyBasedExternalRoute** | `k8s.ovn.org/v1` | ✅ Stable | v0.6.0 | Production-ready |
+A pull request that adds, changes or removes a CRD or an API field, or that
+deprecates or removes functionality, must carry a release note, as described in
+the [release documentation](../developer-guide/release.md#release-notes). The
+[release notes](https://github.com/ovn-kubernetes/ovn-kubernetes/releases) are
+therefore the place to look for API changes between releases.
 
-**Total: 10/11 CRDs at v1 (stable)**
+## Checking installed API versions
 
----
+List the OVN-Kubernetes CRDs and their versions:
 
-### Alpha CRDs
-
-| CRD | API Version | Status | Introduced | Notes |
-|-----|-------------|--------|------------|-------|
-| **NetworkQoS** | `k8s.ovn.org/v1alpha1` | ⚠️ Alpha | v0.9.0 | Subject to change, see [Migration Guide](networkqos-v1alpha1-to-v1.md) |
-
-**Total: 1/11 CRDs at v1alpha1 (alpha)**
-
----
-
-## API Stability Guarantees
-
-OVN-Kubernetes follows [Kubernetes API versioning conventions](https://kubernetes.io/docs/reference/using-api/#api-versioning):
-
-### v1 (Stable) Guarantees
-
-**v1** CRDs provide the following guarantees:
-
-✅ **Backward Compatibility**: No breaking changes will be made to v1 APIs
-✅ **Field Stability**: Existing fields will not be removed or renamed
-✅ **Validation Stability**: Existing validation rules will not become more restrictive
-✅ **Semantic Stability**: Field semantics and behavior will not change
-✅ **Deprecation Policy**: Deprecated fields will be supported for at least 3 minor releases (9 months minimum)
-✅ **Production-Ready**: Safe for production use
-
-**Allowed Changes in v1**:
-- Adding new optional fields
-- Adding new validation (non-breaking, e.g., additional allowed values)
-- Bug fixes that do not change semantics
-- Performance improvements
-- Documentation updates
-
-**Example**:
-```yaml
-# This EgressIP v1 manifest will work across all future v1 versions
-apiVersion: k8s.ovn.org/v1
-kind: EgressIP
-metadata:
-  name: example
-spec:
-  egressIPs:
-  - 203.0.113.10
-  namespaceSelector:
-    matchLabels:
-      env: production
+```bash
+kubectl get crd -o custom-columns=NAME:.metadata.name,VERSIONS:.spec.versions[*].name | grep k8s.ovn.org
 ```
 
----
+Show the served versions of one CRD:
 
-### v1alpha1 (Alpha) Stability
-
-**v1alpha1** CRDs (NetworkQoS) have **limited stability guarantees**:
-
-⚠️ **Breaking Changes Allowed**: Fields may be renamed, removed, or have semantics changed
-⚠️ **No Backward Compatibility**: Upgrades may require manifest changes
-⚠️ **Feature Gating**: May be disabled by default
-⚠️ **Short Support Window**: May be removed in subsequent releases
-⚠️ **Development Use Only**: Not recommended for production
-
-**Alpha API Expectations**:
-- APIs may change incompatibly between releases
-- Controllers may have bugs or incomplete implementations
-- Features may be dropped entirely
-- Documentation may be incomplete
-- No automated migration tools guaranteed
-
-**Migration Path**: Alpha APIs will be promoted to v1beta1 (beta) or v1 (stable) once mature. See [NetworkQoS Migration Guide](networkqos-v1alpha1-to-v1.md) for future migration planning.
-
----
-
-## Deprecation Policy
-
-OVN-Kubernetes follows a **minimum 9-month deprecation window** for v1 APIs:
-
-1. **Deprecation Announcement**: Field/feature marked as deprecated in release notes and API documentation
-2. **Deprecation Period**: Minimum **3 minor releases** or **9 months** (whichever is longer)
-3. **Removal**: Deprecated field/feature removed in a future major release (e.g., v2.0.0)
-
-**Deprecation Markers**:
-```yaml
-spec:
-  oldField: "value"  # DEPRECATED: Use newField instead (deprecated in v1.2.0, removed in v2.0.0)
-  newField: "value"
+```bash
+kubectl get crd networkqoses.k8s.ovn.org -o jsonpath='{.spec.versions[?(@.served==true)].name}'
 ```
 
-**Current Status**: As of 2026-04-20, **no v1 CRD fields are deprecated**.
+The [check-version-compatibility.sh](scripts/check-version-compatibility.sh)
+script runs this comparison for all kinds in the table above.
 
----
-
-## API Version Lifecycle
-
-```
-┌──────────────┐
-│  v1alpha1    │  Early development, breaking changes allowed
-│   (Alpha)    │  ↓ Promotion (when feature stabilizes)
-└──────────────┘
-
-┌──────────────┐
-│   v1beta1    │  Feature complete, API mostly stable
-│   (Beta)     │  ↓ Promotion (after 2+ releases with no breaking changes)
-└──────────────┘
-
-┌──────────────┐
-│      v1      │  Production-ready, full backward compatibility
-│   (Stable)   │  ✅ Supported indefinitely
-└──────────────┘
-```
-
-**Note**: OVN-Kubernetes has not used v1beta1 for any CRD. All CRDs went directly from v1alpha1 to v1 upon stabilization.
-
----
-
-## Version Selection Best Practices
-
-### For Production Workloads
-
-✅ **Use v1 CRDs only**
-✅ **Avoid v1alpha1 APIs in production**
-✅ **Pin API versions in manifests** (avoid using `latest`)
-✅ **Subscribe to release notes** for deprecation announcements
-✅ **Test upgrades in staging** before production rollout
-
-**Example Production Manifest**:
-```yaml
-# Explicitly specify v1 API version
-apiVersion: k8s.ovn.org/v1
-kind: EgressIP
-metadata:
-  name: production-egress
-spec:
-  egressIPs:
-  - 203.0.113.10
-  namespaceSelector:
-    matchLabels:
-      env: production
-```
-
----
-
-### For Development/Testing
-
-For non-production environments, you may use v1alpha1 APIs to test upcoming features:
+Using an API version that the CRD does not serve fails with an error such as
+`no matches for kind "NetworkQoS" in version "k8s.ovn.org/v1"`. Use the version
+from the table:
 
 ```yaml
-# Alpha API - may change incompatibly
 apiVersion: k8s.ovn.org/v1alpha1
 kind: NetworkQoS
 metadata:
-  name: dev-qos
-  namespace: development
-spec:
-  priority: 100
-  egress:
-  - dscp: 46
-    podSelector:
-      matchLabels:
-        app: test
-```
-
-⚠️ **Warning**: Alpha manifests may need to be rewritten when the API is promoted to v1.
-
----
-
-## Multi-Version Support
-
-OVN-Kubernetes CRDs do **not currently use conversion webhooks**. This means:
-
-- Only one API version is served per CRD
-- No automatic conversion between v1alpha1 and v1
-- NetworkQoS v1alpha1→v1 migration will require manual manifest updates
-
-**Future Enhancement**: Conversion webhooks may be added when NetworkQoS is promoted to v1, allowing seamless migration.
-
----
-
-## Checking Installed API Versions
-
-### List All OVN-Kubernetes CRDs
-
-```bash
-kubectl get crd | grep k8s.ovn.org
-```
-
-**Example Output**:
-```
-adminpolicybasedexternalroutes.k8s.ovn.org    2025-01-15T10:20:00Z
-clusternetworkconnects.k8s.ovn.org            2025-01-15T10:20:00Z
-clusteruserdefinednetworks.k8s.ovn.org        2025-01-15T10:20:00Z
-egressfirewalls.k8s.ovn.org                   2025-01-15T10:20:00Z
-egressips.k8s.ovn.org                         2025-01-15T10:20:00Z
-egressqoses.k8s.ovn.org                       2025-01-15T10:20:00Z
-egressservices.k8s.ovn.org                    2025-01-15T10:20:00Z
-networkqoses.k8s.ovn.org                      2025-01-15T10:20:00Z
-routeadvertisements.k8s.ovn.org               2025-01-15T10:20:00Z
-userdefinednetworks.k8s.ovn.org               2025-01-15T10:20:00Z
-vteps.k8s.ovn.org                             2025-01-15T10:20:00Z
-```
-
----
-
-### Check Specific CRD Version
-
-```bash
-kubectl get crd networkqoses.k8s.ovn.org -o jsonpath='{.spec.versions[*].name}'
-```
-
-**Example Output**:
-```
-v1alpha1
-```
-
----
-
-### Check All Served Versions
-
-```bash
-kubectl get crd egressips.k8s.ovn.org -o jsonpath='{.spec.versions[?(@.served==true)].name}'
-```
-
-**Example Output**:
-```
-v1
-```
-
----
-
-## Version Compatibility Matrix
-
-### Kubernetes Version Requirements
-
-| OVN-Kubernetes Version | Kubernetes Version | CRD API Versions |
-|------------------------|-------------------|------------------|
-| **v0.9.x** (current) | 1.28 - 1.34 | v1 (10 CRDs), v1alpha1 (NetworkQoS) |
-| **v0.8.x** | 1.26 - 1.30 | v1 (9 CRDs), v1alpha1 (NetworkQoS) |
-| **v0.7.x** | 1.24 - 1.28 | v1 (7 CRDs) |
-| **v0.6.x** | 1.22 - 1.26 | v1 (5 CRDs) |
-
-**Recommendation**: Use the latest OVN-Kubernetes version compatible with your Kubernetes cluster.
-
----
-
-### OVN Version Requirements
-
-| OVN-Kubernetes Version | OVN Version | Notes |
-|------------------------|-------------|-------|
-| **v0.9.x** | OVN 24.03+ | EVPN, NoOverlay transport support |
-| **v0.8.x** | OVN 23.09+ | Multi-tenancy features |
-| **v0.7.x** | OVN 23.06+ | User Defined Networks |
-
----
-
-## Migration Guides
-
-### NetworkQoS v1alpha1 → v1
-
-**Status**: Planned (not yet available)
-
-See [NetworkQoS Migration Guide](networkqos-v1alpha1-to-v1.md) for:
-- Breaking changes between v1alpha1 and v1
-- Field mapping and conversions
-- Automated migration scripts
-- Validation and testing procedures
-
-**Expected Timeline**: NetworkQoS v1 is targeted for OVN-Kubernetes v1.0.0 (Q3 2026).
-
----
-
-### Stable CRD Updates (v1 → v1)
-
-v1 CRDs do not require migration guides because they maintain backward compatibility. However, new optional fields may be added.
-
-**Example**: EgressIP v1.2.0 added `maxEgressIPs` field:
-
-```yaml
-# Old manifest (v1.1.0) - still works in v1.2.0+
-apiVersion: k8s.ovn.org/v1
-kind: EgressIP
-metadata:
   name: example
+  namespace: default
 spec:
-  egressIPs:
-  - 203.0.113.10
-
-# New manifest (v1.2.0+) - uses new optional field
-apiVersion: k8s.ovn.org/v1
-kind: EgressIP
-metadata:
-  name: example
-spec:
-  egressIPs:
-  - 203.0.113.10
-  maxEgressIPs: 3  # New field, optional
+  # ...
 ```
 
----
+To validate a manifest against the schema and the validation rules of the CRDs
+installed in a cluster, without creating the object:
 
-## Troubleshooting
-
-### Error: "the server doesn't have a resource type 'networkqos'"
-
-**Cause**: NetworkQoS CRD not installed or wrong API version.
-
-**Solution**:
 ```bash
-# Check if CRD exists
-kubectl get crd networkqoses.k8s.ovn.org
-
-# Check API version
-kubectl get crd networkqoses.k8s.ovn.org -o jsonpath='{.spec.versions[*].name}'
-
-# Verify you're using v1alpha1 (not v1)
-apiVersion: k8s.ovn.org/v1alpha1  # Correct
+kubectl apply --dry-run=server -f manifest.yaml
 ```
 
----
+## Related documentation
 
-### Error: "no matches for kind 'NetworkQoS' in version 'k8s.ovn.org/v1'"
+- [External requirements](../features/requirements.md): the OVN, Kubernetes and
+  other dependency versions recommended for each OVN-Kubernetes release.
+- [Release documentation](../developer-guide/release.md): release cadence,
+  maintained releases and release notes.
+- [API reference](../api-reference/introduction.md)
+- [Migration guide template](migration-guide-template.md)
 
-**Cause**: Using v1 API version for NetworkQoS (which is v1alpha1).
-
-**Solution**:
-```yaml
-# Wrong:
-apiVersion: k8s.ovn.org/v1
-kind: NetworkQoS
-
-# Correct:
-apiVersion: k8s.ovn.org/v1alpha1
-kind: NetworkQoS
-```
-
----
-
-### Error: "field 'spec.oldField' is deprecated"
-
-**Cause**: Using deprecated field in v1 CRD.
-
-**Solution**: Check the CRD API reference for the replacement field and update your manifest.
-
-**Current Status**: No deprecated fields exist in v1 CRDs as of 2026-04-20.
-
----
-
-## Release Notes Subscription
-
-Stay informed about API changes:
-
-1. **GitHub Releases**: https://github.com/ovn-org/ovn-kubernetes/releases
-2. **Release Notes**: Check `CHANGELOG.md` in each release
-3. **Deprecation Announcements**: Search for "DEPRECATED" or "Breaking Change"
-4. **Mailing List**: Subscribe to ovn-kubernetes-announce@lists.ovn.org
-
----
-
-## Related Documentation
-
-- [NetworkQoS v1alpha1→v1 Migration Guide](networkqos-v1alpha1-to-v1.md)
-- [CRD API References](../api-reference/crds/)
-- [Example Manifests](../examples/)
-- [Kubernetes API Versioning](https://kubernetes.io/docs/reference/using-api/#api-versioning)
-
----
-
-## Summary
-
-- ✅ **10/11 CRDs are v1 (stable)** with full backward compatibility guarantees
-- ⚠️ **1/11 CRD is v1alpha1 (alpha)**: NetworkQoS (subject to change)
-- ✅ **No deprecated fields** in any v1 CRD as of 2026-04-20
-- ✅ **9-month minimum deprecation window** for v1 APIs
-- 📋 **Use v1 CRDs for production**, avoid v1alpha1
-
-**Next Steps**:
-1. Review [NetworkQoS Migration Guide](networkqos-v1alpha1-to-v1.md) if using NetworkQoS
-2. Check [Example Manifests](../examples/) for up-to-date YAML examples
-3. Subscribe to release notes for deprecation announcements
+<!-- code-validated: d1130b92a 2026-12-01 -->

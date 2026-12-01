@@ -590,18 +590,6 @@ metadata:
 
 ---
 
-## Performance Metrics
-
-| Metric | Value | Notes |
-|--------|-------|-------|
-| **RouteAdvertisements creation** | ~2s | FRR configuration generation + application |
-| **BGP route advertisement** | ~500ms | BGP UPDATE to peers |
-| **BGP session establishment** | ~5s | TCP + BGP OPEN |
-| **Route convergence** | ~1s | External router installs route |
-| **Max routes per node** | ~10K | Practical BGP limit |
-
----
-
 ## Related Resources
 
 - **Traffic Flow Documentation**: [BGP Routes](../../traffic-flows/advanced-flows/bgp-routes.md)
@@ -628,4 +616,4 @@ metadata:
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial RouteAdvertisements API reference (Phase 5, Week 21) |
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

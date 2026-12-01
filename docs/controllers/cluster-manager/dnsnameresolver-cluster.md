@@ -7,14 +7,6 @@
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Creates and manages DNSNameResolver Custom Resources for DNS names used in EgressFirewall rules, enabling zone-level controllers to resolve DNS names to IP addresses for egress firewall enforcement.
@@ -34,7 +26,7 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 - Supporting: `go-controller/pkg/clustermanager/dnsnameresolver/resolver_info.go` (331 lines)
 - Tests: `go-controller/pkg/clustermanager/dnsnameresolver/controller_test.go`
 
-**Metrics Endpoint**: `:9109/metrics`
+**Metrics Endpoint**: address given with `--metrics-bind-address` (no built-in default); `<node IP>:9411` when started by `ovnkube.sh ovn-cluster-manager` (helm deployment; the port is fixed in the script)
 
 ---
 
@@ -584,29 +576,16 @@ dnsConfig := &controller.ControllerConfig[ocpnetworkapiv1alpha1.DNSNameResolver]
 
 ## Metrics
 
-All metrics exposed on `:9109/metrics`:
-
-### Common Controller Metrics
+The controller defines no metrics of its own. Its two controllers are named `cm-ef-controller` and `cm-dns-controller`, which are also their work queue names. The cluster manager registers the client-go work queue metrics with the `ovnkube_clustermanager_workqueue_` prefix (`go-controller/pkg/metrics/workqueue.go`), labelled with the queue `name`, and only when scale metrics are enabled (`--metrics-enable-scale`).
 
 ```promql
-# EgressFirewall reconciliation latency
-histogram_quantile(0.99, rate(controller_reconcile_duration_seconds_bucket{controller="cm-ef-controller"}[5m]))
-
-# DNSNameResolver reconciliation latency
-histogram_quantile(0.99, rate(controller_reconcile_duration_seconds_bucket{controller="cm-dns-controller"}[5m]))
-
-# EgressFirewall reconciliation error rate
-rate(controller_reconcile_errors_total{controller="cm-ef-controller"}[5m])
-
-# DNSNameResolver reconciliation error rate
-rate(controller_reconcile_errors_total{controller="cm-dns-controller"}[5m])
-
 # Work queue depth
-controller_queue_depth{controller="cm-ef-controller"}
-controller_queue_depth{controller="cm-dns-controller"}
-```
+ovnkube_clustermanager_workqueue_depth{name="cm-ef-controller"}
+ovnkube_clustermanager_workqueue_depth{name="cm-dns-controller"}
 
-**No controller-specific metrics** - relies on standard controller metrics.
+# Retry rate
+rate(ovnkube_clustermanager_workqueue_retries_total{name="cm-dns-controller"}[5m])
+```
 
 ---
 
@@ -616,7 +595,7 @@ controller_queue_depth{controller="cm-dns-controller"}
 
 **Symptoms**:
 ```bash
-$ kubectl get egressfirewall default-ef -n default -o yaml
+$ kubectl get egressfirewall default -n default -o yaml
 spec:
   egress:
   - type: Allow
@@ -650,7 +629,7 @@ No resources found in ovn-kubernetes namespace.
 
 4. **Validate DNS name in EgressFirewall**:
    ```bash
-   kubectl get egressfirewall default-ef -n default -o jsonpath='{.spec.egress[*].to.dnsName}'
+   kubectl get egressfirewall default -n default -o jsonpath='{.spec.egress[*].to.dnsName}'
    ```
    DNS name must match pattern: `^(\*\.)?([A-Za-z0-9-]+\.)*[A-Za-z0-9-]+\.?$`
 
@@ -671,14 +650,14 @@ No resources found in ovn-kubernetes namespace.
 - **Invalid DNS name**:
   ```bash
   # Fix EgressFirewall with valid DNS name
-  kubectl edit egressfirewall default-ef -n default
+  kubectl edit egressfirewall default -n default
   # Change dnsName to valid format (e.g., "www.example.com" or "*.example.com")
   ```
 
 - **Controller stuck**:
   ```bash
   # Force reconciliation by updating EgressFirewall
-  kubectl annotate egressfirewall default-ef -n default force-sync="$(date +%s)" --overwrite
+  kubectl annotate egressfirewall default -n default force-sync="$(date +%s)" --overwrite
 
   # Monitor logs for DNSNameResolver creation
   kubectl logs -n ovn-kubernetes ovnkube-control-plane-<pod> -c ovnkube-cluster-manager -f
@@ -691,7 +670,7 @@ No resources found in ovn-kubernetes namespace.
 **Symptoms**:
 ```bash
 # Remove DNS name from EgressFirewall
-$ kubectl edit egressfirewall default-ef -n default
+$ kubectl edit egressfirewall default -n default
 # (removed dnsName: www.example.com)
 
 # DNSNameResolver still exists
@@ -996,7 +975,7 @@ ERROR: syncDNSNames unable to get DNSNameResolvers: <error>
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
-  name: default-ef
+  name: default
   namespace: default
 spec:
   egress:
@@ -1128,11 +1107,12 @@ func dnsNeedsUpdate(oldObj, newObj *ocpnetworkapiv1alpha1.DNSNameResolver) bool 
 ### Unit Tests
 
 ```bash
+# Run from go-controller/
 # Run all DNS name resolver controller tests
-make test GINKGO_FOCUS="DNS Name Resolver Controller"
+go test ./pkg/clustermanager/dnsnameresolver/ -ginkgo.focus="Cluster manager DNS Name Resolver Controller operations"
 
 # Run specific test
-make test GINKGO_FOCUS="should create DNSNameResolver"
+go test ./pkg/clustermanager/dnsnameresolver/ -ginkgo.focus="correctly create a dns name resolver"
 ```
 
 **Test Coverage**:
@@ -1141,26 +1121,21 @@ make test GINKGO_FOCUS="should create DNSNameResolver"
 - Share DNSNameResolver across multiple namespaces using same DNS name
 - Recreate DNSNameResolver if deleted externally
 - Delete orphan DNSNameResolver created externally
-- Handle hash collisions in name generation
 - Sync existing DNSNameResolvers on startup
 
 ### E2E Tests
 
 ```bash
-# Run E2E tests for DNS name resolver
-make test-e2e GINKGO_FOCUS="DNSNameResolver"
+# Run from test/ against a KIND cluster
+# Run E2E tests for EgressFirewall with DNS name resolver
+make control-plane WHAT="e2e egress firewall policy validation with DNS name resolver"
 
-# Run E2E tests for EgressFirewall with DNS names
-make test-e2e GINKGO_FOCUS="EgressFirewall.*DNS"
+# Run the E2E test for EgressFirewall DNS names in caps
+make control-plane WHAT="Should validate that egressfirewall supports DNS name in caps"
 ```
 
 **Test Scenarios**:
-- Create EgressFirewall with DNS name → verify DNSNameResolver created
-- Delete EgressFirewall → verify DNSNameResolver deleted
-- Multiple EgressFirewalls using same DNS name → verify single DNSNameResolver
-- Update EgressFirewall to remove DNS name → verify DNSNameResolver deleted
-- Update EgressFirewall to add DNS name → verify DNSNameResolver created
-- Delete DNSNameResolver manually → verify auto-recreation
+- Create EgressFirewall allowing a DNS name → verify connectivity to the DNS name is permitted, also after its TTL expires
 
 ### Manual Testing
 
@@ -1170,7 +1145,7 @@ cat <<EOF | kubectl apply -f -
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
-  name: default-ef
+  name: default
   namespace: default
 spec:
   egress:
@@ -1190,7 +1165,7 @@ kubectl get dnsnameresolver -n ovn-kubernetes
 
 # Check DNSNameResolver spec
 kubectl get dnsnameresolver -n ovn-kubernetes -o yaml | grep -A5 "spec:"
-# Should show: name: www.example.com
+# Should show: name: www.example.com.
 ```
 
 **Test DNS Name Sharing**:
@@ -1202,7 +1177,7 @@ cat <<EOF | kubectl apply -f -
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
-  name: test-ef
+  name: default
   namespace: test-ns
 spec:
   egress:
@@ -1212,17 +1187,17 @@ spec:
 EOF
 
 # Verify still only one DNSNameResolver
-kubectl get dnsnameresolver -n ovn-kubernetes | grep example
+kubectl get dnsnameresolver -n ovn-kubernetes
 # Should show only one entry
 
 # Delete one EgressFirewall
-kubectl delete egressfirewall default-ef -n default
+kubectl delete egressfirewall default -n default
 
 # Verify DNSNameResolver still exists (used by test-ns)
 kubectl get dnsnameresolver -n ovn-kubernetes
 
 # Delete second EgressFirewall
-kubectl delete egressfirewall test-ef -n test-ns
+kubectl delete egressfirewall default -n test-ns
 
 # Verify DNSNameResolver deleted
 kubectl get dnsnameresolver -n ovn-kubernetes
@@ -1236,7 +1211,7 @@ cat <<EOF | kubectl apply -f -
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
-  name: default-ef
+  name: default
   namespace: default
 spec:
   egress:
@@ -1285,4 +1260,4 @@ kubectl get dnsnameresolver -n ovn-kubernetes
 
 **Next**: [Network Connect Cluster Controller](networkconnect-cluster.md) (Week 5-6)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

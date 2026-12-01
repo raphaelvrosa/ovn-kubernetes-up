@@ -1,600 +1,179 @@
 # Localnet UDN Traffic Flow
 
-> **Last Updated**: 2026-05-05
-> **Topology**: Localnet UDN (Direct Physical Network Connectivity)
-> **Controller**: [Localnet UDN Network Controller](../../controllers/ovn-controller/udn-localnet-network-controller.md)
+A Localnet UDN connects pods to a physical network through an OVS bridge on each node. There is no
+overlay, no router and no NAT: pods appear on the physical network with their own MAC and IP
+addresses. Localnet is a secondary-only topology and is only available through
+`ClusterUserDefinedNetwork` (or a plain NetworkAttachmentDefinition, see
+[Multi-homing](../../features/multiple-networks/multi-homing.md#switched-localnet-topology)).
 
----
+The topology is built per zone by `LocalnetUserDefinedNetworkController` in
+`go-controller/pkg/ovn/localnet_user_defined_network_controller.go`; see the
+[Localnet UDN Network Controller](../../controllers/ovn-controller/udn-localnet-network-controller.md)
+page.
 
-## Overview
+Object names below use `<prefix>`, the network name with `-` and `/` replaced by `.` and followed
+by `_`. For the CUDN `provider-net` the network name is `cluster_udn_provider-net` and the prefix is
+`cluster_udn_provider.net_`. See [UDN Traffic Flow](./udn-traffic.md#how-ovn-objects-are-named).
 
-Localnet UDN provides **direct connectivity to the physical underlay network** without NAT or overlay encapsulation. Pods can communicate directly with physical network hosts using their assigned IP addresses from the underlay subnet.
-
-**Key Characteristics**:
-- **Direct physical network access** (no overlay)
-- **No NAT** - Pod IPs visible on physical network
-- **VLAN tagging support** - For network segmentation
-- **Provider network integration** - Legacy workloads, NFV
-- **Simplest topology** - Minimal OVN configuration
-
----
-
-## Network Topology
-
-```
-┌────────────────────────────────────────────────────────────────┐
-│              Physical Underlay Network (VLAN 100)              │
-│              192.168.1.0/24                                    │
-│              (Router, DHCP server, Legacy hosts)               │
-└──────────────────┬──────────────────┬──────────────────────────┘
-                   │                  │
-           ┌───────▼───────┐  ┌───────▼───────┐
-           │ Physical NIC  │  │ Physical NIC  │
-           │ Node1: ens3   │  │ Node2: ens3   │
-           │ br-ex bridge  │  │ br-ex bridge  │
-           └───────┬───────┘  └───────┬───────┘
-                   │                  │
-           ┌───────▼──────────────────▼───────────────┐
-           │  Logical Switch: tenant-a-network_localnet_switch │
-           │  OVN Localnet Port: tenant-a-network_localnet_port │
-           │  Type: localnet                                    │
-           │  network_name: physnet1                            │
-           │  tag: 100 (VLAN)                                  │
-           └────┬───────────────┬──────────────────────┘
-                │               │
-         ┌──────▼─────┐  ┌──────▼─────┐
-         │ Pod LSP    │  │ Pod LSP    │
-         │ pod-a      │  │ pod-b      │
-         │192.168.1.10│  │192.168.1.11│
-         │ Node1      │  │ Node2      │
-         └────────────┘  └────────────┘
-```
-
-**Key Points**:
-- ✅ **Localnet port** - Bridge between OVN and physical network
-- ✅ **No Geneve tunnels** - Direct L2 access to underlay
-- ✅ **Pod IPs routable** - Physical network can reach pods directly
-- ⚠️  **VLAN tagging** - Optional, for network segmentation
-
----
-
-## Traffic Flow 1: Pod-to-Pod (Same VLAN)
-
-### Scenario
-
-Two pods on different nodes, both on localnet UDN:
-- Pod A: `192.168.1.10/24` on node1
-- Pod B: `192.168.1.11/24` on node2
-- Physical Network: VLAN 100
-
-**Command**: `kubectl exec -n tenant-a pod-a -- ping -I net1 192.168.1.11`
-
-### Sequence Diagram
-
-```mermaid
-sequenceDiagram
-    participant PodA as Pod A<br/>192.168.1.10<br/>node1
-    participant OVS1 as OVS br-int<br/>node1
-    participant LSP_A as LSP: pod-a
-    participant LS as Localnet Switch<br/>tenant-a_localnet_switch
-    participant LocalnetPort as Localnet Port<br/>type: localnet<br/>VLAN 100
-    participant BrEx1 as br-ex (node1)
-    participant PhysNet as Physical Network<br/>VLAN 100
-    participant BrEx2 as br-ex (node2)
-    participant OVS2 as OVS br-int<br/>node2
-    participant LSP_B as LSP: pod-b
-    participant PodB as Pod B<br/>192.168.1.11<br/>node2
-
-    PodA->>OVS1: ICMP Request<br/>src: 192.168.1.10<br/>dst: 192.168.1.11
-    OVS1->>LSP_A: Match iface-id
-    LSP_A->>LS: Forward to switch
-    LS->>LocalnetPort: Destination not local
-    Note over LocalnetPort: Localnet port<br/>Bridges to physical
-    LocalnetPort->>BrEx1: Forward to br-ex
-    Note over BrEx1: Add VLAN tag: 100
-    BrEx1->>PhysNet: VLAN tagged frame<br/>(802.1Q tag: 100)
-    
-    Note over PhysNet: Physical L2 switch<br/>forwards based on dst MAC
-    
-    PhysNet->>BrEx2: VLAN tagged frame
-    Note over BrEx2: Remove VLAN tag
-    BrEx2->>LocalnetPort: Forward to OVN
-    LocalnetPort->>LS: Packet enters switch
-    LS->>LSP_B: Forward to pod-b LSP
-    LSP_B->>OVS2: Output port
-    OVS2->>PodB: Deliver packet
-```
-
-### Packet Flow Table
-
-| Step | Component | srcIP | dstIP | VLAN | Encap | Comment |
-|------|-----------|-------|-------|------|-------|---------|
-| 1 | Pod A (node1) | 192.168.1.10 | 192.168.1.11 | - | - | Send via net1 |
-| 2 | OVS br-int | 192.168.1.10 | 192.168.1.11 | - | - | Enter OVS |
-| 3 | Localnet Switch | 192.168.1.10 | 192.168.1.11 | - | - | Forward |
-| 4 | **Localnet Port** | 192.168.1.10 | 192.168.1.11 | - | - | **Bridge to physical** |
-| 5 | br-ex (node1) | 192.168.1.10 | 192.168.1.11 | **100** | - | **Add VLAN tag** |
-| 6 | **Physical Network** | 192.168.1.10 | 192.168.1.11 | **100** | - | **L2 switching** |
-| 7 | br-ex (node2) | 192.168.1.10 | 192.168.1.11 | - | - | **Remove VLAN tag** |
-| 8 | Localnet Port | 192.168.1.10 | 192.168.1.11 | - | - | Enter OVN |
-| 9 | Pod B (node2) | 192.168.1.10 | 192.168.1.11 | - | - | Receive |
-
-**Key Observations**:
-- ✅ **No Geneve tunnel** - Traffic flows via physical network
-- ✅ **VLAN tagging** - Added by br-ex, removed by remote br-ex
-- ✅ **Physical L2** - Standard Ethernet switching on underlay
-- ❌ **No encryption** - Traffic not encrypted (use VLAN isolation)
-
----
-
-## Traffic Flow 2: Pod-to-Physical-Host
-
-### Scenario
-
-Pod communicates with physical host on same VLAN:
-- Pod A: `192.168.1.10/24` (OVN pod)
-- Physical Host: `192.168.1.50/24` (non-Kubernetes server)
-
-**Command**: `kubectl exec -n tenant-a pod-a -- curl http://192.168.1.50`
-
-### Sequence Diagram
-
-```mermaid
-sequenceDiagram
-    participant PodA as Pod A<br/>192.168.1.10<br/>(K8s pod)
-    participant LS as Localnet Switch
-    participant LocalnetPort as Localnet Port
-    participant PhysNet as Physical Network<br/>VLAN 100
-    participant PhysHost as Physical Host<br/>192.168.1.50<br/>(Legacy server)
-
-    PodA->>LS: HTTP GET<br/>src: 192.168.1.10<br/>dst: 192.168.1.50
-    LS->>LocalnetPort: Unknown MAC (learning)
-    Note over LocalnetPort: First packet: flood<br/>Next packets: learned
-    LocalnetPort->>PhysNet: Forward to physical<br/>(VLAN 100 tagged)
-    PhysNet->>PhysHost: L2 delivery
-    
-    PhysHost->>PhysNet: HTTP Response<br/>src: 192.168.1.50<br/>dst: 192.168.1.10
-    Note over PhysNet: Physical network knows<br/>192.168.1.10 MAC from ARP
-    PhysNet->>LocalnetPort: Forward to localnet port
-    LocalnetPort->>LS: Enter OVN switch
-    LS->>PodA: Deliver to pod
-```
-
-### Packet Flow Table
-
-| Step | Component | srcIP | dstIP | Comment |
-|------|-----------|-------|-------|---------|
-| 1 | Pod A | 192.168.1.10 | 192.168.1.50 | HTTP GET |
-| 2 | Localnet Port | 192.168.1.10 | 192.168.1.50 | Bridge to physical |
-| 3 | Physical Network | 192.168.1.10 | 192.168.1.50 | Standard routing/switching |
-| 4 | Physical Host | 192.168.1.10 | 192.168.1.50 | Receive (pod IP visible) |
-| 5 | Physical Host | 192.168.1.50 | 192.168.1.10 | Send response |
-| 6 | Physical Network | 192.168.1.50 | 192.168.1.10 | Route to pod |
-| 7 | Pod A | 192.168.1.50 | 192.168.1.10 | Receive response |
-
-**Key Observations**:
-- ✅ **Pod IP visible** - Physical host sees real pod IP (no NAT)
-- ✅ **Bidirectional** - Physical host can initiate connections to pods
-- ✅ **ARP/ND** - Standard Layer2 address resolution
-- ⚠️  **Security** - Pod exposed to physical network (use NetworkPolicy)
-
----
-
-## Traffic Flow 3: External-to-Pod (Ingress)
-
-### Scenario
-
-External client (on physical network) connects to pod:
-- External Client: `192.168.1.200/24` (outside cluster)
-- Pod A: `192.168.1.10/24` (localnet UDN)
-
-**Connection**: `curl http://192.168.1.10:8080` (from external client)
-
-### Sequence Diagram
-
-```mermaid
-sequenceDiagram
-    participant External as External Client<br/>192.168.1.200
-    participant PhysNet as Physical Network<br/>VLAN 100
-    participant LocalnetPort as Localnet Port
-    participant LS as Localnet Switch
-    participant ACL as ACL Engine<br/>(MultiNetworkPolicy)
-    participant PodA as Pod A<br/>192.168.1.10:8080
-
-    External->>PhysNet: HTTP GET<br/>src: 192.168.1.200<br/>dst: 192.168.1.10:8080
-    PhysNet->>LocalnetPort: Forward to OVN
-    LocalnetPort->>LS: Enter localnet switch
-    LS->>ACL: Check NetworkPolicies
-    
-    alt NetworkPolicy allows
-        ACL->>PodA: Forward<br/>src: 192.168.1.200<br/>dst: 192.168.1.10:8080
-        PodA->>PodA: Process request
-        PodA->>LS: HTTP Response<br/>src: 192.168.1.10:8080<br/>dst: 192.168.1.200
-        LS->>LocalnetPort: Forward
-        LocalnetPort->>PhysNet: Exit to physical
-        PhysNet->>External: Deliver response
-    else NetworkPolicy denies
-        ACL->>ACL: DROP
-        Note over External: Connection timeout
-    end
-```
-
-**Key Observations**:
-- ✅ **Direct ingress** - External clients can reach pods directly
-- ✅ **NetworkPolicy enforcement** - OVN ACLs still apply
-- ⚠️  **Security risk** - Pods exposed to entire physical network
-- ⚠️  **Firewall needed** - Use physical firewall + MultiNetworkPolicy
-
----
-
-## VLAN Configuration
-
-### NetworkAttachmentDefinition with VLAN
+**Example**:
 
 ```yaml
-apiVersion: k8s.cni.cncf.io/v1
-kind: NetworkAttachmentDefinition
-metadata:
-  name: provider-net
-  namespace: tenant-a
-spec:
-  config: |
-    {
-      "cniVersion": "0.4.0",
-      "name": "provider-net",
-      "type": "ovn-k8s-cni-overlay",
-      "topology": "localnet",
-      "vlanID": 100,
-      "netAttachDefName": "tenant-a/provider-net",
-      "subnets": "192.168.1.0/24",
-      "excludeSubnets": "192.168.1.1-192.168.1.50",
-      "physicalNetworkName": "physnet1"
-    }
-```
-
-### OVN Localnet Port Configuration
-
-```bash
-# Show localnet port
-ovn-nbctl list logical_switch_port | grep -A15 provider-net_localnet_port
-
-_uuid               : <uuid>
-name                : "provider-net_localnet_port"
-addresses           : ["unknown"]  # Learning port
-type                : "localnet"
-options             : {network_name="physnet1"}
-tag_request         : 100  # VLAN tag
-```
-
-### Bridge Mapping on Node
-
-```bash
-# OVS bridge mapping (maps physnet1 to br-ex)
-ovs-vsctl get Open_vSwitch . external-ids:ovn-bridge-mappings
-# Output: physnet1:br-ex
-
-# br-ex connected to physical NIC
-ovs-vsctl list-ports br-ex
-# Output: ens3 (physical interface)
-```
-
----
-
-## IPAM Considerations
-
-### External IPAM Recommended
-
-**Localnet UDNs typically use external IPAM**:
-
-```yaml
-# Use Whereabouts for IPAM (avoids conflicts)
-apiVersion: k8s.cni.cncf.io/v1
-kind: NetworkAttachmentDefinition
+apiVersion: k8s.ovn.org/v1
+kind: ClusterUserDefinedNetwork
 metadata:
   name: provider-net
 spec:
-  config: |
-    {
-      "cniVersion": "0.4.0",
-      "name": "provider-net",
-      "type": "ovn-k8s-cni-overlay",
-      "topology": "localnet",
-      "ipam": {
-        "type": "whereabouts",
-        "range": "192.168.1.100-192.168.1.199",
-        "exclude": ["192.168.1.150/32"]
-      }
-    }
-```
-
-**Why external IPAM?**
-- ✅ **Avoid conflicts** - Physical network may have DHCP server
-- ✅ **Reserved IPs** - Gateway, DNS, legacy hosts use IPs
-- ✅ **Coordination** - IPAM tracks both K8s and non-K8s allocations
-
-### OVN IPAM (Alternative)
-
-```yaml
-# OVN-K8s IPAM (simpler, but requires coordination)
-spec:
-  config: |
-    {
-      "topology": "localnet",
-      "subnets": "192.168.1.0/24",
-      "excludeSubnets": "192.168.1.1-192.168.1.50,192.168.1.200-192.168.1.255"
-    }
-```
-
-**Exclude ranges**:
-- Gateway: `192.168.1.1`
-- DHCP range: `192.168.1.51-192.168.1.99`
-- Physical hosts: `192.168.1.200-192.168.1.254`
-- K8s pods: `192.168.1.100-192.168.1.199` (OVN allocates from here)
-
----
-
-## MultiNetworkPolicy on Localnet
-
-### Policy Example
-
-```yaml
-apiVersion: k8s.cni.cncf.io/v1beta1
-kind: MultiNetworkPolicy
-metadata:
-  name: allow-from-physical-admin
-  namespace: tenant-a
-spec:
-  podSelector:
+  namespaceSelector:
     matchLabels:
-      app: backend
-  policyTypes:
-  - Ingress
-  ingress:
-  - from:
-    - ipBlock:
-        cidr: 192.168.1.0/24
-        except:
-        - 192.168.1.200/29  # Block untrusted range
-    ports:
-    - protocol: TCP
-      port: 8080
+      kubernetes.io/metadata.name: tenant-a
+  network:
+    topology: Localnet
+    localnet:
+      role: Secondary
+      physicalNetworkName: physnet1
+      subnets:
+      - 192.168.1.0/24
+      excludeSubnets:
+      - 192.168.1.0/26
+      vlan:
+        mode: Access
+        access:
+          id: 100
 ```
 
-**OVN ACL Created**:
-
-```bash
-ovn-nbctl acl-list provider-net_localnet_switch
-
-  to-lport  1000 (inport == @pg_backend && ip4.src == 192.168.1.0/24 && ip4.src != 192.168.1.200/29 && tcp.dst == 8080) allow-related
-  to-lport  1    (inport == @pg_backend) drop
-```
-
-**Key Points**:
-- ✅ **ACLs enforced** - Even for physical network traffic
-- ✅ **ipBlock support** - Filter by source IP ranges
-- ✅ **Protects pods** - From untrusted physical network hosts
+A pod attaches with the annotation `k8s.v1.cni.cncf.io/networks: provider-net` and gets a `net1`
+interface.
 
 ---
 
-## Verification Commands
+## Topology
 
-### Check Localnet Port
-
-```bash
-# Show localnet port
-ovn-nbctl find logical_switch_port type=localnet
-
-_uuid               : <uuid>
-name                : "provider-net_localnet_port"
-type                : "localnet"
-options             : {network_name="physnet1"}
-tag_request         : 100
-addresses           : ["unknown"]
+```
+        pod-a 192.168.1.70 (net1)
+                 │
+   ┌─────────────┴────────────────────────────┐
+   │ switch  <prefix>ovn_localnet_switch      │
+   │                                          │
+   │ port  <prefix>ovn_localnet_port          │
+   │   type=localnet  addresses=unknown       │
+   │   options:network_name=physnet1          │
+   │   tag_request=100                        │
+   └─────────────┬────────────────────────────┘
+                 │ patch port created by ovn-controller
+   ┌─────────────┴────────────────────────────┐
+   │ OVS bridge mapped to physnet1            │
+   │ (ovn-bridge-mappings on the node)        │
+   └─────────────┬────────────────────────────┘
+            physical network, VLAN 100
 ```
 
-### Check Bridge Mapping
-
-```bash
-# Verify bridge mapping
-ovs-vsctl get Open_vSwitch . external-ids:ovn-bridge-mappings
-# Expected: physnet1:br-ex
-
-# Check br-ex ports
-ovs-vsctl list-ports br-ex
-# Should include physical NIC (e.g., ens3)
-```
-
-### Test Connectivity
-
-```bash
-# Pod to physical host
-kubectl exec -n tenant-a pod-a -- ping -I net1 -c 3 192.168.1.50
-
-# Pod to pod (different nodes)
-kubectl exec -n tenant-a pod-a -- ping -I net1 -c 3 192.168.1.11
-
-# From physical host to pod (external)
-ping 192.168.1.10  # From physical host
-```
-
-### Verify VLAN Tagging
-
-```bash
-# Capture traffic on physical NIC (node)
-tcpdump -i ens3 -e -n vlan 100
-
-# Should see VLAN-tagged frames with pod IPs
-```
+- **Switch**: one per network. Each zone only has ports for the pods on its own node; pods on other
+  nodes are reached through the physical network like any other host on it.
+- **Localnet port**: `options:network_name` is the `physicalNetworkName` of the network, or the
+  network name when a NAD does not set one. `tag_request` is set only when a VLAN is configured.
+  OVN tags frames with that VLAN when they leave through the port and accepts frames with that VLAN
+  coming in; pods always see untagged frames.
+- **Bridge mapping**: OVN-Kubernetes does not create the bridge or the mapping for a localnet
+  network. The node must have `<physical network name>:<bridge>` in
+  `external_ids:ovn-bridge-mappings` of its `Open_vSwitch` row. The bridge can be the node's
+  external bridge or a dedicated one.
+- **Addresses**: with `subnets`, OVN-Kubernetes assigns pod IPs from them, skipping
+  `excludeSubnets`, which is how addresses already used on the physical network are kept out of the
+  pool. With `ipam.mode: Disabled` the pod configures its own IPs, and with `ipam.mode: DHCP` a DHCP
+  server on the physical network assigns them; see
+  [DHCP IPAM for Localnet Networks](../../features/user-defined-networks/dhcp-ipam-localnet.md).
+  There is no OVN gateway on the subnet; a default gateway, if any, is a router on the physical
+  network.
 
 ---
 
-## Common Issues
+## Flow 1: pod to a host on the physical network
 
-### Issue 1: Pod Cannot Reach Physical Network
+Pod A `192.168.1.70` connects to the physical host `192.168.1.200`.
 
-**Symptoms**:
-- Pod cannot ping physical hosts
-- Pod can reach other pods on same UDN
+| Step | Where | Action |
+|------|-------|--------|
+| 1 | Pod A | Destination is on-link on `net1`; sends an ARP request |
+| 2 | Switch | The address is not one of its pod ports; the request is flooded and reaches the localnet port, which has `unknown` in its addresses |
+| 3 | Localnet port | The frame crosses the patch port into the mapped bridge, tagged with VLAN 100 |
+| 4 | Bridge | Forwards to the physical NIC |
+| 5 | Physical host | Replies to pod A's MAC; the frame takes the same path back and the VLAN tag is removed at the localnet port |
 
-**Debug**:
-
-```bash
-# Check localnet port exists
-ovn-nbctl find logical_switch_port type=localnet
-
-# Check bridge mapping
-ovs-vsctl get Open_vSwitch . external-ids:ovn-bridge-mappings
-
-# Verify physnet1 → br-ex mapping exists
-ovs-vsctl list-ports br-ex | grep -E "ens|eth"
-```
-
-**Cause**: Missing or incorrect bridge mapping
-
-**Fix**:
-```bash
-# Set bridge mapping (as root on each node)
-ovs-vsctl set Open_vSwitch . external-ids:ovn-bridge-mappings=physnet1:br-ex
-
-# Add physical NIC to br-ex
-ovs-vsctl add-port br-ex ens3
-```
-
-### Issue 2: VLAN Tag Not Applied
-
-**Symptoms**:
-- Traffic reaches wrong VLAN
-- Physical network sees untagged frames
-
-**Debug**:
-
-```bash
-# Check VLAN tag on localnet port
-ovn-nbctl get logical_switch_port provider-net_localnet_port tag_request
-
-# Capture traffic
-tcpdump -i ens3 -e -n | grep vlan
-```
-
-**Cause**: `vlanID` not set in NAD or set to 0
-
-**Fix**: Update NAD with correct `vlanID`
-
-### Issue 3: IP Address Conflicts
-
-**Symptoms**:
-- Pod gets IP already in use
-- Intermittent connectivity
-
-**Debug**:
-
-```bash
-# Check pod IP
-kubectl get pod -n tenant-a pod-a -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/pod-networks}'
-
-# Scan physical network for IP
-nmap -sn 192.168.1.0/24  # From physical host
-
-# Check excludeSubnets
-kubectl get nad -n tenant-a provider-net -o yaml | grep excludeSubnets
-```
-
-**Cause**: OVN IPAM conflicts with DHCP server or static IPs
-
-**Fix**: Use external IPAM (Whereabouts) or proper excludeSubnets
+The physical host sees pod A's own MAC and IP. Connections can be opened in either direction.
 
 ---
 
-## Performance Considerations
+## Flow 2: pods on different nodes
 
-**Localnet Topology Performance**:
-- ✅ **Lowest overhead** - No overlay encapsulation
-- ✅ **Line-rate** - Physical NIC speed (1Gbps, 10Gbps, etc.)
-- ⚠️  **Physical network dependency** - Limited by underlay capacity
-- ✅ **No CPU overhead** - OVN does minimal processing
+Pod A on `node1` to pod B `192.168.1.71` on `node2`. In node1's zone the switch has no port for
+pod B, so this is the same as Flow 1: the frame leaves through the localnet port and the physical
+network switches it to node2, where it enters through node2's bridge and localnet port and is
+delivered to pod B's port. No Geneve tunnel is used, so both nodes need a bridge mapping to the
+same physical segment.
 
-**Optimization Tips**:
-1. **Use SR-IOV** - Bypass kernel for highest performance
-2. **VLAN offload** - Enable on physical NIC
-3. **Jumbo frames** - MTU 9000 on physical network
+## Flow 3: pods on the same node
 
----
-
-## Security Considerations
-
-**Localnet Security Risks**:
-- ⚠️  **Pod exposure** - Pods visible to entire physical network
-- ⚠️  **No encryption** - Traffic not encrypted (use VLAN isolation)
-- ⚠️  **External ingress** - Physical hosts can attack pods
-- ⚠️  **IP spoofing** - Physical network may allow spoofing
-
-**Mitigation**:
-1. **Use MultiNetworkPolicy** - Block untrusted sources
-2. **VLAN isolation** - Separate VLANs for different tenants
-3. **Physical firewall** - Filter at network edge
-4. **Port security** - Enable on OVN LSPs
-5. **TLS encryption** - Encrypt application traffic
+Both pods have ports on the node's copy of the switch, and the frame is switched inside `br-int`
+without touching the physical network.
 
 ---
 
-## Use Cases
+## Network policy
 
-### 1. Provider Networks
+`NetworkPolicy` does not apply to secondary networks. `MultiNetworkPolicy` does, when
+`--enable-multi-networkpolicy` is set and the network has `subnets`; it also filters traffic
+arriving from the physical network. See
+[Multi-network policies](../../features/multiple-networks/multi-network-policies.md).
 
-**Cloud provider networks where pods need physical IPs**:
-```
-Physical network: 203.0.113.0/24 (public IPs)
-Pods: 203.0.113.100-203.0.113.199
-External clients: Access pods directly via public IP
-```
+Port security restricts each pod port to its assigned MAC (and IPs, when OVN-Kubernetes assigns
+them). It can be turned off for networks without IPAM, see
+[MAC Security](../../features/user-defined-networks/user-defined-networks.md#mac-security).
 
-### 2. Legacy Application Migration
+---
 
-**Application requires L2 adjacency to physical servers**:
-```
-Legacy DB: 192.168.1.50 (physical server)
-App pod: 192.168.1.100 (localnet UDN)
-Requirement: Same L2 segment for licensing/discovery
-```
+## Inspecting
 
-### 3. NFV Workloads
+```bash
+# Localnet port (NB database of the node, nb-ovsdb container of its ovnkube-node pod)
+ovn-nbctl --columns=name,type,options,tag_request,addresses \
+  list Logical_Switch_Port cluster_udn_provider.net_ovn_localnet_port
 
-**Network function virtualization requiring provider network access**:
-```
-VNF pod: Connects to physical network equipment
-Example: Router, firewall, load balancer
-Requires: Direct L2 access to physical ports
+# Pod ports on this node
+ovn-nbctl lsp-list cluster_udn_provider.net_ovn_localnet_switch
+
+# Bridge mapping, on the node
+ovs-vsctl get Open_vSwitch . external_ids:ovn-bridge-mappings
+
+# Tagged traffic on the uplink of the mapped bridge
+tcpdump -i <physical-nic> -e -n vlan 100
 ```
 
 ---
 
-## Layer2 vs Layer3 vs Localnet Comparison
+## Troubleshooting
 
-| Aspect | Layer2 | Layer3 | Localnet |
-|--------|--------|--------|----------|
-| **Overlay** | Yes (Geneve) | Yes (Geneve) | **No** |
-| **NAT** | Yes | Yes | **No** |
-| **Pod IP Visibility** | Overlay only | Overlay only | **Physical network** |
-| **Performance** | Good | Good | **Best** |
-| **VLAN Support** | No | No | **Yes** |
-| **Use Case** | Isolated overlay | Scalable routing | Provider networks |
-| **Security** | High (isolated) | High (isolated) | **Low (exposed)** |
+**Pod stays in `ContainerCreating` with `failed bridge mapping validation`.** The CNI refuses to
+attach a pod to a localnet network when the node has no entry for the physical network name in
+`ovn-bridge-mappings` (`checkBridgeMapping` in `go-controller/pkg/cni/cni.go`). Add the mapping on
+that node, or keep the pods off nodes that are not connected to the physical network.
 
----
+**Pods on the same node reach each other, nothing else answers.** The mapping exists but the bridge
+has no uplink into the right segment, or the VLAN does not match what the physical switch port
+carries. Capture on the uplink and check for tagged frames.
 
-## See Also
+**Address conflicts.** OVN-Kubernetes only knows the addresses it assigned. Exclude ranges used by
+other hosts or by a DHCP server with `excludeSubnets`, or disable OVN-Kubernetes IPAM.
 
-- [Localnet UDN Network Controller](../../controllers/ovn-controller/udn-localnet-network-controller.md)
-- [Layer2 UDN Traffic Flow](./udn-layer2-traffic.md) - Overlay comparison
-- [Layer3 UDN Traffic Flow](./udn-layer3-traffic.md) - Routed overlay
-- [UDN Traffic Flow](./udn-traffic.md) - General UDN overview
+**Intermittent drops of large packets.** The pod interface MTU comes from the network's `mtu`
+(1500 by default for Localnet) and must not exceed the MTU of the physical network.
 
 ---
 
-## Document Control
+## See also
 
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-05-05 | Documentation Team | Localnet UDN traffic flow documentation |
+- [UDN Traffic Flow](./udn-traffic.md)
+- [Layer2 UDN Traffic Flow](./udn-layer2-traffic.md)
+- [Layer3 UDN Traffic Flow](./udn-layer3-traffic.md)
+- [ClusterUserDefinedNetwork API](../../api-reference/crds/clusteruserdefinednetwork.md)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

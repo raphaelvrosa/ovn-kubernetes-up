@@ -973,7 +973,7 @@ All files are in `go-controller/pkg/ovn/controller/networkconnect/`.
 **File**: `repair_test.go`
 - `TestRepairStaleCNCs_*`: startup cleanup of stale routers, LBGs, ACLs, ports and policies
 
-### Integration Tests
+### Tests with OVN Databases
 
 **File**: `go-controller/pkg/ovn/controller/networkconnect/controller_test.go` (Ginkgo suite "OVNKube Network Connect Controller Integration Tests", run against the libovsdb test harness for each IP mode)
 
@@ -1008,7 +1008,8 @@ go test ./pkg/ovn/controller/networkconnect/...
 
 # E2E tests (KinD cluster deployed with network segmentation and network connect enabled,
 # e.g. contrib/kind.sh --network-connect-enable plus the network segmentation options)
-make -C test control-plane WHAT="ClusterNetworkConnect"
+cd ../test
+make control-plane WHAT="ClusterNetworkConnect"
 ```
 
 ---
@@ -1733,4 +1734,4 @@ annotations:
 |---------|------|--------|---------|
 | 1.0 | 2026-04-17 | Documentation Team | Initial Network Connect Controller documentation |
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

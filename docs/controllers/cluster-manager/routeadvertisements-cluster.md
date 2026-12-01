@@ -7,14 +7,6 @@
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Generates FRRConfiguration resources for BGP route advertisements, enabling external BGP speakers to learn pod network routes and EgressIP assignments from OVN-Kubernetes networks.
@@ -33,7 +25,7 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 - Own-write Tracking: `go-controller/pkg/clustermanager/routeadvertisements/pending_writes.go` (`pendingWrites`)
 - Tests: `go-controller/pkg/clustermanager/routeadvertisements/controller_test.go`
 
-**Metrics Endpoint**: :9109/metrics
+**Metrics Endpoint**: address given with `--metrics-bind-address` (no built-in default); `<node IP>:9411` when started by `ovnkube.sh ovn-cluster-manager` (helm deployment; the port is fixed in the script)
 
 ---
 
@@ -714,8 +706,6 @@ kubectl get crd frrconfigurations.frrk8s.metallb.io
 
 **Location**: `go-controller/pkg/clustermanager/routeadvertisements/controller_test.go`
 
-**Coverage**: Not measured (integration-focused testing)
-
 **Key Test Scenarios**:
 
 1. **RouteAdvertisements Creation with PodNetwork Advertisement**
@@ -728,42 +718,34 @@ kubectl get crd frrconfigurations.frrk8s.metallb.io
 
 3. **Target VRF "auto" Mode**
    - File: `controller_test.go` (`TestController_reconcile`)
-   - Description: Verifies per-network VRF advertisement without imports
+   - Description: Verifies advertisement of multiple selected networks on the `auto` target VRF
 
 4. **EVPN Raw Config Generation**
    - File: `rawconfig_test.go` (`TestGenerateRawConfig`)
    - Description: Tests global EVPN section, VRF VNI section, VRF EVPN section generation
 
-5. **FRRConfiguration Lifecycle Management**
+5. **Reconcile Triggers and Status Updates**
    - File: `controller_test.go` (`TestUpdates`, `TestController_updateRAStatus`)
-   - Description: Tests create/update/delete of generated FRRConfigurations
+   - Description: Tests which FRRConfiguration, NAD and other object changes trigger reconciliation, and RouteAdvertisements status updates
 
 The unit tests are table-driven Go tests (`TestController_reconcile`, `TestUpdates`, `TestController_reconcileOnNetworkActivity`, `TestCrossRASelectionEvents`), not Ginkgo specs. Each case lists the input RouteAdvertisements, FRRConfigurations, NADs and nodes and the FRRConfigurations and status expected after reconciliation.
-
-### Integration Tests
-
-**OVSDB Harness Usage**: No (cluster-level controller, no NBDB access)
-
-**Test Files**: None (relies on unit tests and E2E tests)
 
 ### E2E Tests
 
 **Test Files**: `test/e2e/route_advertisements.go`, `test/e2e/route_advertisements_managed_peers.go`, `test/e2e/route_advertisements_partial_failure.go`, `test/e2e/route_advertisements_service_marks.go`
 
 **Scenarios Covered**:
-- Create RouteAdvertisements with DefaultNetwork, verify FRRConfiguration generated
-- Create RouteAdvertisements with ClusterUserDefinedNetworks, verify multi-VRF advertisements
-- Update FRRConfiguration, verify generated configs updated
-- Assign EgressIP, verify EgressIP route advertised
-- Delete RouteAdvertisements, verify generated FRRConfigurations deleted
+- Advertise the default pod network, verify connectivity with an external server
+- Advertise ClusterUserDefinedNetworks (layer3 and layer2), verify connectivity and isolation between networks
 
 **Running Tests**:
 ```bash
-# Run all Route Advertisements tests
-make test-e2e GINKGO_FOCUS="Route Advertisements"
+# Run from test/ against a KIND cluster
+# Run all Route Advertisements tests (their descriptions start with "BGP")
+make control-plane WHAT="BGP"
 
-# Run specific test
-make test-e2e GINKGO_FOCUS="RouteAdvertisements PodNetwork advertisement"
+# Run specific tests
+make control-plane WHAT="BGP: When default podNetwork is advertised"
 ```
 
 ---
@@ -786,6 +768,9 @@ spec:
   # Select default network
   networkSelectors:
   - networkSelectionType: DefaultNetwork
+
+  # Required; must stay empty when PodNetwork is advertised
+  nodeSelector: {}
 
   # Select FRRConfigurations with label "bgp-enabled: true"
   frrConfigurationSelector:
@@ -825,6 +810,9 @@ spec:
       networkSelector:
         matchLabels:
           department: finance
+
+  # Required; must stay empty when PodNetwork is advertised
+  nodeSelector: {}
 
   # Select all FRRConfigurations
   frrConfigurationSelector: {}
@@ -1137,32 +1125,26 @@ kubectl auth can-i update networkattachmentdefinitions --as=system:serviceaccoun
 
 ### Prometheus Metrics
 
-| Metric | Type | Description |
-|--------|------|-------------|
-| `ovnkube_cluster_manager_route_advertisements_count` | Gauge | Number of RouteAdvertisements resources |
-| `ovnkube_cluster_manager_route_advertisements_generated_frr_configs` | Gauge | Number of generated FRRConfigurations |
-| `ovnkube_cluster_manager_route_advertisements_reconcile_duration_seconds` | Histogram | RA reconciliation latency |
-| `ovnkube_cluster_manager_route_advertisements_reconcile_errors_total` | Counter | RA reconciliation error count |
-| `ovnkube_cluster_manager_route_advertisements_status_accepted` | Gauge | Number of accepted RouteAdvertisements (1=accepted, 0=not accepted) |
+Defined in `go-controller/pkg/metrics/cluster_manager.go`; registered only when route advertisements are enabled. All but the condition metric additionally require `--metrics-enable-scale`:
+
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `ovnkube_clustermanager_route_advertisement_condition` | Gauge | `name`, `condition`, `status` | Status condition of RouteAdvertisements resources (1 for the active status, 0 otherwise) |
+| `ovnkube_clustermanager_route_advertisement_reconcile_duration_seconds` | Histogram | `name`, `result` | Time spent reconciling a RouteAdvertisements resource |
+| `ovnkube_clustermanager_route_advertisement_frr_configurations` | Gauge | `name` | Number of FRRConfigurations currently generated for a RouteAdvertisements resource |
+| `ovnkube_clustermanager_route_advertisement_frr_configuration_processed_total` | Counter | `name`, `op` | Generated FRRConfigurations processed by a reconcile, by operation |
+| `ovnkube_clustermanager_route_advertisement_advertised_prefixes` | Gauge | `name`, `family` | Number of distinct prefixes advertised by a RouteAdvertisements resource |
+| `ovnkube_clustermanager_route_advertisement_nad_updates_total` | Counter | `name` | NetworkAttachmentDefinition annotation updates issued by a reconcile |
 
 **Example Query**:
 ```promql
 # Average reconciliation latency over 5 minutes
-rate(ovnkube_cluster_manager_route_advertisements_reconcile_duration_seconds_sum[5m])
+rate(ovnkube_clustermanager_route_advertisement_reconcile_duration_seconds_sum[5m])
 /
-rate(ovnkube_cluster_manager_route_advertisements_reconcile_duration_seconds_count[5m])
-
-# Error rate
-rate(ovnkube_cluster_manager_route_advertisements_reconcile_errors_total[5m])
+rate(ovnkube_clustermanager_route_advertisement_reconcile_duration_seconds_count[5m])
 
 # Number of generated FRRConfigurations per RouteAdvertisements
-ovnkube_cluster_manager_route_advertisements_generated_frr_configs
-
-# Acceptance rate
-sum(ovnkube_cluster_manager_route_advertisements_status_accepted)
-/
-sum(ovnkube_cluster_manager_route_advertisements_count)
-* 100
+ovnkube_clustermanager_route_advertisement_frr_configurations
 ```
 
 ### Logs
@@ -1284,7 +1266,7 @@ level=warn msg="RouteAdvertisements configuration pending" ra=advertise-default-
 **How Zone/Node Controllers Use NAD Annotations**:
 
 1. **NAD Annotation** contains RouteAdvertisements names:
-   ```json
+   ```text
    "k8s.ovn.org/route-advertisements": ["advertise-default-network", "advertise-evpn-networks"]
    ```
 
@@ -1323,9 +1305,8 @@ kubectl get pods -n ovn-kubernetes -l app=ovnkube-control-plane
 # Check cluster-manager logs (Route Advertisements specific)
 kubectl logs -n ovn-kubernetes ovnkube-control-plane-xxx -c ovnkube-cluster-manager --tail=100 | grep -i "routeadvertisements"
 
-# Check cluster-manager metrics
-kubectl port-forward -n ovn-kubernetes ovnkube-control-plane-xxx 9109
-curl localhost:9109/metrics | grep ovnkube_cluster_manager_route_advertisements
+# Check cluster-manager metrics, served on <node IP>:9411 (`ovnkube.sh ovn-cluster-manager`)
+curl -s http://<node IP>:9411/metrics | grep ovnkube_clustermanager_route_advertisement
 ```
 
 **Check RouteAdvertisements State**:
@@ -1660,6 +1641,7 @@ spec:
   - PodNetwork
   networkSelectors:
   - networkSelectionType: DefaultNetwork
+  nodeSelector: {}
   frrConfigurationSelector:
     matchLabels:
       bgp-enabled: "true"
@@ -1714,4 +1696,4 @@ status:
 
 **Feedback**: [ovn-kubernetes/issues](https://github.com/ovn-org/ovn-kubernetes/issues)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

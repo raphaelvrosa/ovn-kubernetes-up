@@ -840,19 +840,6 @@ metadata:
 
 ---
 
-## Performance Metrics
-
-| Metric | Value | Notes |
-|--------|-------|-------|
-| **CUDN creation** | ~2-3s | Network programming across nodes |
-| **Namespace matching** | ~500ms | Label selector evaluation |
-| **Pod attachment (Geneve)** | ~1s | OVN LSP creation + tunnel setup |
-| **Pod attachment (EVPN)** | ~2s | OVN + FRR EVPN programming |
-| **Max CUDNs per cluster** | ~100 | Practical limit (OVN scalability) |
-| **Max namespaces per CUDN** | ~1000 | Label selector scalability |
-
----
-
 ## CUDN vs UDN
 
 | Feature | ClusterUserDefinedNetwork | UserDefinedNetwork |
@@ -902,4 +889,4 @@ metadata:
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial ClusterUserDefinedNetwork API reference (Phase 5, Week 21) |
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

@@ -50,7 +50,7 @@ Enable LoadBalancer service endpoints to use the **service's LoadBalancer IP** a
 | **Container** | `ovnkube-controller` (shared with zone controllers) |
 | **Deployment** | DaemonSet (1 per node) |
 | **Scope** | Per-node (local nftables rules) |
-| **Metrics Port** | 9107 |
+| **Metrics Port** | Set with `--metrics-bind-address` (no built-in default); `<node IP>:9410` in the helm deployment (`ovnkube.sh ovnkube-controller-with-node` / `ovn-node`) |
 | **Leader Election** | No (per-node independent operation) |
 
 ### API Versions
@@ -68,7 +68,7 @@ Enable LoadBalancer service endpoints to use the **service's LoadBalancer IP** a
 
 ### Metrics Port
 
-Exposes Prometheus metrics on port **9107** (shared with other node controllers).
+The node controller runs inside the ovnkube-node process and defines no metrics of its own. That process serves its metrics on the address given with `--metrics-bind-address` (no built-in default): `<node IP>:9410` when started by `ovnkube.sh ovnkube-controller-with-node` (helm default, `OVN_METRICS_WORKER_PORT`) or by `ovnkube.sh ovn-node` (DPU host chart, port fixed in the script).
 
 ---
 
@@ -1909,100 +1909,7 @@ nft list map ip ovn-kubernetes egress-service-snat-v4
 
 ## Metrics
 
-The EgressService node controller exposes Prometheus metrics on port **9107** (shared with other node controllers).
-
-### Common Metrics
-
-| Metric | Type | Description |
-|--------|------|-------------|
-| `controller_reconcile_duration_seconds` | Histogram | Time to reconcile an EgressService (labels: `controller="egressservice-node"`) |
-| `controller_reconcile_errors_total` | Counter | Total reconciliation errors (labels: `controller="egressservice-node"`, `error_type`) |
-| `controller_queue_depth` | Gauge | Current work queue depth (labels: `controller="egressservice-node"`) |
-| `controller_queue_adds_total` | Counter | Total items added to queue (labels: `controller="egressservice-node"`) |
-| `controller_queue_retries_total` | Counter | Total retried items (labels: `controller="egressservice-node"`) |
-
-### Controller-Specific Metrics
-
-| Metric | Type | Description |
-|--------|------|-------------|
-| `egressservice_node_snat_rules_total` | Gauge | Total nftables SNAT map elements (labels: `family="ipv4\|ipv6"`) |
-| `egressservice_node_ip_rules_total` | Gauge | Total IP routing rules (labels: `family="ipv4\|ipv6"`, `type="endpoint\|nodeport"`) |
-| `egressservice_node_services_total` | Gauge | Total services configured (labels: `has_lb_ip="true\|false"`) |
-| `egressservice_node_nftables_operations_total` | Counter | Total nftables operations (labels: `operation="add\|delete"`, `result="success\|error"`) |
-| `egressservice_node_ip_rule_operations_total` | Counter | Total IP rule operations (labels: `operation="add\|delete"`, `family="ipv4\|ipv6"`, `result="success\|error"`) |
-| `egressservice_node_repair_duration_seconds` | Histogram | Time to complete repair (startup) |
-
-### Example Queries
-
-```promql
-# Reconciliation latency (p95)
-histogram_quantile(0.95,
-  rate(controller_reconcile_duration_seconds_bucket{controller="egressservice-node"}[5m])
-)
-
-# Error rate
-rate(controller_reconcile_errors_total{controller="egressservice-node"}[5m])
-
-# Total SNAT rules per family
-sum by (family) (egressservice_node_snat_rules_total)
-
-# IP rule operation success rate
-sum(rate(egressservice_node_ip_rule_operations_total{result="success"}[5m]))
-/
-sum(rate(egressservice_node_ip_rule_operations_total[5m]))
-
-# Services configured with LoadBalancer IP
-egressservice_node_services_total{has_lb_ip="true"}
-```
-
-### Alerts
-
-Recommended Prometheus alerts:
-
-```yaml
-groups:
-- name: egressservice-node
-  rules:
-  - alert: EgressServiceNodeHighErrorRate
-    expr: |
-      rate(controller_reconcile_errors_total{controller="egressservice-node"}[5m]) > 0.1
-    for: 10m
-    labels:
-      severity: warning
-    annotations:
-      summary: "High error rate in EgressService node controller"
-      description: "Node {{ $labels.node }} has {{ $value }} errors/s"
-
-  - alert: EgressServiceNodeStalledQueue
-    expr: |
-      controller_queue_depth{controller="egressservice-node"} > 100
-    for: 15m
-    labels:
-      severity: warning
-    annotations:
-      summary: "EgressService node controller queue is stalled"
-      description: "Queue depth is {{ $value }} for 15 minutes"
-
-  - alert: EgressServiceNodeNftablesFailure
-    expr: |
-      rate(egressservice_node_nftables_operations_total{result="error"}[5m]) > 0
-    for: 5m
-    labels:
-      severity: critical
-    annotations:
-      summary: "nftables operations failing"
-      description: "{{ $value }} nftables errors/s on node {{ $labels.node }}"
-
-  - alert: EgressServiceNodeIPRuleFailure
-    expr: |
-      rate(egressservice_node_ip_rule_operations_total{result="error"}[5m]) > 0
-    for: 5m
-    labels:
-      severity: critical
-    annotations:
-      summary: "IP rule operations failing"
-      description: "{{ $value }} IP rule errors/s on node {{ $labels.node }}"
-```
+The node controller runs inside the ovnkube-node process and defines no metrics of its own. That process serves its metrics on the address given with `--metrics-bind-address` (no built-in default): `<node IP>:9410` when started by `ovnkube.sh ovnkube-controller-with-node` (helm default, `OVN_METRICS_WORKER_PORT`) or by `ovnkube.sh ovn-node` (DPU host chart, port fixed in the script). There are no EgressService-node-specific counters, histograms or alerts; use the controller logs and the nftables/ip rule state to observe it.
 
 ---
 
@@ -2011,82 +1918,47 @@ groups:
 ### Unit Tests
 
 ```bash
-# Run all EgressService node controller tests
-make test WHAT=./go-controller/pkg/node/controllers/egressservice
-
-# Run specific test
-make test WHAT=./go-controller/pkg/node/controllers/egressservice GINKGO_FOCUS="repair"
+# Run the EgressService node controller tests; they live in
+# pkg/node/egress_service_test.go, the controller package has no test files
+cd go-controller
+go test ./pkg/node/ -ginkgo.focus="Egress Service Operations"
 ```
 
 **Test Coverage**:
-- Controller initialization
 - EgressService reconciliation
 - Service event handling
 - EndpointSlice event handling
 - nftables SNAT map management
 - IP routing rule management
-- NodePort IP rule creation (ETP=Local)
+- Masquerade IP rule creation (ETP=Local)
 - Return mark handling
 - Repair logic
 - Cleanup on service deletion
-- NoSNAT mode
 
-### Integration Tests
+### Unit Test Scenarios
+
+There is no separate integration target; these scenarios are ordinary unit
+tests in `pkg/node`.
 
 ```bash
-# Run integration tests with nftables mock
-make test-integration WHAT=./go-controller/pkg/node/controllers/egressservice
+cd go-controller
+PKGS=./pkg/node hack/test-go.sh focus "Egress Service Operations"
 ```
 
 **Test Scenarios**:
 - Create/update/delete EgressService
-- LoadBalancer IP changes
-- Endpoint IP changes
-- Network changes
-- ETP=Local NodePort configuration
+- Endpoint pod removal and late arrival
+- EgressService with `network` set
+- ETP=Local masquerade IP rule
 - Stale rule cleanup
 - Multiple services
 
 ### E2E Tests
 
 ```bash
-# Run E2E tests
-make test-e2e GINKGO_FOCUS="EgressService"
-```
-
-**Test Scenarios**:
-```ginkgo
-Describe("EgressService Node Controller", func() {
-    It("should SNAT endpoint traffic to LoadBalancer IP", func() {
-        // Create EgressService and Service
-        // Verify nftables map elements created
-        // Verify pod egress traffic uses LoadBalancer IP
-    })
-
-    It("should route traffic to correct network", func() {
-        // Create EgressService with custom network
-        // Verify IP routing rules created
-        // Verify traffic uses custom network routing
-    })
-
-    It("should handle NodePort with ETP=Local", func() {
-        // Create Service with ETP=Local
-        // Verify NodePort IP rules created
-        // Verify NodePort traffic works
-    })
-
-    It("should skip SNAT for OVN-marked traffic", func() {
-        // Verify return mark rule exists
-        // Send traffic to other node (OVN sets mark)
-        // Verify traffic not SNATed
-    })
-
-    It("should clean up stale rules on startup", func() {
-        // Create stale IP rules and nftables elements
-        // Restart controller
-        // Verify stale rules deleted
-    })
-})
+# Run E2E tests (needs a KIND cluster from contrib/kind.sh)
+cd test
+make control-plane WHAT="EgressService"
 ```
 
 ### Manual Testing
@@ -2133,19 +2005,19 @@ Describe("EgressService Node Controller", func() {
 
 4. **Verify nftables SNAT rules**:
    ```bash
-   nft list map ip ovn-kubernetes egress-service-snat-v4
+   nft list map inet ovn-kubernetes egress-service-snat-v4
    # Should show endpoint → LoadBalancer IP mappings
    ```
 
 5. **Verify IP routing rules**:
    ```bash
    ip rule show | grep 5000
-   # Should show rules for endpoint IPs and cluster IP
+   # Should show rules for endpoint IPs and cluster IP (only created when spec.network is set)
    ```
 
 6. **Test traffic from pod**:
    ```bash
-   kubectl exec -it test-pod -- curl -v http://httpbin.org/ip
+   kubectl exec -it <endpoint-pod> -- curl -v http://httpbin.org/ip
    # Response should show LoadBalancer IP as origin
    ```
 
@@ -2155,7 +2027,7 @@ Describe("EgressService Node Controller", func() {
    kubectl delete svc test-egressservice
 
    # Verify cleanup
-   nft list map ip ovn-kubernetes egress-service-snat-v4
+   nft list map inet ovn-kubernetes egress-service-snat-v4
    ip rule show | grep 5000
    # Should be empty
    ```
@@ -2199,4 +2071,4 @@ Describe("EgressService Node Controller", func() {
 
 **Navigation**: [Controllers Index](../index.md) | [Node Controllers](../index.md#node-level-controllers-ovnkube-node)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

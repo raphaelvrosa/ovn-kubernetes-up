@@ -7,14 +7,6 @@
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Manages policy-based routing for pods via the AdminPolicyBasedExternalRoute CRD. Allows administrators to define static and dynamic gateway hops for egress traffic from selected namespaces. The controller watches policies, namespaces, and pods, then configures OVN logical router static routes and policies to redirect pod traffic through specified external gateways. Supports both static gateway IPs and dynamic gateway pods (with optional Multus network attachments), BFD-enabled routes for failure detection, and coexistence with legacy annotation-based routing.
@@ -322,8 +314,8 @@ The controller implements **3 independent reconciliation queues**:
 ```
 Extract policy spec:
   → from.namespaceSelector: Select target namespaces
-  → nextHops.staticHops: Static gateway IPs
-  → nextHops.dynamicHops: Dynamic gateway pod selectors
+  → nextHops.static: Static gateway IPs
+  → nextHops.dynamic: Dynamic gateway pod selectors
   
 For Static Hops:
   → Extract IP addresses
@@ -452,7 +444,7 @@ Check Current Selections:
     → Apply policy.spec.from.namespaceSelector to <ns>
     → If MATCHES: Policy affected (target namespace changed)
     
-    → Apply policy.spec.nextHops.dynamicHops[].namespaceSelector to <ns>
+    → Apply policy.spec.nextHops.dynamic[].namespaceSelector to <ns>
     → If MATCHES: Policy affected (gateway namespace changed)
 
 Check Past Selections (policyReferencedObjects):
@@ -492,8 +484,8 @@ Check Target Namespace:
   → If YES: Policy affected (target pod changed)
 
 Check Gateway Pod:
-  → Does pod match any policy's nextHops.dynamicHops pod selector?
-  → And is pod in a namespace matching dynamicHops.namespaceSelector?
+  → Does pod match any policy's nextHops.dynamic pod selector?
+  → And is pod in a namespace matching nextHops.dynamic.namespaceSelector?
   → If YES: Policy affected (gateway pod changed)
 
 Result: Set of affected policies
@@ -1011,7 +1003,7 @@ ovn-nbctl --no-leader-only lr-nat-list GR_<node> | grep <pod-ip>
 
 ## Metrics
 
-**Endpoint**: `:9109/metrics` (ovnkube-controller metrics server)
+**Endpoint**: the ovnkube-controller metrics server (set with `--metrics-bind-address` (no built-in default); `<node IP>:9410` in the helm deployment (`OVN_METRICS_WORKER_PORT` in `dist/images/ovnkube.sh`))
 
 ### APBRoute Controller Metrics
 
@@ -1020,12 +1012,6 @@ Currently, no dedicated Prometheus metrics exposed. Observability via:
 1. **Logs**: Structured logging with V(5) for reconciliation details
 2. **Policy Status**: `.status.messages` holds one message per node with the configured gateway IPs or the sync error (policy conflicts, gateway errors)
 
-**Future Enhancement**: Add metrics for:
-- `apbroute_policies_total`: Count of APBR policies
-- `apbroute_routes_total{policy}`: Static routes per policy
-- `apbroute_reconcile_duration_seconds`: Reconciliation latency histogram
-- `apbroute_reconcile_errors_total{type}`: Error counter by type
-- `apbroute_gateway_health{gateway,bfd}`: Gateway health status
 
 ---
 
@@ -1100,4 +1086,4 @@ Currently, no dedicated Prometheus metrics exposed. Observability via:
 **Status**: Active (Phase 2R New Controller Documentation)  
 **Last Updated**: 2026-06-30
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

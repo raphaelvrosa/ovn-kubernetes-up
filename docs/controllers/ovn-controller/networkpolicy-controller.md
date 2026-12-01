@@ -66,7 +66,7 @@ The ordering between the three policy types comes from the ACL **tier**, not fro
 **Pod**: `ovnkube-node` (DaemonSet)
 **Container**: `ovnkube-controller` (shared with other zone controllers)
 **Replicas**: 1 per node (zone-scoped)
-**Metrics Port**: set with `--metrics-bind-address`; the image entrypoint script `ovnkube.sh` uses port 9410 for the combined ovnkube-controller/ovnkube-node process
+**Metrics Port**: Set with `--metrics-bind-address` (no built-in default); `<node IP>:9410` in the helm deployment (`OVN_METRICS_WORKER_PORT` in `dist/images/ovnkube.sh`)
 **Leader Election**: No (zone-local reconciliation)
 
 ### API Versions
@@ -195,10 +195,11 @@ spec:
 | `ACL` (ICMP allow) | Allow ICMP/ICMPv6 for isolated pods | Same as default deny with `type=icmpAllow` | Per namespace (ingress/egress), only with `--allow-icmp-network-policy` |
 | `ACL` (per rule) | Allow traffic matching policy rules | ACL name `NP:<namespace>:<policy-name>:<Ingress\|Egress>:<rule-idx>`; `external_ids`: owner type `NetworkPolicy`, `direction`, `gress-index`, `port-policy-protocol`, `ip-block-index` | Per ingress/egress rule and protocol |
 | `ACL` (hairpin allow) | Allow service hairpin traffic | `external_ids`: owner type `NetpolDefault`, `k8s.ovn.org/name=allow-hairpinning`, `direction`; attached to the cluster port group | Two per network (ingress/egress), created at sync |
+| `ACL` (allow from node) | Allow traffic from the node's management port IP to the pods of that node (kubelet probes), regardless of policies | `external_ids`: owner type `NetpolNode`, `k8s.ovn.org/name=<node switch name>`, `ip=<management port IP>`; attached to the node logical switch by `addAllowACLFromNode` | One per management port IP, created with the node switch and garbage collected with it |
 | `Address_Set` | Peer IP addresses for rule matching | Hashed name; `external_ids`: `k8s.ovn.org/owner-type=PodSelector`, `k8s.ovn.org/name=<selector key>`, `ip-family` | Owned by the shared `AddressSetManager`, shared by all users of the same selector |
 | `Logical_Switch_Port` | Referenced for policy subjects and peers | (existing LSPs) | Referenced only (not managed) |
 
-Port group and address set names are hashes (`a<number>`, `util.HashForOVN`) of the object's primary ID, so objects are looked up by `external_ids`, not by a readable name. The ID types are defined in `go-controller/pkg/libovsdb/ops/db_object_types.go`.
+ACL names are only set for the default deny and per-rule ACLs (`GetACLName`) and are cropped to 63 characters; the other ACLs have no name. Port group and address set names are hashes (`a<number>`, `util.HashForOVN`) of the object's primary ID, so objects are looked up by `external_ids`, not by a readable name. The ID types are defined in `go-controller/pkg/libovsdb/ops/db_object_types.go`.
 
 **Kubernetes Status Updates**:
 - None (NetworkPolicy v1 API has no status field)
@@ -370,7 +371,7 @@ func (bnc *BaseNetworkController) setupGressPolicy(np *networkPolicy, gp *gressP
 }
 ```
 
-Peer address sets are owned by the shared `AddressSetManager` (`go-controller/pkg/ovn/addresssetmanager/addressset_manager.go`), not by the policy. Policies with the same peer selector share one address set; the policy only holds a reference (`np.peerAddressSets`).
+A peer with a `namespaceSelector` but no `podSelector` is handled in a legacy mode (`useNamespaceAddrSet`): host-networked pods are not added to its address set. Peer address sets are owned by the shared `AddressSetManager` (`go-controller/pkg/ovn/addresssetmanager/addressset_manager.go`), not by the policy. Policies with the same peer selector share one address set; the policy only holds a reference (`np.peerAddressSets`).
 
 **Step 2: Create Default Deny Port Groups**
 
@@ -663,6 +664,7 @@ NetworkPolicy ACLs use fixed priorities:
 | ARP Allow | 1001 (`DefaultAllowPriority`) | Allow ARP/ND for isolated pods | `allow` |
 | ICMP Allow (optional) | 1001 (`DefaultAllowPriority`) | Allow ICMP/ICMPv6 for isolated pods when `--allow-icmp-network-policy` is set | `allow` |
 | Hairpin Allow | 1001 (`DefaultAllowPriority`) | Allow service hairpin traffic (cluster port group) | `allow-related` |
+| Allow From Node | 1001 (`DefaultAllowPriority`) | Allow traffic from the node management port IP (node switch) | `allow-related` |
 
 All of these ACLs are built with `BuildACLWithDefaultTier`, i.e. in ACL tier 2 (`DefaultACLTier`).
 
@@ -701,6 +703,7 @@ Scenario 3: Two NetworkPolicies select pod A
 - Per-namespace **ingress** and **egress** default deny Port_Groups
 - Pods are added to default deny PG when first policy selects them
 - Pods are removed from default deny PG when last policy unselects them
+- `spec.policyTypes` decides which default deny port group(s) a selected pod joins (`np.isIngress` / `np.isEgress`). The allow ACLs are built from all ingress and egress rules of the policy regardless of its policy types
 
 **Default Deny ACLs** (`buildDenyACLs`; `<ingress-pg>` / `<egress-pg>` are the hashed names of the namespace's default deny port groups):
 ```
@@ -820,7 +823,7 @@ func (bnc *BaseNetworkController) handleNetPolNamespaceUpdate(namespace string, 
 
 ### Named Port Resolution
 
-Unlike the AdminNetworkPolicy controller, the NetworkPolicy implementation does not resolve named ports. `gressPolicy.addPortPolicy` only reads the numeric value of a rule port (`portJSON.Port.IntVal`) together with the optional `EndPort`; a port given by name, as in the following policy, is not translated to the container port number:
+Unlike the AdminNetworkPolicy controller, the NetworkPolicy implementation does not resolve named ports. `gressPolicy.addPortPolicy` only reads the numeric value of a rule port (`portJSON.Port.IntVal`) together with the optional `EndPort`; a port given by name, as in the following policy, is not translated to the container port number. Because `IntVal` is 0 for a named port, the rule is stored without a port and the resulting ACL matches every port of that protocol (for example `tcp` instead of `tcp && tcp.dst==<port>`):
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -835,7 +838,7 @@ spec:
     - podSelector:
         matchLabels: {app: monitoring}
     ports:
-    - port: metrics  # Named port: not resolved by this controller
+    - port: metrics  # Named port: not resolved, the ACL allows all TCP ports from the peer
       protocol: TCP
 ```
 
@@ -934,7 +937,7 @@ func (oc *DefaultNetworkController) WatchNetworkPolicy() error {
 - `--acl-logging-rate-limit`: Rate limit of the ACL logging meter, default 20 (`config.Logging.ACLLoggingRateLimit`)
 
 **Global Flags** (inherited):
-- `--metrics-bind-address`: Address and port of the ovnkube metrics server
+- `--metrics-bind-address`: Address and port of the ovnkube metrics server (no default in the binary; `<node IP>:9410` when the container is started with `ovnkube.sh ovnkube-controller-with-node`)
 - `--metrics-enable-scale`: Register the scale metrics, including the NetworkPolicy latency histograms (`config.Metrics.EnableScaleMetrics`)
 
 **Environment Variables** (read by the image entrypoint script `ovnkube.sh` and translated to the flags above):
@@ -968,12 +971,12 @@ No custom webhooks. NetworkPolicy validation is handled by the Kubernetes API se
 
 **Run Unit Tests** (from `go-controller/`):
 ```bash
-make check PKGS=./pkg/ovn GINKGO_FOCUS="OVN NetworkPolicy Operations"
+PKGS=./pkg/ovn hack/test-go.sh focus "OVN NetworkPolicy Operations"
 ```
 
 **Example Tests**: the main suite is `ginkgo.Describe("OVN NetworkPolicy Operations", ...)` in `go-controller/pkg/ovn/policy_test.go`. Its specs include "creates default hairpinning ACLs", "deletes stale port groups", "correctly creates and deletes a networkpolicy allowing a port to a local pod", "pod reconcile updates existing network policy local pod membership" and "reconciles a deleted networkpolicy". Each spec starts a fake OVN controller on a libovsdb test harness, creates the namespaces, pods and policies through a fake clientset, starts `WatchNetworkPolicy()`, and compares the NBDB contents (port groups, ACLs, address sets) with the expected data using `libovsdbtest.HaveData`. `gress_policy_test.go` (`TestGetMatchFromIPBlock`) covers IP block match generation, and `policy_stale_test.go` ("OVN Stale NetworkPolicy Operations") covers the cleanup of ACLs and address sets left by older versions.
 
-### Integration Tests
+### E2E Tests
 
 **E2E Test Files** (in `test/e2e/`):
 - `acl_logging.go`: "ACL Logging for NetworkPolicy"
@@ -1070,7 +1073,8 @@ ovn-nbctl get Address_Set a1234567890 addresses
 **Check Metrics** (only registered with `--metrics-enable-scale`):
 ```bash
 # Query Prometheus metrics on the address given with --metrics-bind-address
-curl -s <metrics-bind-address>/metrics | grep network_policy
+# (<node IP>:9410 in the helm deployment)
+curl -s http://<node IP>:9410/metrics | grep network_policy
 ```
 
 ---
@@ -1924,4 +1928,4 @@ metadata:
 
 **Next Controller**: Egress Firewall Controller (namespace egress filtering)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

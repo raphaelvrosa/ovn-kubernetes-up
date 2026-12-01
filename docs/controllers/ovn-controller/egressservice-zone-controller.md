@@ -545,11 +545,11 @@ spec:
 
 Located in `go-controller/pkg/ovn/egressservices_test.go`.
 
-The Ginkgo suite is `OVN Egress Service Operations`. It runs the controller against the libovsdb test harness and asserts on the resulting NBDB contents (logical router policies, next hops, address set), including repair of stale policies and interconnect cases with local and remote endpoints.
+The Ginkgo suite is `OVN Egress Service Operations`. It runs the controller against the libovsdb test harness and asserts on the resulting NBDB contents (logical router policies, next hops, address set), including interconnect cases with local and remote nodes. The startup repair specs are disabled (`XContext`).
 
 **Running tests** (from `go-controller/`):
 ```bash
-make test PKGS=./pkg/ovn GINKGO_FOCUS="OVN Egress Service Operations"
+PKGS=./pkg/ovn hack/test-go.sh focus "OVN Egress Service Operations"
 ```
 
 ### E2E Tests
@@ -571,26 +571,26 @@ Located in `test/e2e/egress_services.go` (`Describe("EgressService", feature.Egr
 
 ## Metrics
 
-The controller has no EgressService-specific metrics. Its two work queues are named, so the generic workqueue metrics (`go-controller/pkg/metrics/workqueue.go`) are exported on the ovnkube-controller metrics endpoint (`--metrics-bind-address`).
+The controller has no EgressService-specific metrics. Its two work queues are named (`egressservices`, `egressservicenodes`). The client-go work queue metrics are registered with the `ovnkube_controller_workqueue_` prefix (`go-controller/pkg/metrics/workqueue.go`), and only when scale metrics are enabled (`--metrics-enable-scale`, helm value `global.enableMetricsScale`). They are served on the ovnkube-controller metrics endpoint (`--metrics-bind-address`).
 
 ### Common Controller Metrics
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `workqueue_depth` | Gauge | `name` | Work queue depth (egressservices, egressservicenodes) |
-| `workqueue_adds_total` | Counter | `name` | Work queue items added |
-| `workqueue_retries_total` | Counter | `name` | Work queue retries |
+| `ovnkube_controller_workqueue_depth` | Gauge | `name` | Work queue depth (egressservices, egressservicenodes) |
+| `ovnkube_controller_workqueue_adds_total` | Counter | `name` | Work queue items added |
+| `ovnkube_controller_workqueue_retries_total` | Counter | `name` | Work queue retries |
 
 ### Example Queries
 
 **EgressService queue depth**:
 ```promql
-workqueue_depth{name="egressservices"}
+ovnkube_controller_workqueue_depth{name="egressservices"}
 ```
 
 **EgressService retry rate**:
 ```promql
-rate(workqueue_retries_total{name="egressservices"}[5m])
+rate(ovnkube_controller_workqueue_retries_total{name="egressservices"}[5m])
 ```
 
 ---
@@ -641,7 +641,7 @@ rate(workqueue_retries_total{name="egressservices"}[5m])
 - **Missing nftables SNAT**: Check the ovnkube-controller container logs of the ovnkube-node pod on the assigned node (node controller issue)
 
 **Prevention**:
-- Monitor `workqueue_retries_total` for reconciliation failures
+- Monitor `ovnkube_controller_workqueue_retries_total` (requires `--metrics-enable-scale`) for reconciliation failures
 
 ### Scenario 2: Service Not Assigned to Node
 
@@ -1100,4 +1100,4 @@ See [Configuration](#configuration) section for complete examples.
 **Status**: Production
 **Maintained by**: OVN-Kubernetes Team
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

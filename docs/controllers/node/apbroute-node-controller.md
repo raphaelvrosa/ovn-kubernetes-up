@@ -49,7 +49,7 @@ Ensure correct ECMP (Equal Cost Multi-Path) behavior when gateway IPs change by:
 | **Container** | `ovnkube-controller` (shared with zone controllers) |
 | **Deployment** | DaemonSet (1 per node) |
 | **Scope** | Per-node (local conntrack table) |
-| **Metrics Port** | 9107 |
+| **Metrics Port** | Set with `--metrics-bind-address` (no built-in default); `<node IP>:9410` in the helm deployment (`ovnkube.sh ovnkube-controller-with-node` / `ovn-node`) |
 | **Leader Election** | No (per-node independent operation) |
 
 ### API Versions
@@ -67,7 +67,7 @@ Ensure correct ECMP (Equal Cost Multi-Path) behavior when gateway IPs change by:
 
 ### Metrics Port
 
-Exposes Prometheus metrics on port **9107** (shared with other node controllers).
+The node controller runs inside the ovnkube-node process and defines no metrics of its own. That process serves its metrics on the address given with `--metrics-bind-address` (no built-in default): `<node IP>:9410` when started by `ovnkube.sh ovnkube-controller-with-node` (helm default, `OVN_METRICS_WORKER_PORT`) or by `ovnkube.sh ovn-node` (DPU host chart, port fixed in the script).
 
 ---
 
@@ -160,8 +160,8 @@ stateDiagram-v2
     Dequeue --> GetPolicy: Get AdminPolicyBasedExternalRoute
     GetPolicy --> ParseSpec: Parse policy spec
 
-    ParseSpec --> ProcessStaticHops: Process staticHops[]
-    ParseSpec --> ProcessDynamicHops: Process dynamicHops[]
+    ParseSpec --> ProcessStaticHops: Process nextHops.static[]
+    ParseSpec --> ProcessDynamicHops: Process nextHops.dynamic[]
 
     ProcessStaticHops --> GetStaticGWIPs: Extract gateway IPs
     ProcessDynamicHops --> GetGatewayPods: Get pods matching selectors
@@ -473,9 +473,9 @@ spec:
       matchLabels:
         egress: "external"
   nextHops:
-    staticHops:
+    static:
     - ip: 192.168.1.10
-    dynamicHops:
+    dynamic:
     - namespaceSelector:
         matchLabels:
           role: gateway
@@ -489,7 +489,7 @@ spec:
 gwIPs, _ := c.GetAdminPolicyBasedExternalRouteIPsForTargetNamespace("app-namespace")
 // Returns: {"192.168.1.10", "10.244.1.5", "10.244.2.10"}
 //   - 192.168.1.10: Static hop
-//   - 10.244.1.5, 10.244.2.10: IPs of gateway pods matching dynamicHops selectors
+//   - 10.244.1.5, 10.244.2.10: IPs of gateway pods matching dynamic selectors
 ```
 
 ---
@@ -516,7 +516,7 @@ When multiple gateway IPs are configured for a pod, the Linux kernel uses **ECMP
 1. **Initial state**:
    ```bash
    # Policy with 3 gateways
-   staticHops: [192.168.1.10, 192.168.1.20, 192.168.1.30]
+   nextHops.static: [192.168.1.10, 192.168.1.20, 192.168.1.30]
 
    # Conntrack entries for pod 10.244.1.5
    conntrack -L | grep 10.244.1.5
@@ -527,7 +527,7 @@ When multiple gateway IPs are configured for a pod, the Linux kernel uses **ECMP
 2. **Gateway removed**:
    ```bash
    # Policy updated: remove 192.168.1.10
-   staticHops: [192.168.1.20, 192.168.1.30]
+   nextHops.static: [192.168.1.20, 192.168.1.30]
 
    # Master controller: Deletes OVN static routes for 192.168.1.10
    # Node controller: Deletes conntrack entries for 192.168.1.10
@@ -632,7 +632,7 @@ The `externalPolicyManager` is a shared component used by both APB Route control
 
 **Common Logic** (in externalPolicyManager):
 1. Watch AdminPolicyBasedExternalRoute, Pod, Namespace
-2. Build policy configuration (parse `staticHops`, `dynamicHops`, selectors)
+2. Build policy configuration (parse `nextHops.static`, `nextHops.dynamic`, selectors)
 3. Find target pods and gateway IPs
 4. Call `networkClient.deleteGatewayIPs()` and `networkClient.addGatewayIPs()`
 
@@ -734,8 +734,8 @@ func (m *externalPolicyManager) syncRoutePolicy(policyName string) (sets.Set[str
 ```go
 type policyReferencedObjects struct {
     targetNamespaces    sets.Set[string]                // Namespaces matching from.namespaceSelector
-    dynamicGWNamespaces sets.Set[string]                // Namespaces matching dynamicHops[].namespaceSelector
-    dynamicGWPods       sets.Set[ktypes.NamespacedName] // Pods matching dynamicHops selectors
+    dynamicGWNamespaces sets.Set[string]                // Namespaces matching nextHops.dynamic[].namespaceSelector
+    dynamicGWPods       sets.Set[ktypes.NamespacedName] // Pods matching nextHops.dynamic selectors
 }
 
 // field of externalPolicyManager, guarded by policyReferencedObjectsLock
@@ -752,8 +752,8 @@ policyReferencedObjects map[string]*policyReferencedObjects // policyName → re
 
        // This function updates policyReferencedObjects[policyName] with:
        // - targetNamespaces: namespaces matching from.namespaceSelector
-       // - dynamicGWNamespaces: namespaces matching dynamicHops[].namespaceSelector
-       // - dynamicGWPods: pods matching dynamicHops selectors
+       // - dynamicGWNamespaces: namespaces matching nextHops.dynamic[].namespaceSelector
+       // - dynamicGWPods: pods matching nextHops.dynamic selectors
    }
    ```
 
@@ -824,7 +824,7 @@ spec:
       matchLabels:
         egress: "external"
   nextHops:
-    staticHops:
+    static:
     - ip: 192.168.1.10
 ```
 
@@ -861,8 +861,8 @@ getPoliciesForNamespaceChange("app-ns"):
 When a namespace's labels change, it may:
 1. Start matching a policy's `from.namespaceSelector` → Add gateway routes for pods
 2. Stop matching a policy's `from.namespaceSelector` → Remove gateway routes for pods
-3. Start matching a policy's `dynamicHops[].namespaceSelector` → Add gateway IPs
-4. Stop matching a policy's `dynamicHops[].namespaceSelector` → Remove gateway IPs
+3. Start matching a policy's `nextHops.dynamic[].namespaceSelector` → Add gateway IPs
+4. Stop matching a policy's `nextHops.dynamic[].namespaceSelector` → Remove gateway IPs
 
 The controller must find all affected policies and requeue them for reconciliation.
 
@@ -888,8 +888,8 @@ func (m *externalPolicyManager) syncNamespace(namespace *corev1.Namespace, route
 When a pod changes (labels, IPs, deletion), it may:
 1. Start matching a policy's target namespace → Add gateway routes for pod
 2. Stop matching a policy's target namespace → Remove gateway routes for pod
-3. Start matching a policy's `dynamicHops` selectors → Add pod IPs as gateways
-4. Stop matching a policy's `dynamicHops` selectors → Remove pod IPs as gateways
+3. Start matching a policy's `nextHops.dynamic` selectors → Add pod IPs as gateways
+4. Stop matching a policy's `nextHops.dynamic` selectors → Remove pod IPs as gateways
 5. IPs change (multus network) → Update gateway IPs in static routes
 
 The controller must find all affected policies and requeue them.
@@ -1058,7 +1058,7 @@ conntrack -L | grep 10.244.1.5
 
    # Check if any entries reference removed gateway IPs
    # Compare with current policy gateway IPs
-   kubectl get adminpolicybasedexternalroute policy1 -o jsonpath='{.spec.nextHops.staticHops[*].ip}'
+   kubectl get adminpolicybasedexternalroute policy1 -o jsonpath='{.spec.nextHops.static[*].ip}'
    ```
 
 **Resolution**:
@@ -1141,7 +1141,7 @@ conntrack -L | grep 10.244.1.5
 1. **Verify multiple gateways remain**:
    ```bash
    # Check policy gateway IPs after deletion
-   kubectl get adminpolicybasedexternalroute policy1 -o jsonpath='{.spec.nextHops.dynamicHops}'
+   kubectl get adminpolicybasedexternalroute policy1 -o jsonpath='{.spec.nextHops.dynamic}'
 
    # Verify at least 2 gateway pods exist
    kubectl get pods -l <gateway-selector> -o wide
@@ -1208,13 +1208,6 @@ conntrack -L | grep 10.244.1.5
    # Should see informers synced successfully
    ```
 
-4. **Check queue depth**:
-   ```bash
-   # Check Prometheus metrics
-   controller_queue_depth{controller="apbroute-node"}
-   # If > 0, policies are queued but not processing
-   ```
-
 **Resolution**:
 
 1. **Verify controller started successfully**:
@@ -1266,26 +1259,19 @@ conntrack -S
 
 **Diagnosis**:
 
-1. **Check reconciliation rate**:
-   ```bash
-   # Check Prometheus metrics
-   rate(controller_reconcile_duration_seconds_count{controller="apbroute-node"}[5m])
-   # If > 10/s, excessive reconciliation
-   ```
-
-2. **Check for event storm**:
+1. **Check for event storm**:
    ```bash
    kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | grep -i "processing.*policy" | wc -l
    # If very high, event storm
    ```
 
-3. **Check policy changes**:
+2. **Check policy changes**:
    ```bash
    kubectl get adminpolicybasedexternalroute -o yaml | grep generation
    # If generation changing frequently, policy being updated repeatedly
    ```
 
-4. **Check pod/namespace churn**:
+3. **Check pod/namespace churn**:
    ```bash
    kubectl get events --sort-by='.lastTimestamp' | grep -i "pod\|namespace"
    # If many pod/namespace events, high churn
@@ -1412,98 +1398,7 @@ conntrack -L | grep 10.244.2.10  # node2
 
 ## Metrics
 
-The APB Route node controller exposes Prometheus metrics on port **9107** (shared with other node controllers).
-
-### Common Metrics
-
-| Metric | Type | Description |
-|--------|------|-------------|
-| `controller_reconcile_duration_seconds` | Histogram | Time to reconcile a policy (labels: `controller="apbroute-node"`) |
-| `controller_reconcile_errors_total` | Counter | Total reconciliation errors (labels: `controller="apbroute-node"`, `error_type`) |
-| `controller_queue_depth` | Gauge | Current work queue depth (labels: `controller="apbroute-node"`, `queue="policy\|pod\|namespace"`) |
-| `controller_queue_adds_total` | Counter | Total items added to queue (labels: `controller="apbroute-node"`, `queue`) |
-| `controller_queue_retries_total` | Counter | Total retried items (labels: `controller="apbroute-node"`, `queue`) |
-
-### Controller-Specific Metrics
-
-| Metric | Type | Description |
-|--------|------|-------------|
-| `apbroute_node_conntrack_deletions_total` | Counter | Total conntrack entries deleted (labels: `pod_namespace`, `pod_name`) |
-| `apbroute_node_conntrack_sync_duration_seconds` | Histogram | Time to sync conntrack for a pod |
-| `apbroute_node_conntrack_sync_errors_total` | Counter | Total conntrack sync errors (labels: `error_type`) |
-| `apbroute_node_policies_processed_total` | Counter | Total policies processed (labels: `action="add\|update\|delete"`) |
-
-### Example Queries
-
-```promql
-# Reconciliation latency (p95)
-histogram_quantile(0.95,
-  rate(controller_reconcile_duration_seconds_bucket{controller="apbroute-node"}[5m])
-)
-
-# Error rate
-rate(controller_reconcile_errors_total{controller="apbroute-node"}[5m])
-
-# Queue depth by type
-sum by (queue) (controller_queue_depth{controller="apbroute-node"})
-
-# Conntrack deletions per pod
-rate(apbroute_node_conntrack_deletions_total[5m])
-
-# Conntrack sync latency (p99)
-histogram_quantile(0.99,
-  rate(apbroute_node_conntrack_sync_duration_seconds_bucket[5m])
-)
-```
-
-### Alerts
-
-Recommended Prometheus alerts:
-
-```yaml
-groups:
-- name: apbroute-node
-  rules:
-  - alert: APBRouteNodeHighErrorRate
-    expr: |
-      rate(controller_reconcile_errors_total{controller="apbroute-node"}[5m]) > 0.1
-    for: 10m
-    labels:
-      severity: warning
-    annotations:
-      summary: "High error rate in APB Route node controller"
-      description: "Node {{ $labels.node }} has {{ $value }} errors/s"
-
-  - alert: APBRouteNodeStalledQueue
-    expr: |
-      controller_queue_depth{controller="apbroute-node"} > 100
-    for: 15m
-    labels:
-      severity: warning
-    annotations:
-      summary: "APB Route node controller queue is stalled"
-      description: "Queue {{ $labels.queue }} depth is {{ $value }} for 15 minutes"
-
-  - alert: APBRouteNodeConntrackSyncFailure
-    expr: |
-      rate(apbroute_node_conntrack_sync_errors_total[5m]) > 0
-    for: 5m
-    labels:
-      severity: critical
-    annotations:
-      summary: "Conntrack sync failing"
-      description: "{{ $value }} conntrack sync errors/s on node {{ $labels.node }}"
-
-  - alert: APBRouteNodeExcessiveConntrackDeletions
-    expr: |
-      rate(apbroute_node_conntrack_deletions_total[5m]) > 100
-    for: 10m
-    labels:
-      severity: warning
-    annotations:
-      summary: "Excessive conntrack deletions"
-      description: "{{ $value }} conntrack deletions/s on node {{ $labels.node }} (possible event storm)"
-```
+The node controller runs inside the ovnkube-node process and defines no metrics of its own. That process serves its metrics on the address given with `--metrics-bind-address` (no built-in default): `<node IP>:9410` when started by `ovnkube.sh ovnkube-controller-with-node` (helm default, `OVN_METRICS_WORKER_PORT`) or by `ovnkube.sh ovn-node` (DPU host chart, port fixed in the script). There are no APB-route-specific counters, histograms or alerts; use the controller logs to observe it.
 
 ---
 
@@ -1512,27 +1407,28 @@ groups:
 ### Unit Tests
 
 ```bash
-# Run all APB Route node controller tests
-make test WHAT=./go-controller/pkg/ovn/controller/apbroute
+# Run all tests of the apbroute package (shared by the node and cluster-manager controllers)
+cd go-controller
+make check PKGS=./pkg/ovn/controller/apbroute
 
-# Run specific test
-make test WHAT=./go-controller/pkg/ovn/controller/apbroute GINKGO_FOCUS="node controller"
+# Run specific specs
+go test ./pkg/ovn/controller/apbroute/ -ginkgo.focus="OVN External Gateway policy"
 ```
 
 **Test Coverage**:
-- Controller initialization
 - Policy reconciliation
 - Pod event handling
 - Namespace event handling
-- conntrackClient operations
 - Policy referenced objects cache
-- Update filters
 
-### Integration Tests
+### Unit Test Scenarios
+
+There is no separate integration target; these scenarios are ordinary unit
+tests in the same package.
 
 ```bash
-# Run integration tests with conntrack mock
-make test-integration WHAT=./go-controller/pkg/ovn/controller/apbroute
+cd go-controller
+go test ./pkg/ovn/controller/apbroute/...
 ```
 
 **Test Scenarios**:
@@ -1545,43 +1441,10 @@ make test-integration WHAT=./go-controller/pkg/ovn/controller/apbroute
 ### E2E Tests
 
 ```bash
-# Run E2E tests
-make test-e2e GINKGO_FOCUS="AdminPolicyBasedExternalRoute"
-```
-
-**Test Scenarios**:
-```ginkgo
-Describe("APB Route Node Controller", func() {
-    It("should clean up conntrack when gateway removed", func() {
-        // Create policy with 2 gateways
-        // Verify conntrack entries exist for both
-        // Remove 1 gateway from policy
-        // Verify conntrack entries only for remaining gateway
-    })
-
-    It("should handle multiple policies affecting same pod", func() {
-        // Create 2 policies targeting same pod with different gateways
-        // Verify conntrack entries for all gateways
-        // Delete 1 policy
-        // Verify conntrack entries only for remaining policy's gateways
-    })
-
-    It("should handle namespace selector changes", func() {
-        // Create policy with namespace selector
-        // Add label to namespace (starts matching)
-        // Verify conntrack cleanup for pods
-        // Remove label from namespace (stops matching)
-        // Verify conntrack cleaned up
-    })
-
-    It("should handle dynamic gateway pod changes", func() {
-        // Create policy with dynamicHops
-        // Create gateway pod
-        // Verify gateway pod IP used
-        // Delete gateway pod
-        // Verify conntrack cleaned up for deleted gateway IP
-    })
-})
+# Run E2E tests (needs a KIND cluster from contrib/kind.sh; the suite is
+# skipped unless WHAT starts with "External Gateway")
+cd test
+make control-plane WHAT="External Gateway"
 ```
 
 ### Manual Testing
@@ -1599,7 +1462,7 @@ Describe("APB Route Node Controller", func() {
          matchLabels:
            apb-route: "external"
      nextHops:
-       staticHops:
+       static:
        - ip: 192.168.1.10
        - ip: 192.168.1.20
    EOF
@@ -1621,14 +1484,14 @@ Describe("APB Route Node Controller", func() {
 
    # On node, check conntrack entries
    POD_IP=$(kubectl get pod -n app-namespace test-pod -o jsonpath='{.status.podIP}')
-   ssh <node> "conntrack -L | grep $POD_IP"
-   # Should see entries with gateway IPs 192.168.1.10 or 192.168.1.20
+   ssh <node> "conntrack -L -o labels | grep $POD_IP"
+   # ECMP entries carry the gateway MAC address in their conntrack label
    ```
 
 4. **Remove a gateway from policy**:
    ```bash
    kubectl patch adminpolicybasedexternalroute test-apbroute --type=json -p='[
-     {"op": "remove", "path": "/spec/nextHops/staticHops/0"}
+     {"op": "remove", "path": "/spec/nextHops/static/0"}
    ]'
    # Only 192.168.1.20 remains
    ```
@@ -1636,9 +1499,9 @@ Describe("APB Route Node Controller", func() {
 5. **Verify conntrack entries cleaned up**:
    ```bash
    # Check conntrack entries
-   ssh <node> "conntrack -L | grep $POD_IP"
-   # Should only see entries with gateway IP 192.168.1.20
-   # Entries for 192.168.1.10 should be deleted
+   ssh <node> "conntrack -L -o labels | grep $POD_IP"
+   # Should only see entries labelled with the MAC of gateway 192.168.1.20
+   # Entries labelled with the MAC of 192.168.1.10 should be deleted
    ```
 
 6. **Generate new traffic and verify ECMP**:
@@ -1649,8 +1512,8 @@ Describe("APB Route Node Controller", func() {
    done
 
    # Check conntrack entries
-   ssh <node> "conntrack -L | grep $POD_IP | grep 192.168.1"
-   # All entries should only use 192.168.1.20 (removed gateway not used)
+   ssh <node> "conntrack -L -o labels | grep $POD_IP"
+   # All entries should only be labelled with the MAC of 192.168.1.20 (removed gateway not used)
    ```
 
 7. **Cleanup**:
@@ -1659,8 +1522,8 @@ Describe("APB Route Node Controller", func() {
    kubectl delete namespace app-namespace
 
    # Verify conntrack cleanup
-   ssh <node> "conntrack -L | grep $POD_IP"
-   # Should be empty
+   ssh <node> "conntrack -L -o labels | grep $POD_IP"
+   # Entries labelled with a gateway MAC should be gone
    ```
 
 ---
@@ -1701,4 +1564,4 @@ Describe("APB Route Node Controller", func() {
 
 **Navigation**: [Controllers Index](../index.md) | [Node Controllers](../index.md#node-level-controllers-ovnkube-node)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

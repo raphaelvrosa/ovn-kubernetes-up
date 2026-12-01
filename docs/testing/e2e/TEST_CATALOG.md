@@ -1,8 +1,8 @@
 # E2E Test Catalog
 
-> **Generated**: 2026-04-28
+> **Generated**: 2026-12-01
 
-> **Auto-generated**: Do not edit manually - regenerate with `make e2e-catalog`
+> **Auto-generated**: Do not edit manually - regenerate with `python3 docs/scripts/generate-e2e-catalog.py`
 
 
 ---
@@ -14,11 +14,11 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 **Statistics**:
 
-- **Test Suites**: 80
-- **Test Cases**: 555
-- **Table Entries**: 2705
-- **Features Covered**: 22
-- **Test Files**: 33
+- **Test Suites**: 70
+- **Test Cases**: 265
+- **Table Entries**: 238
+- **Features Covered**: 28
+- **Test Files**: 45
 
 
 ---
@@ -32,22 +32,12 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### ACL Logging for AdminNetworkPolicy and BaselineAdminNetworkPolicy
 
-- **File**: `e2e/acl_logging.go:177`
+- **File**: `test/e2e/acl_logging.go`
 - **Features**: AdminNetworkPolicy, BaselineNetworkPolicy
-- **Test Cases**: 23
+- **Test Cases**: 1
 
 **Tests**:
-- the logs have the expected log level (`e2e/acl_logging.go:85`)
-- the ACL logs are updated accordingly (`e2e/acl_logging.go:122`)
-- ACL logging is disabled (`e2e/acl_logging.go:150`)
-- ACL logging is disabled (`e2e/acl_logging.go:166`)
-- the ANP ACL logs have the expected log level (`e2e/acl_logging.go:237`)
-- the logs should have the expected log level (`e2e/acl_logging.go:584`)
-- the logs should have the expected log level (`e2e/acl_logging.go:600`)
-- the logs should have the expected log level (`e2e/acl_logging.go:623`)
-- the logs should have the expected log level (`e2e/acl_logging.go:639`)
-- the logs should have the expected log level (`e2e/acl_logging.go:662`)
-- ... and 13 more tests
+- the ANP ACL logs have the expected log level
 
 ### BaselineNetworkPolicy
 
@@ -56,22 +46,43 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### ACL Logging for AdminNetworkPolicy and BaselineAdminNetworkPolicy
 
-- **File**: `e2e/acl_logging.go:177`
+- **File**: `test/e2e/acl_logging.go`
 - **Features**: AdminNetworkPolicy, BaselineNetworkPolicy
-- **Test Cases**: 23
+- **Test Cases**: 1
 
 **Tests**:
-- the logs have the expected log level (`e2e/acl_logging.go:85`)
-- the ACL logs are updated accordingly (`e2e/acl_logging.go:122`)
-- ACL logging is disabled (`e2e/acl_logging.go:150`)
-- ACL logging is disabled (`e2e/acl_logging.go:166`)
-- the ANP ACL logs have the expected log level (`e2e/acl_logging.go:237`)
-- the logs should have the expected log level (`e2e/acl_logging.go:584`)
-- the logs should have the expected log level (`e2e/acl_logging.go:600`)
-- the logs should have the expected log level (`e2e/acl_logging.go:623`)
-- the logs should have the expected log level (`e2e/acl_logging.go:639`)
-- the logs should have the expected log level (`e2e/acl_logging.go:662`)
-- ... and 13 more tests
+- the ANP ACL logs have the expected log level
+
+### DHCPIPAM
+
+**Test Suites**: 1
+
+
+#### Localnet DHCP IPAM
+
+- **File**: `test/e2e/dhcp_ipam.go`
+- **Features**: DHCPIPAM
+- **Test Cases**: 4
+
+**Tests**:
+- assigns DHCP addresses to VMs and reports them in the pod annotation
+- enforces MultiNetworkPolicy with pod selector peers on DHCP-assigned addresses
+- applies NetworkQoS DSCP marking to VM traffic on the DHCP localnet
+- assigns a regular pod its address via the delegated dhcp IPAM plugin
+
+### DPU
+
+**Test Suites**: 1
+
+
+#### DPU host node deletion
+
+- **File**: `test/e2e/dpu_host_node_deletion.go`
+- **Features**: DPU
+- **Test Cases**: 1
+
+**Tests**:
+- restarts the DPU-side ovnkube-node and re-initializes the node once it is registered again
 
 ### DisablePacketMTUCheck
 
@@ -80,24 +91,12 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### Check whether gateway-mtu-support annotation on node is set based on disable-pkt-mtu-check value
 
-- **File**: `e2e/gateway_mtu.go:14`
+- **File**: `test/e2e/gateway_mtu.go`
 - **Features**: DisablePacketMTUCheck
 - **Test Cases**: 1
 
 **Tests**:
-- Verify whether gateway-mtu-support annotation is not set on nodes when DisablePacketMTUCheck is either not set or set to false (`e2e/gateway_mtu.go:25`)
-
-### EVPN
-
-**Test Suites**: 1
-
-
-#### EVPN: VTEP API validations
-
-- **File**: `e2e/vtep_api_validations.go:14`
-- **Features**: RouteAdvertisements, EVPN
-- **Test Cases**: 0
-
+- Verify whether gateway-mtu-support annotation is not set on nodes when DisablePacketMTUCheck is either not set or set to false
 
 ### EgressFirewall
 
@@ -106,32 +105,31 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### ACL Logging for EgressFirewall
 
-- **File**: `e2e/acl_logging.go:492`
+- **File**: `test/e2e/acl_logging.go`
 - **Features**: EgressFirewall
-- **Test Cases**: 23
+- **Test Cases**: 18
 
 **Tests**:
-- the logs have the expected log level (`e2e/acl_logging.go:85`)
-- the ACL logs are updated accordingly (`e2e/acl_logging.go:122`)
-- ACL logging is disabled (`e2e/acl_logging.go:150`)
-- ACL logging is disabled (`e2e/acl_logging.go:166`)
-- the ANP ACL logs have the expected log level (`e2e/acl_logging.go:237`)
-- the logs should have the expected log level (`e2e/acl_logging.go:584`)
-- the logs should have the expected log level (`e2e/acl_logging.go:600`)
-- the logs should have the expected log level (`e2e/acl_logging.go:623`)
-- the logs should have the expected log level (`e2e/acl_logging.go:639`)
-- the logs should have the expected log level (`e2e/acl_logging.go:662`)
-- ... and 13 more tests
+- the logs should have the expected log level
+- the logs should have the expected log level
+- the logs should have the expected log level
+- the logs should have the expected log level
+- the logs should have the expected log level
+- there should be no trace in the ACL logs
+- there should be no trace in the ACL logs
+- there should be no trace in the ACL logs
+- there should be no trace in the ACL logs
+- there should be no trace in the ACL logs
+- ... and 8 more tests
 
 #### Status manager validation
 
-- **File**: `e2e/status_manager.go:20`
+- **File**: `test/e2e/status_manager.go`
 - **Features**: EgressFirewall
-- **Test Cases**: 2
+- **Test Cases**: 1
 
 **Tests**:
-- Should validate the egress firewall status when adding an unknown zone (`e2e/status_manager.go:65`)
-- Should validate the egress firewall status when adding a new zone (`e2e/status_manager.go:82`)
+- Should validate the egress firewall status when adding a new node zone
 
 ### EgressIP
 
@@ -140,23 +138,23 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### e2e egress IP validation
 
-- **File**: `e2e/egressip.go:416`
+- **File**: `test/e2e/egressip.go`
 - **Features**: EgressIP
-- **Test Cases**: 14
+- **Test Cases**: 23
 
 **Tests**:
-- [OVN network] Should validate the egress IP SNAT functionality against host-networked pods (`e2e/egressip.go:1126`)
+- [OVN network] Should validate the egress IP SNAT functionality against host-networked pods
   - **Table Entries**: 13
-- Should validate the egress IP SNAT functionality for stateful-sets (`e2e/egressip.go:1319`)
-- Should validate egress IP logic when one pod is managed by more than one egressIP object (`e2e/egressip.go:1433`)
-- Should re-assign egress IPs when node readiness / reachability goes down/up (`e2e/egressip.go:1771`)
-- Should validate the egress IP functionality against remote hosts with egress firewall applied (`e2e/egressip.go:1943`)
-- of replies to egress IP packets that require fragmentation [LGW][IPv4] (`e2e/egressip.go:2087`)
-- [secondary-host-eip] Using different methods to disable a node or pod availability for egress (`e2e/egressip.go:2504`)
-- [secondary-host-eip] Multiple EgressIP objects and their Egress IP hosted on the same interface (`e2e/egressip.go:2761`)
-- [secondary-host-eip] uses VRF routing table if EIP assigned interface is VRF slave (`e2e/egressip.go:2877`)
-- [secondary-host-eip] should send address advertisements for EgressIP (`e2e/egressip.go:2995`)
-- ... and 4 more tests
+- Should validate the egress IP SNAT functionality for stateful-sets
+- Should validate egress IP logic when one pod is managed by more than one egressIP object
+- Should re-assign egress IPs when node readiness / reachability goes down/up
+- Should validate the egress IP functionality against remote hosts with egress firewall applied
+- of replies to egress IP packets that require fragmentation [LGW][IPv4]
+- [secondary-host-eip] Using different methods to disable a node or pod availability for egress
+- [secondary-host-eip] Multiple EgressIP objects and their Egress IP hosted on the same interface
+- [secondary-host-eip] uses VRF routing table if EIP assigned interface is VRF slave
+- [secondary-host-eip] should send address advertisements for EgressIP
+- ... and 13 more tests
 
 ### EgressQos
 
@@ -165,12 +163,12 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### e2e EgressQoS validation
 
-- **File**: `e2e/egressqos.go:23`
+- **File**: `test/e2e/egressqos.go`
 - **Features**: EgressQos
 - **Test Cases**: 1
 
 **Tests**:
-- Should deny resources with bad values (`e2e/egressqos.go:256`)
+- Should deny resources with bad values
   - **Table Entries**: 6
 
 ### EgressService
@@ -180,7 +178,7 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### EgressService
 
-- **File**: `e2e/egress_services.go:36`
+- **File**: `test/e2e/egress_services.go`
 - **Features**: EgressService
 - **Test Cases**: 0
 
@@ -192,53 +190,73 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### External Gateway
 
-- **File**: `e2e/external_gateways.go:88`
+- **File**: `test/e2e/external_gateways.go`
 - **Features**: ExternalGateway
-- **Test Cases**: 3
-
-**Tests**:
-- Should validate connectivity without vxlan before and after updating the namespace annotation to a new external gateway (`e2e/external_gateways.go:128`)
-  - **Table Entries**: 99
-- Should validate ingress connectivity from an external gateway (`e2e/external_gateways.go:343`)
-- Should update the status of a successful and failed CRs (`e2e/external_gateways.go:2909`)
-
-### Interconnect
-
-**Test Suites**: 1
-
-
-#### Multi node zones interconnect
-
-- **File**: `e2e/multi_node_zones_interconnect.go:91`
-- **Features**: Interconnect
 - **Test Cases**: 1
 
 **Tests**:
-- Pod interconnectivity (`e2e/multi_node_zones_interconnect.go:147`)
+- Should update the status of a successful and failed CRs
+  - **Table Entries**: 44
+
+### MACSecurity
+
+**Test Suites**: 1
+
+
+#### Network Segmentation: MAC security
+
+- **File**: `test/e2e/network_segmentation_mac_security.go`
+- **Features**: NetworkSegmentation, MACSecurity
+- **Test Cases**: 0
+
+
+### Metrics
+
+**Test Suites**: 1
+
+
+#### e2e OVN/OVS metrics
+
+- **File**: `test/e2e/metrics.go`
+- **Features**: Metrics
+- **Test Cases**: 4
+
+**Tests**:
+- delivers OVN controller and northd metrics, including the loop-collected ones
+- delivers OVS metrics from the standalone exporter
+- keeps the endpoint responsive to repeated scrapes
+- sets the leader metric when the cluster manager is the leader
 
 ### MultiHoming
 
-**Test Suites**: 1
+**Test Suites**: 2
 
 
 #### Multi Homing
 
-- **File**: `e2e/multihoming.go:45`
+- **File**: `test/e2e/multihoming.go`
 - **Features**: MultiHoming
 - **Test Cases**: 10
 
 **Tests**:
-- eventually configures pods that were added to an already existing network before the nad (`e2e/multihoming.go:748`)
-  - **Table Entries**: 48
-- correctly sets the MTU on the pod (`e2e/multihoming.go:1238`)
-- can communicate over a localnet secondary network from pod to the underlay service (`e2e/multihoming.go:1258`)
-- sets the new MTU on the pod after NetworkAttachmentDefinition reconcile (`e2e/multihoming.go:1292`)
-- allocates the pod's secondary interface IP in the new range after NetworkAttachmentDefinition reconcile (`e2e/multihoming.go:1315`)
-- can no longer communicate over a localnet secondary network from pod to the underlay service (`e2e/multihoming.go:1341`)
-- can now communicate over a localnet secondary network from pod to the underlay service (`e2e/multihoming.go:1372`)
-- can not communicate over a localnet secondary network from pod to the underlay service (`e2e/multihoming.go:1426`)
-- the same bridge mapping can be shared by a separate VLAN by using the physical network name attribute (`e2e/multihoming.go:1601`)
-- features two different IPs from the same subnet (`e2e/multihoming.go:2369`)
+- eventually configures pods that were added to an already existing network before the nad
+  - **Table Entries**: 49
+- correctly sets the MTU on the pod
+- can communicate over a localnet secondary network from pod to the underlay service
+- sets the new MTU on the pod after NetworkAttachmentDefinition reconcile
+- allocates the pod's secondary interface IP in the new range after NetworkAttachmentDefinition reconcile
+- can no longer communicate over a localnet secondary network from pod to the underlay service
+- can now communicate over a localnet secondary network from pod to the underlay service
+- can not communicate over a localnet secondary network from pod to the underlay service
+- the same bridge mapping can be shared by a separate VLAN by using the physical network name attribute
+- features two different IPs from the same subnet
+
+#### Multi Homing persistent IPAM claims
+
+- **File**: `test/e2e/ipam_claim.go`
+- **Features**: MultiHoming, PersistentIPs
+- **Test Cases**: 0
+
 
 ### Multicast
 
@@ -247,13 +265,13 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### Multicast
 
-- **File**: `e2e/multicast.go:28`
+- **File**: `test/e2e/multicast.go`
 - **Features**: Multicast
 - **Test Cases**: 2
 
 **Tests**:
-- should be able to send multicast UDP traffic between nodes (`e2e/multicast.go:61`)
-- should be able to receive multicast IGMP query (`e2e/multicast.go:64`)
+- should be able to send multicast UDP traffic between nodes
+- should be able to receive multicast IGMP query
 
 ### NetworkConnect
 
@@ -262,74 +280,78 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### ClusterNetworkConnect ClusterManagerController
 
-- **File**: `e2e/cluster_network_connect.go:462`
+- **File**: `test/e2e/cluster_network_connect.go`
 - **Features**: NetworkConnect
-- **Test Cases**: 19
+- **Test Cases**: 18
 
 **Tests**:
-- has only tunnel ID annotation (`e2e/cluster_network_connect.go:479`)
+- has only tunnel ID annotation
   - **Table Entries**: 20
-- full matrix (2x each type) - has all 8 networks in subnet annotation (`e2e/cluster_network_connect.go:639`)
-- full matrix created after CNC - annotations are updated with all 8 networks (`e2e/cluster_network_connect.go:869`)
-- adding mixed networks (P-UDN + P-CUDN) to existing CNC - all networks appear (`e2e/cluster_network_connect.go:1036`)
-- deleting mixed networks (P-UDN + P-CUDN) - annotations update correctly (`e2e/cluster_network_connect.go:1198`)
-- widening then narrowing CUDN selector - count increases then decreases (`e2e/cluster_network_connect.go:1265`)
-- widening then narrowing PUDN namespace selector - count increases then decreases (`e2e/cluster_network_connect.go:1312`)
-- adding and removing PUDN selector from CNC - count increases then decreases (`e2e/cluster_network_connect.go:1359`)
-- adding and removing CUDN selector from CNC - count increases then decreases (`e2e/cluster_network_connect.go:1408`)
-- CUDN label mutation - adding then removing label changes CNC count (`e2e/cluster_network_connect.go:1469`)
-- ... and 9 more tests
+- full matrix (2x each type) - has all 8 networks in subnet annotation
+- full matrix created after CNC - annotations are updated with all 8 networks
+- adding mixed networks (P-UDN + P-CUDN) to existing CNC - all networks appear
+- deleting mixed networks (P-UDN + P-CUDN) - annotations update correctly
+- widening then narrowing CUDN selector - count increases then decreases
+- widening then narrowing PUDN namespace selector - count increases then decreases
+- adding and removing PUDN selector from CNC - count increases then decreases
+- adding and removing CUDN selector from CNC - count increases then decreases
+- CUDN label mutation - adding then removing label changes CNC count
+- ... and 8 more tests
 
 #### ClusterNetworkConnect OVN-Kubernetes Controller
 
-- **File**: `e2e/cluster_network_connect.go:1989`
+- **File**: `test/e2e/cluster_network_connect.go`
 - **Features**: NetworkConnect
-- **Test Cases**: 19
+- **Test Cases**: 8
 
 **Tests**:
-- has only tunnel ID annotation (`e2e/cluster_network_connect.go:479`)
-  - **Table Entries**: 20
-- full matrix (2x each type) - has all 8 networks in subnet annotation (`e2e/cluster_network_connect.go:639`)
-- full matrix created after CNC - annotations are updated with all 8 networks (`e2e/cluster_network_connect.go:869`)
-- adding mixed networks (P-UDN + P-CUDN) to existing CNC - all networks appear (`e2e/cluster_network_connect.go:1036`)
-- deleting mixed networks (P-UDN + P-CUDN) - annotations update correctly (`e2e/cluster_network_connect.go:1198`)
-- widening then narrowing CUDN selector - count increases then decreases (`e2e/cluster_network_connect.go:1265`)
-- widening then narrowing PUDN namespace selector - count increases then decreases (`e2e/cluster_network_connect.go:1312`)
-- adding and removing PUDN selector from CNC - count increases then decreases (`e2e/cluster_network_connect.go:1359`)
-- adding and removing CUDN selector from CNC - count increases then decreases (`e2e/cluster_network_connect.go:1408`)
-- CUDN label mutation - adding then removing label changes CNC count (`e2e/cluster_network_connect.go:1469`)
-- ... and 9 more tests
+- should manage cross-network connectivity through CNC lifecycle
+- should connect cross-node UDN pods and retain terminating node state
+- should maintain non-transitive connectivity when a network is selected by multiple CNCs
+- should maintain non-transitive service connectivity when a network is selected by multiple CNCs
+- should maintain service connectivity when both CNCs select the exact same networks
+- should manage cross-network service connectivity through CNC lifecycle
+- pod and service connectivity through CNC connectivity types toggling
+- should maintain cross-network service connectivity after service protocol update
 
-#### ClusterNetworkConnect: API validations
+#### ClusterNetworkConnect ValidatingAdmissionPolicy
 
-- **File**: `e2e/cluster_network_connect_validations.go:14`
+- **File**: `test/e2e/cluster_network_connect.go`
 - **Features**: NetworkConnect
-- **Test Cases**: 0
+- **Test Cases**: 5
 
+**Tests**:
+- should reject CREATE with managed annotations pre-set
+- should allow CREATE with unmanaged annotations
+- should reject regular admin adding network-connect-subnet annotation
+- should reject modifying or removing connect-router-tunnel-key once set
+- should reject regular user modifying or removing network-connect-subnet annotation
 
 ### NetworkPolicy
 
-**Test Suites**: 1
+**Test Suites**: 2
 
 
 #### ACL Logging for NetworkPolicy
 
-- **File**: `e2e/acl_logging.go:30`
+- **File**: `test/e2e/acl_logging.go`
 - **Features**: NetworkPolicy
-- **Test Cases**: 23
+- **Test Cases**: 4
 
 **Tests**:
-- the logs have the expected log level (`e2e/acl_logging.go:85`)
-- the ACL logs are updated accordingly (`e2e/acl_logging.go:122`)
-- ACL logging is disabled (`e2e/acl_logging.go:150`)
-- ACL logging is disabled (`e2e/acl_logging.go:166`)
-- the ANP ACL logs have the expected log level (`e2e/acl_logging.go:237`)
-- the logs should have the expected log level (`e2e/acl_logging.go:584`)
-- the logs should have the expected log level (`e2e/acl_logging.go:600`)
-- the logs should have the expected log level (`e2e/acl_logging.go:623`)
-- the logs should have the expected log level (`e2e/acl_logging.go:639`)
-- the logs should have the expected log level (`e2e/acl_logging.go:662`)
-- ... and 13 more tests
+- the logs have the expected log level
+- the ACL logs are updated accordingly
+- ACL logging is disabled
+- ACL logging is disabled
+
+#### Network Policy: ICMP bypass
+
+- **File**: `test/e2e/network_policy_icmp.go`
+- **Features**: NetworkPolicy
+- **Test Cases**: 1
+
+**Tests**:
+- allows ICMP between pods with default deny policy on the default network
 
 ### NetworkQos
 
@@ -338,105 +360,231 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### e2e NetworkQoS validation
 
-- **File**: `e2e/networkqos.go:26`
+- **File**: `test/e2e/networkqos.go`
 - **Features**: NetworkQos
 - **Test Cases**: 0
 
 
 ### NetworkSegmentation
 
-**Test Suites**: 9
+**Test Suites**: 18
 
 
 #### Network Segmentation
 
-- **File**: `e2e/network_segmentation.go:51`
+- **File**: `test/e2e/network_segmentation.go`
 - **Features**: NetworkSegmentation
-- **Test Cases**: 17
+- **Test Cases**: 30
 
 **Tests**:
-- doesn't cause network name conflict (`e2e/network_segmentation.go:767`)
-  - **Table Entries**: 29
-- should be able to create pod and it will attach to the cluster default network (`e2e/network_segmentation.go:997`)
-- should not be able to update the namespace and add the UDN label (`e2e/network_segmentation.go:1007`)
-- should not be able to update the namespace and remove the UDN label (`e2e/network_segmentation.go:1016`)
-- should create NetworkAttachmentDefinition according to spec (`e2e/network_segmentation.go:1046`)
-- should delete NetworkAttachmentDefinition when UserDefinedNetwork is deleted (`e2e/network_segmentation.go:1055`)
-- cannot be deleted when being used (`e2e/network_segmentation.go:1087`)
-- should correctly report subsystem error on node subnet allocation (`e2e/network_segmentation.go:1130`)
-- when primary network exist, UserDefinedNetwork status should report not-ready (`e2e/network_segmentation.go:1196`)
-- should create NAD according to spec in each target namespace and report active namespaces (`e2e/network_segmentation.go:1290`)
-- ... and 7 more tests
+- doesn't cause network name conflict
+  - **Table Entries**: 40
+- can perform east/west traffic between nodes on different CIDR
+- can perform host to pod traffic via UDN VRF between nodes on different CIDR
+- can perform host to pod traffic via UDN VRF between nodes on same CIDR
+- can perform host to pod traffic via UDN VRF on same node
+- add subnet not affecting existing node subnet assignment
+- add bad subnet should not cause change on existing NAD
+- should be able to create pod and it will attach to the cluster default network
+- should not be able to update the namespace and add the UDN label
+- should not be able to update the namespace and remove the UDN label
+- ... and 20 more tests
 
 #### Network Segmentation EndpointSlices mirroring
 
-- **File**: `e2e/network_segmentation_endpointslices_mirror.go:26`
+- **File**: `test/e2e/network_segmentation_endpointslices_mirror.go`
 - **Features**: NetworkSegmentation
 - **Test Cases**: 0
 
 
-#### Network Segmentation: API validations
+#### Network Segmentation Uplink DPU VF lifecycle
 
-- **File**: `e2e/network_segmentation_api_validations.go:14`
-- **Features**: NetworkSegmentation
-- **Test Cases**: 0
+- **File**: `test/e2e/uplink.go`
+- **Features**: NetworkSegmentation, Uplink
+- **Test Cases**: 2
 
+**Tests**:
+- returns simulated VF netdevices to the host when the pod is deleted
+- recovers the management port device after an ovnkube-node restart
 
-#### Network Segmentation: Default network multus annotation
+#### Network Segmentation Uplink default-VRF egress
 
-- **File**: `e2e/network_segmentation_default_network_annotation.go:24`
+- **File**: `test/e2e/uplink.go`
+- **Features**: NetworkSegmentation, Uplink
+- **Test Cases**: 7
+
+**Tests**:
+- maps multiple CUDNs to the same Uplink bridge
+- publishes the heaviest next hops of the lowest-metric default routes
+- runs a CUDN without Uplink default gateways and adds its default routes when they appear
+- recreates an UplinkState deleted out of band
+- does not restore gateway readiness on an UplinkState recreated after deselection
+- reprograms an active CUDN when the selected Uplink configuration changes
+- keeps ovnkube-node running when the Uplink bridge is deleted under an active CUDN
+
+#### Network Segmentation Uplink route advertisements
+
+- **File**: `test/e2e/uplink.go`
+- **Features**: NetworkSegmentation, RouteAdvertisements, Uplink
+- **Test Cases**: 2
+
+**Tests**:
+- uses the Uplink interface as the targetVRF auto BGP peering path
+  - **Table Entries**: 4
+- discovers a default gateway that appears in the CUDN VRF after enslavement
+
+#### Network Segmentation Uplink route advertisements
+
+- **File**: `test/e2e/uplink.go`
+- **Features**: NetworkSegmentation, RouteAdvertisements, Uplink
+- **Test Cases**: 1
+
+**Tests**:
+- uses the default VRF as the BGP peering path
+
+#### Network Segmentation Uplink split DPU status conditions
+
+- **File**: `test/e2e/uplink.go`
+- **Features**: NetworkSegmentation, Uplink
+- **Test Cases**: 5
+
+**Tests**:
+- keeps one writer per condition and recovers a missing host interface
+- recreates an UplinkState deleted out of band
+- resolves the bridge by host function and falls back to host MAC
+- runs a CUDN without Uplink default gateways and publishes them when they appear
+- discovers a default gateway that appears in the host-side CUDN VRF after enslavement
+
+#### Network Segmentation status.vrfName validation
+
+- **File**: `test/e2e/network_segmentation.go`
 - **Features**: NetworkSegmentation
 - **Test Cases**: 1
 
 **Tests**:
-- should prevent adding, modifying and removing the default-network annotation on existing pods (`e2e/network_segmentation_default_network_annotation.go:142`)
-  - **Table Entries**: 2
+- accepts a 15-character vrfName and rejects a 16-character one
 
-#### Network Segmentation: Egress Firewall
+#### Network Segmentation: Default network multus annotation
 
-- **File**: `e2e/egress_firewall.go:849`
+- **File**: `test/e2e/network_segmentation_default_network_annotation.go`
 - **Features**: NetworkSegmentation
-- **Test Cases**: 6
+- **Test Cases**: 1
 
 **Tests**:
-- Should validate the egress firewall policy functionality for allowed IP (`e2e/egress_firewall.go:301`)
-  - **Table Entries**: 1
-- Should validate the egress firewall policy functionality for allowed CIDR and port (`e2e/egress_firewall.go:335`)
-- Should validate the egress firewall allows inbound connections (`e2e/egress_firewall.go:371`)
-- Should validate the egress firewall doesn't affect internal connections (`e2e/egress_firewall.go:440`)
-- Should validate that egressfirewall supports DNS name in caps (`e2e/egress_firewall.go:487`)
-- Should validate that egressfirewall policy functionality for allowed DNS name (`e2e/egress_firewall.go:795`)
+- should prevent adding, modifying and removing the default-network annotation on existing pods
+  - **Table Entries**: 2
 
 #### Network Segmentation: Localnet
 
-- **File**: `e2e/network_segmentation_localnet.go:29`
+- **File**: `test/e2e/network_segmentation_localnet.go`
 - **Features**: NetworkSegmentation
-- **Test Cases**: 2
+- **Test Cases**: 1
 
 **Tests**:
-- using ClusterUserDefinedNetwork CR, pods in different namespaces, should communicate over localnet topology (`e2e/network_segmentation_localnet.go:40`)
-- should preserve LSPs for IPAM-less localnet pods after ovnkube-node restart (`e2e/network_segmentation_localnet.go:147`)
+- using ClusterUserDefinedNetwork CR, pods in different namespaces, should communicate over localnet topology
+  - **Table Entries**: 2
+
+#### Network Segmentation: MAC binding mirroring for multiple UDNs on same uplink
+
+- **File**: `test/e2e/network_segmentation_noflood.go`
+- **Features**: NetworkSegmentation, Uplink
+- **Test Cases**: 7
+
+**Tests**:
+- designates exactly one CUDN gateway router as the ARP/NDP source of the uplink
+- mirrors a binding resolved by the source CUDN onto every follower
+- mirrors a binding resolved on behalf of a follower CUDN onto the source and the other followers
+- keeps the uplink group's bindings stable and isolated while the traffic lasts
+- backfills a CUDN that joins the uplink after the bindings were learned, and reaps it when it leaves
+- re-designates the source and keeps the followers resolved when the source CUDN leaves the uplink
+- ages out every binding on every member once the traffic stops
+
+#### Network Segmentation: MAC binding mirroring with ARP/NDP flood disabled
+
+- **File**: `test/e2e/network_segmentation_noflood.go`
+- **Features**: NetworkSegmentation
+- **Test Cases**: 13
+
+**Tests**:
+- has no MAC bindings for the external containers before any traffic
+- mirrors the binding learned by the CDN gateway router to every UDN
+- mirrors a binding triggered by a UDN pod to the CDN and every other UDN
+- binds node IPs statically on the UDNs instead of mirroring them
+- never adds a static MAC binding to the default network gateway router
+- does not mirror onto a secondary CUDN
+- does not leak the bindings into the other nodes' zones
+- keeps the mirrored bindings stable while the traffic lasts
+- backfills a CUDN created after the bindings were learned, and reaps it on delete
+- reconverges after ovnkube-node restarts, without leaving orphan static bindings
+- ... and 3 more tests
+
+#### Network Segmentation: MAC security
+
+- **File**: `test/e2e/network_segmentation_mac_security.go`
+- **Features**: NetworkSegmentation, MACSecurity
+- **Test Cases**: 0
+
 
 #### Network Segmentation: Network Policies
 
-- **File**: `e2e/network_segmentation_policy.go:23`
+- **File**: `test/e2e/network_segmentation_policy.go`
 - **Features**: NetworkSegmentation
 - **Test Cases**: 0
 
+
+#### Network Segmentation: Node Annotations
+
+- **File**: `test/e2e/network_segmentation_node_annotations.go`
+- **Features**: NetworkSegmentation
+- **Test Cases**: 4
+
+**Tests**:
+- should clean up tunnel ID annotations when UDN is deleted with transit router topology
+- should have all nodes with transit router settings Layer2TopologyVersion set to 2.0
+- should NOT allocate tunnel ID annotations for L3 networks
+- should NOT allocate tunnel ID annotations for secondary L2 networks
 
 #### Network Segmentation: Preconfigured Layer2 UDN
 
-- **File**: `e2e/network_segmentation_preconfigured_layer2.go:24`
+- **File**: `test/e2e/network_segmentation_preconfigured_layer2.go`
 - **Features**: NetworkSegmentation
 - **Test Cases**: 0
 
+
+#### Network Segmentation: integration
+
+- **File**: `test/e2e/network_segmentation_integration.go`
+- **Features**: NetworkSegmentation
+- **Test Cases**: 1
+
+**Tests**:
+- should recover ovnkube pods after restart with primary and secondary UDN resources
 
 #### Network Segmentation: services
 
-- **File**: `e2e/network_segmentation_services.go:34`
+- **File**: `test/e2e/network_segmentation_services.go`
 - **Features**: NetworkSegmentation
-- **Test Cases**: 0
+- **Test Cases**: 1
 
+**Tests**:
+- replays NodePort programming when a namespace joins an active primary network
+  - **Table Entries**: 3
+
+### NoOverlay
+
+**Test Suites**: 1
+
+
+#### No-Overlay: Default network is enabled with no-overlay
+
+- **File**: `test/e2e/no_overlay.go`
+- **Features**: NoOverlay
+- **Test Cases**: 3
+
+**Tests**:
+- should maintain pod2pod/pod2service/host2pod/host2service connectivity without overlay before and after ovnkube-node pod restarted
+- should reconcile RA CR if manually deleted in managed mode
+- should reconcile FRRConfiguration if manually deleted in managed mode
 
 ### NodeIPMACMigration
 
@@ -445,7 +593,7 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### Node IP and MAC address migration
 
-- **File**: `e2e/node_ip_mac_migration.go:39`
+- **File**: `test/e2e/node_ip_mac_migration.go`
 - **Features**: NodeIPMACMigration
 - **Test Cases**: 0
 
@@ -457,72 +605,139 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### OVS CPU affinity pinning
 
-- **File**: `e2e/ovspinning.go:17`
+- **File**: `test/e2e/ovspinning.go`
 - **Features**: OVSCPUPin
 - **Test Cases**: 1
 
 **Tests**:
-- can be enabled on specific nodes by creating enable_dynamic_cpu_affinity file (`e2e/ovspinning.go:21`)
+- can be enabled on specific nodes by creating enable_dynamic_cpu_affinity file
+
+### PersistentIPs
+
+**Test Suites**: 1
+
+
+#### Multi Homing persistent IPAM claims
+
+- **File**: `test/e2e/ipam_claim.go`
+- **Features**: MultiHoming, PersistentIPs
+- **Test Cases**: 0
+
 
 ### RouteAdvertisements
 
-**Test Suites**: 5
+**Test Suites**: 9
 
 
-#### BGP: For a VRF-Lite configured network
+#### BGP partial node configuration failure
 
-- **File**: `e2e/route_advertisements.go:1787`
+- **File**: `test/e2e/route_advertisements_partial_failure.go`
+- **Features**: RouteAdvertisements
+- **Test Cases**: 1
+
+**Tests**:
+- withdraws failed node configurations and recovers without blocking healthy nodes
+
+#### BGP: For BGP configured networks
+
+- **File**: `test/e2e/route_advertisements.go`
 - **Features**: RouteAdvertisements
 - **Test Cases**: 3
 
 **Tests**:
-- tests are run towards the external agnhost echo server (`e2e/route_advertisements.go:123`)
-  - **Table Entries**: 69
-- can connect to an external server and another cluster node after toggling default network advertisement off and back on (`e2e/route_advertisements.go:219`)
-- Can reach KAPI service (`e2e/route_advertisements.go:2076`)
+- Can reach KAPI service
+  - **Table Entries**: 44
+- Both networks are isolated
+- withdraws and restores VTEP advertisements after an invalid node annotation
 
 #### BGP: Pod to external server when CUDN network is advertised
 
-- **File**: `e2e/route_advertisements.go:593`
+- **File**: `test/e2e/route_advertisements.go`
 - **Features**: RouteAdvertisements
-- **Test Cases**: 3
+- **Test Cases**: 1
 
 **Tests**:
-- tests are run towards the external agnhost echo server (`e2e/route_advertisements.go:123`)
-  - **Table Entries**: 69
-- can connect to an external server and another cluster node after toggling default network advertisement off and back on (`e2e/route_advertisements.go:219`)
-- Can reach KAPI service (`e2e/route_advertisements.go:2076`)
+- restores overlay pod SNAT on withdrawal and skips it again while another node is degraded
+  - **Table Entries**: 4
+
+#### BGP: UDN service marks after advertisement updates
+
+- **File**: `test/e2e/route_advertisements_service_marks.go`
+- **Features**: RouteAdvertisements
+- **Test Cases**: 1
+
+**Tests**:
+- refreshes unchanged services when network selection changes
 
 #### BGP: When default podNetwork is advertised
 
-- **File**: `e2e/route_advertisements.go:61`
+- **File**: `test/e2e/route_advertisements.go`
 - **Features**: RouteAdvertisements
-- **Test Cases**: 3
+- **Test Cases**: 2
 
 **Tests**:
-- tests are run towards the external agnhost echo server (`e2e/route_advertisements.go:123`)
-  - **Table Entries**: 69
-- can connect to an external server and another cluster node after toggling default network advertisement off and back on (`e2e/route_advertisements.go:219`)
-- Can reach KAPI service (`e2e/route_advertisements.go:2076`)
+- tests are run towards the external agnhost echo server
+- can connect to an external server and another cluster node after toggling default network advertisement off and back on
 
-#### BGP: isolation between advertised networks
+#### BGP: isolation
 
-- **File**: `e2e/route_advertisements.go:883`
+- **File**: `test/e2e/route_advertisements.go`
 - **Features**: RouteAdvertisements
-- **Test Cases**: 3
-
-**Tests**:
-- tests are run towards the external agnhost echo server (`e2e/route_advertisements.go:123`)
-  - **Table Entries**: 69
-- can connect to an external server and another cluster node after toggling default network advertisement off and back on (`e2e/route_advertisements.go:219`)
-- Can reach KAPI service (`e2e/route_advertisements.go:2076`)
-
-#### EVPN: VTEP API validations
-
-- **File**: `e2e/vtep_api_validations.go:14`
-- **Features**: RouteAdvertisements, EVPN
 - **Test Cases**: 0
 
+
+#### BGP: managed self-peer filtering
+
+- **File**: `test/e2e/route_advertisements_managed_peers.go`
+- **Features**: RouteAdvertisements
+- **Test Cases**: 1
+
+**Tests**:
+- filters InternalIPs and reconciles address changes without a primary address annotation
+
+#### Network Segmentation Uplink route advertisements
+
+- **File**: `test/e2e/uplink.go`
+- **Features**: NetworkSegmentation, RouteAdvertisements, Uplink
+- **Test Cases**: 2
+
+**Tests**:
+- uses the Uplink interface as the targetVRF auto BGP peering path
+  - **Table Entries**: 4
+- discovers a default gateway that appears in the CUDN VRF after enslavement
+
+#### Network Segmentation Uplink route advertisements
+
+- **File**: `test/e2e/uplink.go`
+- **Features**: NetworkSegmentation, RouteAdvertisements, Uplink
+- **Test Cases**: 1
+
+**Tests**:
+- uses the default VRF as the BGP peering path
+
+### RouteAdvertisementsDynamicUDN
+
+**Test Suites**: 2
+
+
+#### BGP: When an advertised CUDN network is dynamically allocated
+
+- **File**: `test/e2e/route_advertisements.go`
+- **Features**: RouteAdvertisementsDynamicUDN
+- **Test Cases**: 1
+
+**Tests**:
+- is accepted when the network is allocated on a subset of the nodes only
+
+#### Uplink route advertisements with Dynamic UDN allocation
+
+- **File**: `test/e2e/uplink.go`
+- **Features**: RouteAdvertisementsDynamicUDN, Uplink
+- **Test Cases**: 2
+
+**Tests**:
+- allows node-disjoint Dynamic CUDNs to share a targetVRF auto Uplink and rejects overlap
+- rebuilds the CUDN gateway with the reallocated node subnets after an inactive interval
 
 ### Service
 
@@ -531,60 +746,46 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### Load Balancer Service Tests with MetalLB
 
-- **File**: `e2e/service.go:1742`
+- **File**: `test/e2e/service.go`
 - **Features**: Service
-- **Test Cases**: 19
+- **Test Cases**: 6
 
 **Tests**:
-- Allow connection to an external IP using a source port that is equal to a node port (`e2e/service.go:78`)
-- Creates a host-network service, and ensures that host-network pods can connect to it (`e2e/service.go:119`)
-- Creates a service with session-affinity, and ensures it works after backend deletion (`e2e/service.go:170`)
-- queries to the nodePort service shall work for TCP (`e2e/service.go:406`)
-- queries to the nodePort service shall work for UDP (`e2e/service.go:468`)
-- does not use host masquerade address as source IP address when communicating externally (`e2e/service.go:593`)
-- All service features work when manually listening on a non-default address (`e2e/service.go:639`)
-- should be able to preserve UDP traffic when server pod cycles for a NodePort service via a different node (`e2e/service.go:833`)
-- should listen on each host addresses (`e2e/service.go:978`)
-- should work on secondary node interfaces for ETP=local and ETP=cluster when backend pods are also served by EgressIP (`e2e/service.go:1160`)
-- ... and 9 more tests
+- Should ensure connectivity works on an external service when mtu changes in intermediate node
+- Should ensure load balancer service works with pmtud
+- Should ensure load balancer service works without node ports when ETP=local
+- Should ensure load balancer service works without node ports when named targetPorts are used and ETP=local
+- Should ensure load balancer service works when ETP=local and session affinity is set
+- Should ensure load balancer service works when ETP=local and backend pods are also egressIP served pods
 
 #### Service Hairpin SNAT
 
-- **File**: `e2e/service.go:1644`
+- **File**: `test/e2e/service.go`
 - **Features**: Service
-- **Test Cases**: 19
+- **Test Cases**: 2
 
 **Tests**:
-- Allow connection to an external IP using a source port that is equal to a node port (`e2e/service.go:78`)
-- Creates a host-network service, and ensures that host-network pods can connect to it (`e2e/service.go:119`)
-- Creates a service with session-affinity, and ensures it works after backend deletion (`e2e/service.go:170`)
-- queries to the nodePort service shall work for TCP (`e2e/service.go:406`)
-- queries to the nodePort service shall work for UDP (`e2e/service.go:468`)
-- does not use host masquerade address as source IP address when communicating externally (`e2e/service.go:593`)
-- All service features work when manually listening on a non-default address (`e2e/service.go:639`)
-- should be able to preserve UDP traffic when server pod cycles for a NodePort service via a different node (`e2e/service.go:833`)
-- should listen on each host addresses (`e2e/service.go:978`)
-- should work on secondary node interfaces for ETP=local and ETP=cluster when backend pods are also served by EgressIP (`e2e/service.go:1160`)
-- ... and 9 more tests
+- Should ensure service hairpin traffic is SNATed to hairpin masquerade IP; Switch LB
+- Should ensure service hairpin traffic is NOT SNATed to hairpin masquerade IP; GR LB
 
 #### Services
 
-- **File**: `e2e/service.go:57`
+- **File**: `test/e2e/service.go`
 - **Features**: Service
-- **Test Cases**: 19
+- **Test Cases**: 15
 
 **Tests**:
-- Allow connection to an external IP using a source port that is equal to a node port (`e2e/service.go:78`)
-- Creates a host-network service, and ensures that host-network pods can connect to it (`e2e/service.go:119`)
-- Creates a service with session-affinity, and ensures it works after backend deletion (`e2e/service.go:170`)
-- queries to the nodePort service shall work for TCP (`e2e/service.go:406`)
-- queries to the nodePort service shall work for UDP (`e2e/service.go:468`)
-- does not use host masquerade address as source IP address when communicating externally (`e2e/service.go:593`)
-- All service features work when manually listening on a non-default address (`e2e/service.go:639`)
-- should be able to preserve UDP traffic when server pod cycles for a NodePort service via a different node (`e2e/service.go:833`)
-- should listen on each host addresses (`e2e/service.go:978`)
-- should work on secondary node interfaces for ETP=local and ETP=cluster when backend pods are also served by EgressIP (`e2e/service.go:1160`)
-- ... and 9 more tests
+- Allow connection to an external IP using a source port that is equal to a node port
+- Creates a host-network service, and ensures that host-network pods can connect to it
+- Creates a service with session-affinity, and ensures it works after backend deletion
+- queries to the nodePort service shall work for TCP
+- queries to the nodePort service shall work for UDP
+- does not use host masquerade address as source IP address when communicating externally
+- All service features work when manually listening on a non-default address
+- should be able to preserve UDP traffic when server pod cycles for a NodePort service via a different node
+- should listen on each host addresses
+- should work on secondary node interfaces for ETP=local and ETP=cluster when backend pods are also served by EgressIP
+- ... and 5 more tests
 
 ### Unidle
 
@@ -593,21 +794,109 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### Unidling
 
-- **File**: `e2e/unidling.go:41`
+- **File**: `test/e2e/unidling.go`
 - **Features**: Unidle
 - **Test Cases**: 10
 
 **Tests**:
-- Should generate a NeedPods event for traffic destined to idled services (`e2e/unidling.go:59`)
-- Should generate a NeedPods event for traffic destined to idled services (`e2e/unidling.go:157`)
-- Should not generate a NeedPods event when removing the annotation (`e2e/unidling.go:167`)
-- Should not generate a NeedPods event when has backend (`e2e/unidling.go:185`)
-- Should generate a NeedPods event when backends were added and then removed (`e2e/unidling.go:196`)
-- Should connect to an unidled backend at the first attempt (`e2e/unidling.go:211`)
-- Should not generate a NeedPods event for traffic destined to idled services (`e2e/unidling.go:275`)
-- Should generate a NeedPods event when adding the annotation (`e2e/unidling.go:285`)
-- Should not generate a NeedPods event when has backend (`e2e/unidling.go:301`)
-- Should not generate a NeedPods event when backends were added and then removed (`e2e/unidling.go:312`)
+- Should generate a NeedPods event for traffic destined to idled services
+- Should generate a NeedPods event for traffic destined to idled services
+- Should not generate a NeedPods event when removing the annotation
+- Should not generate a NeedPods event when has backend
+- Should generate a NeedPods event when backends were added and then removed
+- Should connect to an unidled backend at the first attempt
+- Should not generate a NeedPods event for traffic destined to idled services
+- Should generate a NeedPods event when adding the annotation
+- Should not generate a NeedPods event when has backend
+- Should not generate a NeedPods event when backends were added and then removed
+
+### Uplink
+
+**Test Suites**: 7
+
+
+#### Network Segmentation Uplink DPU VF lifecycle
+
+- **File**: `test/e2e/uplink.go`
+- **Features**: NetworkSegmentation, Uplink
+- **Test Cases**: 2
+
+**Tests**:
+- returns simulated VF netdevices to the host when the pod is deleted
+- recovers the management port device after an ovnkube-node restart
+
+#### Network Segmentation Uplink default-VRF egress
+
+- **File**: `test/e2e/uplink.go`
+- **Features**: NetworkSegmentation, Uplink
+- **Test Cases**: 7
+
+**Tests**:
+- maps multiple CUDNs to the same Uplink bridge
+- publishes the heaviest next hops of the lowest-metric default routes
+- runs a CUDN without Uplink default gateways and adds its default routes when they appear
+- recreates an UplinkState deleted out of band
+- does not restore gateway readiness on an UplinkState recreated after deselection
+- reprograms an active CUDN when the selected Uplink configuration changes
+- keeps ovnkube-node running when the Uplink bridge is deleted under an active CUDN
+
+#### Network Segmentation Uplink route advertisements
+
+- **File**: `test/e2e/uplink.go`
+- **Features**: NetworkSegmentation, RouteAdvertisements, Uplink
+- **Test Cases**: 2
+
+**Tests**:
+- uses the Uplink interface as the targetVRF auto BGP peering path
+  - **Table Entries**: 4
+- discovers a default gateway that appears in the CUDN VRF after enslavement
+
+#### Network Segmentation Uplink route advertisements
+
+- **File**: `test/e2e/uplink.go`
+- **Features**: NetworkSegmentation, RouteAdvertisements, Uplink
+- **Test Cases**: 1
+
+**Tests**:
+- uses the default VRF as the BGP peering path
+
+#### Network Segmentation Uplink split DPU status conditions
+
+- **File**: `test/e2e/uplink.go`
+- **Features**: NetworkSegmentation, Uplink
+- **Test Cases**: 5
+
+**Tests**:
+- keeps one writer per condition and recovers a missing host interface
+- recreates an UplinkState deleted out of band
+- resolves the bridge by host function and falls back to host MAC
+- runs a CUDN without Uplink default gateways and publishes them when they appear
+- discovers a default gateway that appears in the host-side CUDN VRF after enslavement
+
+#### Network Segmentation: MAC binding mirroring for multiple UDNs on same uplink
+
+- **File**: `test/e2e/network_segmentation_noflood.go`
+- **Features**: NetworkSegmentation, Uplink
+- **Test Cases**: 7
+
+**Tests**:
+- designates exactly one CUDN gateway router as the ARP/NDP source of the uplink
+- mirrors a binding resolved by the source CUDN onto every follower
+- mirrors a binding resolved on behalf of a follower CUDN onto the source and the other followers
+- keeps the uplink group's bindings stable and isolated while the traffic lasts
+- backfills a CUDN that joins the uplink after the bindings were learned, and reaps it when it leaves
+- re-designates the source and keeps the followers resolved when the source CUDN leaves the uplink
+- ages out every binding on every member once the traffic stops
+
+#### Uplink route advertisements with Dynamic UDN allocation
+
+- **File**: `test/e2e/uplink.go`
+- **Features**: RouteAdvertisementsDynamicUDN, Uplink
+- **Test Cases**: 2
+
+**Tests**:
+- allows node-disjoint Dynamic CUDNs to share a targetVRF auto Uplink and rejects overlap
+- rebuilds the CUDN gateway with the reallocated node subnets after an inactive interval
 
 ### VirtualMachineSupport
 
@@ -616,21 +905,23 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 #### Kubevirt Virtual Machines
 
-- **File**: `e2e/kubevirt.go:103`
+- **File**: `test/e2e/kubevirt.go`
 - **Features**: VirtualMachineSupport
-- **Test Cases**: 9
+- **Test Cases**: 11
 
 **Tests**:
-- should configure IPv4 and IPv6 using DHCP and NDP (`e2e/kubevirt.go:2211`)
-  - **Table Entries**: 5
-- should fail when creating second VM with duplicate static IP (`e2e/kubevirt.go:2520`)
-- should fail when creating second VM with duplicate user requested MAC (`e2e/kubevirt.go:2553`)
-- should fail when dual-stack network requests only IPv4 (`e2e/kubevirt.go:2621`)
-- should fail when dual-stack network requests only IPv6 (`e2e/kubevirt.go:2639`)
-- should fail when single-stack IPv4 network requests multiple IPv4 IPs (`e2e/kubevirt.go:2657`)
-- should fail when single-stack IPv6 network requests multiple IPv6 IPs (`e2e/kubevirt.go:2672`)
-- should succeed when dual-stack network requests correct IPs (1 IPv4 + 1 IPv6) (`e2e/kubevirt.go:2690`)
-- should fail when subnet is exhausted (`e2e/kubevirt.go:2747`)
+- should configure IPv4 and IPv6 using DHCP and NDP
+  - **Table Entries**: 7
+- should resolve the VM address from a peer after live migration with a northd recompute
+- should start multiple VMs with same hostname
+- should fail when creating second VM with duplicate static IP
+- should fail when creating second VM with duplicate user requested MAC
+- should fail when dual-stack network requests only IPv4
+- should fail when dual-stack network requests only IPv6
+- should fail when single-stack IPv4 network requests multiple IPv4 IPs
+- should fail when single-stack IPv6 network requests multiple IPv6 IPs
+- should succeed when dual-stack network requests correct IPs (1 IPv4 + 1 IPv6)
+- ... and 1 more tests
 
 ---
 
@@ -638,86 +929,76 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 | Suite | Features | Tests | File |
 |-------|----------|-------|------|
-| ACL Logging for AdminNetworkPolicy and BaselineAdminNetworkPolicy | AdminNetworkPolicy, BaselineNetworkPolicy | 23 | `e2e/acl_logging.go` |
-| ACL Logging for EgressFirewall | EgressFirewall | 23 | `e2e/acl_logging.go` |
-| ACL Logging for NetworkPolicy | NetworkPolicy | 23 | `e2e/acl_logging.go` |
-| And a pod runs on the other network | - | 3 | `e2e/route_advertisements.go` |
-| BGP: For a VRF-Lite configured network | RouteAdvertisements | 3 | `e2e/route_advertisements.go` |
-| BGP: Pod to external server when CUDN network is advertised | RouteAdvertisements | 3 | `e2e/route_advertisements.go` |
-| BGP: When default podNetwork is advertised | RouteAdvertisements | 3 | `e2e/route_advertisements.go` |
-| BGP: isolation between advertised networks | RouteAdvertisements | 3 | `e2e/route_advertisements.go` |
-| Backing a ClusterIP service | - | 3 | `e2e/route_advertisements.go` |
-| Backing a ClusterIP service | - | 3 | `e2e/route_advertisements.go` |
-| Check whether gateway-mtu-support annotation on node is set based on disable-pkt-mtu-check value | DisablePacketMTUCheck | 1 | `e2e/gateway_mtu.go` |
-| ClusterNetworkConnect ClusterManagerController | NetworkConnect | 19 | `e2e/cluster_network_connect.go` |
-| ClusterNetworkConnect OVN-Kubernetes Controller | NetworkConnect | 19 | `e2e/cluster_network_connect.go` |
-| ClusterNetworkConnect: API validations | NetworkConnect | 0 | `e2e/cluster_network_connect_validations.go` |
-| Creating a static pod on a node | - | 1 | `e2e/static_pods.go` |
-| EVPN: VTEP API validations | RouteAdvertisements, EVPN | 0 | `e2e/vtep_api_validations.go` |
-| EgressService | EgressService | 0 | `e2e/egress_services.go` |
-| External Gateway | ExternalGateway | 3 | `e2e/external_gateways.go` |
-| It cannot be reached by a cluster node | - | 3 | `e2e/route_advertisements.go` |
-| Kubevirt Virtual Machines | VirtualMachineSupport | 9 | `e2e/kubevirt.go` |
-| Load Balancer Service Tests with MetalLB | Service | 19 | `e2e/service.go` |
-| Multi Homing | MultiHoming | 10 | `e2e/multihoming.go` |
-| Multi node zones interconnect | Interconnect | 1 | `e2e/multi_node_zones_interconnect.go` |
-| Multicast | Multicast | 2 | `e2e/multicast.go` |
-| Multiple Networks, external clients sharing ip | - | 0 | `e2e/egress_services.go` |
-| Network Segmentation | NetworkSegmentation | 17 | `e2e/network_segmentation.go` |
-| Network Segmentation EndpointSlices mirroring | NetworkSegmentation | 0 | `e2e/network_segmentation_endpointslices_mirror.go` |
-| Network Segmentation: API validations | NetworkSegmentation | 0 | `e2e/network_segmentation_api_validations.go` |
-| Network Segmentation: Default network multus annotation | NetworkSegmentation | 1 | `e2e/network_segmentation_default_network_annotation.go` |
-| Network Segmentation: Egress Firewall | NetworkSegmentation | 6 | `e2e/egress_firewall.go` |
-| Network Segmentation: Localnet | NetworkSegmentation | 2 | `e2e/network_segmentation_localnet.go` |
-| Network Segmentation: Network Policies | NetworkSegmentation | 0 | `e2e/network_segmentation_policy.go` |
-| Network Segmentation: Preconfigured Layer2 UDN | NetworkSegmentation | 0 | `e2e/network_segmentation_preconfigured_layer2.go` |
-| Network Segmentation: services | NetworkSegmentation | 0 | `e2e/network_segmentation_services.go` |
-| Node IP and MAC address migration | NodeIPMACMigration | 0 | `e2e/node_ip_mac_migration.go` |
-| Node Shutdown and Startup | - | 1 | `e2e/node_shutdown_startup.go` |
-| OVS CPU affinity pinning | OVSCPUPin | 1 | `e2e/ovspinning.go` |
-| Of type | - | 3 | `e2e/route_advertisements.go` |
-| Pod to external server PMTUD | - | 6 | `e2e/pod.go` |
-| Pod to pod TCP with low MTU | - | 6 | `e2e/pod.go` |
-| Service Hairpin SNAT | Service | 19 | `e2e/service.go` |
-| Services | Service | 19 | `e2e/service.go` |
-| Status manager validation | EgressFirewall | 2 | `e2e/status_manager.go` |
-| Unidling | Unidle | 10 | `e2e/unidling.go` |
-| When a pod runs on the tested network | - | 3 | `e2e/route_advertisements.go` |
-| When other pod runs on the tested network | - | 3 | `e2e/route_advertisements.go` |
-| When the tested network is of type | - | 3 | `e2e/route_advertisements.go` |
-| When there is other network | - | 3 | `e2e/route_advertisements.go` |
-| [OVN network] Using different methods to disable a node's availability for egress | - | 14 | `e2e/egressip.go` |
-| blocking ICMP needs frag | - | 6 | `e2e/pod.go` |
-| created using | - | 17 | `e2e/network_segmentation.go` |
-| created using | - | 17 | `e2e/network_segmentation.go` |
-| created using | - | 0 | `e2e/network_segmentation_endpointslices_mirror.go` |
-| created using | - | 0 | `e2e/network_segmentation_endpointslices_mirror.go` |
-| e2e EgressQoS validation | EgressQos | 1 | `e2e/egressqos.go` |
-| e2e NetworkQoS validation | NetworkQos | 0 | `e2e/networkqos.go` |
-| e2e br-int flow monitoring export validation | - | 18 | `e2e/e2e.go` |
-| e2e control plane | - | 18 | `e2e/e2e.go` |
-| e2e delete databases | - | 18 | `e2e/e2e.go` |
-| e2e egress IP validation | EgressIP | 14 | `e2e/egressip.go` |
-| e2e ingress gateway traffic validation | - | 3 | `e2e/external_gateways.go` |
-| e2e ingress to host-networked pods traffic validation | - | 18 | `e2e/e2e.go` |
-| e2e ingress traffic validation | - | 18 | `e2e/e2e.go` |
-| e2e multiple external gateway stale conntrack entry deletion validation | - | 3 | `e2e/external_gateways.go` |
-| e2e multiple external gateway stale conntrack entry deletion validation | - | 3 | `e2e/external_gateways.go` |
-| e2e multiple external gateway stale conntrack entry deletion validation | - | 3 | `e2e/external_gateways.go` |
-| e2e multiple external gateway validation | - | 3 | `e2e/external_gateways.go` |
-| e2e multiple external gateway validation | - | 3 | `e2e/external_gateways.go` |
-| e2e multiple external gateway validation | - | 3 | `e2e/external_gateways.go` |
-| e2e multiple external gateway validation | - | 3 | `e2e/external_gateways.go` |
-| e2e network policy hairpinning validation | - | 18 | `e2e/e2e.go` |
-| e2e non-vxlan external gateway and update validation | - | 3 | `e2e/external_gateways.go` |
-| e2e non-vxlan external gateway through a dynamic hop | - | 3 | `e2e/external_gateways.go` |
-| e2e non-vxlan external gateway through a gateway pod | - | 3 | `e2e/external_gateways.go` |
-| e2e non-vxlan external gateway through a gateway pod | - | 3 | `e2e/external_gateways.go` |
-| e2e non-vxlan external gateway through a gateway pod | - | 3 | `e2e/external_gateways.go` |
-| e2e non-vxlan external gateway through an annotated gateway pod | - | 3 | `e2e/external_gateways.go` |
-| test e2e inter-node connectivity between worker nodes | - | 18 | `e2e/e2e.go` |
-| test e2e pod connectivity to host addresses | - | 18 | `e2e/e2e.go` |
-| test node readiness according to its defaults interface MTU size | - | 18 | `e2e/e2e.go` |
+| ACL Logging for AdminNetworkPolicy and BaselineAdminNetworkPolicy | AdminNetworkPolicy, BaselineNetworkPolicy | 1 | `test/e2e/acl_logging.go` |
+| ACL Logging for EgressFirewall | EgressFirewall | 18 | `test/e2e/acl_logging.go` |
+| ACL Logging for NetworkPolicy | NetworkPolicy | 4 | `test/e2e/acl_logging.go` |
+| BGP partial node configuration failure | RouteAdvertisements | 1 | `test/e2e/route_advertisements_partial_failure.go` |
+| BGP: For BGP configured networks | RouteAdvertisements | 3 | `test/e2e/route_advertisements.go` |
+| BGP: Pod to external server when CUDN network is advertised | RouteAdvertisements | 1 | `test/e2e/route_advertisements.go` |
+| BGP: UDN service marks after advertisement updates | RouteAdvertisements | 1 | `test/e2e/route_advertisements_service_marks.go` |
+| BGP: When an advertised CUDN network is dynamically allocated | RouteAdvertisementsDynamicUDN | 1 | `test/e2e/route_advertisements.go` |
+| BGP: When default podNetwork is advertised | RouteAdvertisements | 2 | `test/e2e/route_advertisements.go` |
+| BGP: isolation | RouteAdvertisements | 0 | `test/e2e/route_advertisements.go` |
+| BGP: managed self-peer filtering | RouteAdvertisements | 1 | `test/e2e/route_advertisements_managed_peers.go` |
+| Check whether gateway-mtu-support annotation on node is set based on disable-pkt-mtu-check value | DisablePacketMTUCheck | 1 | `test/e2e/gateway_mtu.go` |
+| ClusterNetworkConnect ClusterManagerController | NetworkConnect | 18 | `test/e2e/cluster_network_connect.go` |
+| ClusterNetworkConnect OVN-Kubernetes Controller | NetworkConnect | 8 | `test/e2e/cluster_network_connect.go` |
+| ClusterNetworkConnect ValidatingAdmissionPolicy | NetworkConnect | 5 | `test/e2e/cluster_network_connect.go` |
+| Creating a static pod on a node | - | 1 | `test/e2e/static_pods.go` |
+| DPU host node deletion | DPU | 1 | `test/e2e/dpu_host_node_deletion.go` |
+| EgressService | EgressService | 0 | `test/e2e/egress_services.go` |
+| External Gateway | ExternalGateway | 1 | `test/e2e/external_gateways.go` |
+| Hybrid-overlay subnet claims | - | 1 | `test/e2e/hybrid_overlay_subnet.go` |
+| Kubevirt Virtual Machines | VirtualMachineSupport | 11 | `test/e2e/kubevirt.go` |
+| Load Balancer Service Tests with MetalLB | Service | 6 | `test/e2e/service.go` |
+| Localnet DHCP IPAM | DHCPIPAM | 4 | `test/e2e/dhcp_ipam.go` |
+| Multi Homing | MultiHoming | 10 | `test/e2e/multihoming.go` |
+| Multi Homing persistent IPAM claims | MultiHoming, PersistentIPs | 0 | `test/e2e/ipam_claim.go` |
+| Multicast | Multicast | 2 | `test/e2e/multicast.go` |
+| Network Policy: ICMP bypass | NetworkPolicy | 1 | `test/e2e/network_policy_icmp.go` |
+| Network Segmentation | NetworkSegmentation | 30 | `test/e2e/network_segmentation.go` |
+| Network Segmentation EndpointSlices mirroring | NetworkSegmentation | 0 | `test/e2e/network_segmentation_endpointslices_mirror.go` |
+| Network Segmentation Uplink DPU VF lifecycle | NetworkSegmentation, Uplink | 2 | `test/e2e/uplink.go` |
+| Network Segmentation Uplink default-VRF egress | NetworkSegmentation, Uplink | 7 | `test/e2e/uplink.go` |
+| Network Segmentation Uplink route advertisements | NetworkSegmentation, RouteAdvertisements, Uplink | 2 | `test/e2e/uplink.go` |
+| Network Segmentation Uplink route advertisements | NetworkSegmentation, RouteAdvertisements, Uplink | 1 | `test/e2e/uplink.go` |
+| Network Segmentation Uplink split DPU status conditions | NetworkSegmentation, Uplink | 5 | `test/e2e/uplink.go` |
+| Network Segmentation status.vrfName validation | NetworkSegmentation | 1 | `test/e2e/network_segmentation.go` |
+| Network Segmentation: Default network multus annotation | NetworkSegmentation | 1 | `test/e2e/network_segmentation_default_network_annotation.go` |
+| Network Segmentation: Localnet | NetworkSegmentation | 1 | `test/e2e/network_segmentation_localnet.go` |
+| Network Segmentation: MAC binding mirroring for multiple UDNs on same uplink | NetworkSegmentation, Uplink | 7 | `test/e2e/network_segmentation_noflood.go` |
+| Network Segmentation: MAC binding mirroring with ARP/NDP flood disabled | NetworkSegmentation | 13 | `test/e2e/network_segmentation_noflood.go` |
+| Network Segmentation: MAC security | NetworkSegmentation, MACSecurity | 0 | `test/e2e/network_segmentation_mac_security.go` |
+| Network Segmentation: Network Policies | NetworkSegmentation | 0 | `test/e2e/network_segmentation_policy.go` |
+| Network Segmentation: Node Annotations | NetworkSegmentation | 4 | `test/e2e/network_segmentation_node_annotations.go` |
+| Network Segmentation: Preconfigured Layer2 UDN | NetworkSegmentation | 0 | `test/e2e/network_segmentation_preconfigured_layer2.go` |
+| Network Segmentation: integration | NetworkSegmentation | 1 | `test/e2e/network_segmentation_integration.go` |
+| Network Segmentation: services | NetworkSegmentation | 1 | `test/e2e/network_segmentation_services.go` |
+| No-Overlay: Default network is enabled with no-overlay | NoOverlay | 3 | `test/e2e/no_overlay.go` |
+| Node IP and MAC address migration | NodeIPMACMigration | 0 | `test/e2e/node_ip_mac_migration.go` |
+| Node Shutdown and Startup | - | 1 | `test/e2e/node_shutdown_startup.go` |
+| Node subnet claims | - | 1 | `test/e2e/node_subnet.go` |
+| OVS CPU affinity pinning | OVSCPUPin | 1 | `test/e2e/ovspinning.go` |
+| Pod network annotation admission | - | 0 | `test/e2e/webhook_test.go` |
+| Pod to external server PMTUD | - | 2 | `test/e2e/pod.go` |
+| Pod to pod TCP with low MTU | - | 1 | `test/e2e/pod.go` |
+| Service Hairpin SNAT | Service | 2 | `test/e2e/service.go` |
+| Services | Service | 15 | `test/e2e/service.go` |
+| Status manager validation | EgressFirewall | 1 | `test/e2e/status_manager.go` |
+| Unidling | Unidle | 10 | `test/e2e/unidling.go` |
+| Uplink route advertisements with Dynamic UDN allocation | RouteAdvertisementsDynamicUDN, Uplink | 2 | `test/e2e/uplink.go` |
+| blocking ICMP needs frag | - | 3 | `test/e2e/pod.go` |
+| e2e EgressQoS validation | EgressQos | 1 | `test/e2e/egressqos.go` |
+| e2e NetworkQoS validation | NetworkQos | 0 | `test/e2e/networkqos.go` |
+| e2e OVN/OVS metrics | Metrics | 4 | `test/e2e/metrics.go` |
+| e2e br-int flow monitoring export validation | - | 0 | `test/e2e/e2e.go` |
+| e2e control plane | - | 7 | `test/e2e/e2e.go` |
+| e2e egress IP validation | EgressIP | 23 | `test/e2e/egressip.go` |
+| e2e ingress to host-networked pods traffic validation | - | 1 | `test/e2e/e2e.go` |
+| e2e ingress traffic validation | - | 5 | `test/e2e/e2e.go` |
+| e2e network policy hairpinning validation | - | 1 | `test/e2e/e2e.go` |
+| test e2e inter-node connectivity between worker nodes | - | 1 | `test/e2e/e2e.go` |
+| test e2e pod connectivity to host addresses | - | 1 | `test/e2e/e2e.go` |
 
 ---
 
@@ -725,33 +1006,39 @@ This catalog documents all E2E tests in OVN-Kubernetes.
 
 | Feature | Suites | Test Cases |
 |---------|--------|------------|
-| AdminNetworkPolicy | 1 | 23 |
-| BaselineNetworkPolicy | 1 | 23 |
+| AdminNetworkPolicy | 1 | 1 |
+| BaselineNetworkPolicy | 1 | 1 |
+| DHCPIPAM | 1 | 4 |
+| DPU | 1 | 1 |
 | DisablePacketMTUCheck | 1 | 1 |
-| EVPN | 1 | 0 |
-| EgressFirewall | 2 | 25 |
-| EgressIP | 1 | 14 |
+| EgressFirewall | 2 | 19 |
+| EgressIP | 1 | 23 |
 | EgressQos | 1 | 1 |
 | EgressService | 1 | 0 |
-| ExternalGateway | 1 | 3 |
-| Interconnect | 1 | 1 |
-| MultiHoming | 1 | 10 |
+| ExternalGateway | 1 | 1 |
+| MACSecurity | 1 | 0 |
+| Metrics | 1 | 4 |
+| MultiHoming | 2 | 10 |
 | Multicast | 1 | 2 |
-| NetworkConnect | 3 | 38 |
-| NetworkPolicy | 1 | 23 |
+| NetworkConnect | 3 | 31 |
+| NetworkPolicy | 2 | 5 |
 | NetworkQos | 1 | 0 |
-| NetworkSegmentation | 9 | 26 |
+| NetworkSegmentation | 18 | 76 |
+| NoOverlay | 1 | 3 |
 | NodeIPMACMigration | 1 | 0 |
 | OVSCPUPin | 1 | 1 |
-| RouteAdvertisements | 5 | 12 |
-| Service | 3 | 57 |
+| PersistentIPs | 1 | 0 |
+| RouteAdvertisements | 9 | 12 |
+| RouteAdvertisementsDynamicUDN | 2 | 3 |
+| Service | 3 | 23 |
 | Unidle | 1 | 10 |
-| VirtualMachineSupport | 1 | 9 |
+| Uplink | 7 | 26 |
+| VirtualMachineSupport | 1 | 11 |
 
 ---
 
 ## Document Control
 
-| Version | Date | Generator | Changes |
-|---------|------|-----------|---------|
-| 1.0 | 2026-04-28 | generate-e2e-catalog.py | Initial catalog (Week 15) |
+| Date | Generator |
+|------|-----------|
+| 2026-12-01 | generate-e2e-catalog.py |

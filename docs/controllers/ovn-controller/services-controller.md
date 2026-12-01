@@ -6,21 +6,6 @@ render_macros: false
 
 # Services Controller
 
-> **Status**: Complete
-> **Last Updated**: 2026-04-17
-> **Author**: Documentation Team
-> **Architecture Mode**: **Interconnect (DEFAULT)** - See [ARCHITECTURE_REQUIREMENTS.md](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/docs/planning/roadmap/ARCHITECTURE_REQUIREMENTS.md)
-
----
-
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Implements Kubernetes Service load balancing by creating and managing OVN Load_Balancer resources that distribute traffic across pod endpoints using OVN's native load balancing capabilities.
@@ -41,7 +26,7 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 - Template Variables: `go-controller/pkg/ovn/controller/services/svc_template_var.go`
 - Tests: `go-controller/pkg/ovn/controller/services/*_test.go`
 
-**Metrics Endpoint**: :9108/metrics
+**Metrics Endpoint**: address given with `--metrics-bind-address` (the ovnkube binary has no default; without the flag no metrics server is started). The helm chart starts the `ovnkube-controller` container with `ovnkube.sh ovnkube-controller-with-node`, which binds `<node IP>:9410` (port from `OVN_METRICS_WORKER_PORT`, default 9410; IP from `METRICS_IP`, set by the helm value `global.metricsIp`, otherwise the node's host IP).
 
 ---
 
@@ -91,7 +76,7 @@ Resources monitored by this controller:
   - Purpose: Create/update/delete OVN Load_Balancers for service endpoints
   - Events: Add, Update, Delete
   - Handler: `onServiceAdd` / `onServiceUpdate` / `onServiceDelete`
-  - Filter: Only ClusterIP and NodePort services (not ExternalName or Headless)
+  - Filter: none in the handlers; every service is enqueued for every registered network. `syncServiceForNetwork` removes the load balancers of services without a cluster IP (ExternalName, headless) and builds them for ClusterIP, NodePort and LoadBalancer services
 
 - **EndpointSlices**
   - Purpose: Update Load_Balancer backends when endpoints change
@@ -105,6 +90,7 @@ Resources monitored by this controller:
   - Purpose: Track node switches and gateway routers for Load_Balancer attachment
   - Events: Add, Update, Delete
   - Handler: `onNodeAdd` / `onNodeUpdate` / `onNodeDelete`. For every registered network they rebuild the per-network `nodeInfo` map and enqueue all services of that network when the node information changed
+  - Although the map holds all nodes, load balancers are only built for the local node (`state.nodeInfo`, the node this ovnkube-controller runs on); remote nodes are handled by their own zone
 
 ### Manages
 
@@ -113,20 +99,16 @@ Resources created/updated by this controller:
 - **OVN Logical Resources** (in local NBDB):
 
   - **Load_Balancer**:
-    - Cluster-wide LBs: Attached to all node switches via Load_Balancer_Group
-    - Per-node LBs: Attached to specific node gateway routers
-    - Template LBs: Use Chassis_Template_Var for dynamic per-chassis backends
-    - External IDs: `k8s.ovn.org/owner: <namespace>/<service-name>`, `k8s.ovn.org/kind: Service`
+    - Cluster-wide LBs: added to the `clusterLBGroup` Load_Balancer_Group
+    - Template LBs: added to `clusterSwitchLBGroup` / `clusterRouterLBGroup`; use Chassis_Template_Var for the per-chassis node IP
+    - Per-node LBs: attached directly to the local node's switch and/or gateway router
+    - External IDs: `k8s.ovn.org/owner: <namespace>/<service-name>`, `k8s.ovn.org/kind: Service` (plus the network name and role for user-defined networks)
 
-  - **Load_Balancer_Group**:
-    - Cluster LB Group: Contains all node switches and gateway routers
-    - Switch LB Group: Contains all node switches only
-    - Router LB Group: Contains all gateway routers only
+  - **Load_Balancer_Group** (membership only): the controller adds and removes its load balancers to/from `clusterLBGroup`, `clusterSwitchLBGroup` and `clusterRouterLBGroup` (names are network scoped for user-defined networks). The groups themselves are created and attached to switches and routers by the network controller.
 
   - **Chassis_Template_Var** (if templates enabled):
-    - Per-chassis template variables mapping to node IPs
-    - Variables: `NODEIP_IPv4_<n>`, `NODEIP_IPv6_<n>` (one per host address, stored in the row of the local chassis)
-    - Used for NodePort backends pointing to node IPs
+    - Node IP variables `NODEIP_IPv4_<n>`, `NODEIP_IPv6_<n>` (one per host address, stored in the row of the local chassis), used as NodePort VIPs
+    - Per-service target variables (`makeLBTargetTemplateName`) when the backends of a template LB differ per node
 
 - **Kubernetes Resources**: None (read-only controller)
 
@@ -213,60 +195,54 @@ Resources created/updated by this controller:
 
 1. **Validation**:
    ```
-   - Skip if service type is ExternalName (no ClusterIP)
-   - Skip if service is Headless (ClusterIP = None)
-   - Skip if ClusterIP not set
-   - For UDN-enabled services on default network: Configure special routing
+   - In the state of a primary user-defined network, a default-network service listed as
+     UDN-enabled only gets a static route (configureUDNEnabledServiceRoute); no LBs are built
+   - If the service is gone, has no cluster IP type (ExternalName) or has no ClusterIP set
+     (headless): delete its load balancers (see above)
    ```
 
 2. **Endpoint Discovery**:
    ```
-   - List EndpointSlices for service using label selector
-   - Filter by network:
-     - Default network: Use Kubernetes-generated EndpointSlices
-     - UDN: Use mirrored EndpointSlices (created by EndpointSlice Mirror Controller)
-   - Extract ready endpoints (pods with condition Ready=true)
-   - Group endpoints by node (for per-node load balancers)
+   - List the EndpointSlices of the service for this network (util.GetServiceEndpointSlices):
+     - Default network: Kubernetes-generated EndpointSlices
+     - UDN: mirrored EndpointSlices (created by the EndpointSlice Mirror Controller)
+   - util.GetEndpointsForService returns the eligible endpoints per service port, and per
+     node when externalTrafficPolicy or internalTrafficPolicy is Local
    ```
 
-3. **Configuration Building** (`buildServiceLBConfigs`):
+3. **Configuration Building** (`buildServiceLBConfigs`), per service port:
    ```
-   - Determine required LB types based on service and cluster config:
-     a. Cluster-wide configs: For ClusterIP (all nodes can reach)
-     b. Per-node configs: For NodePort with local traffic policy
-     c. Template configs: For NodePort with template variable support
-
-   - Build LB rules:
-     - Source: Service ClusterIP:Port or NodeIP:NodePort
-     - Targets: Pod IPs and Ports from ready endpoints
-
-   - Apply service-specific options:
-     - Session affinity (if enabled)
-     - Reject (send TCP RST if no endpoints)
-     - Skip SNAT (for externalTrafficPolicy: Local)
+   - NodePort config (VIP = placeholder for the node's host addresses):
+       template config if LB groups and templates are in use, ETP is not Local and there is
+       no session affinity timeout; otherwise per-node config
+   - ExternalIPs and LoadBalancer ingress IPs:
+       with ETP=Local a separate per-node config; otherwise they are added to the ClusterIP VIPs
+   - ClusterIP config:
+       per-node config if any endpoint is host-networked or ITP=Local; otherwise cluster config
    ```
 
-4. **Load Balancer Building**:
+4. **Load Balancer Building** (one LB per protocol and scope):
    ```
-   - Convert abstract configs to concrete Load_Balancer objects:
-
-     a. Cluster LBs:
+     a. Cluster LBs (buildClusterLBs):
         - Name: "Service_<namespace>/<name>_<protocol>_cluster"
         - VIPs: {"<clusterIP>:<port>": "<endpoints>"}
-        - Attached to: cluster Load_Balancer_Group (all switches/routers)
+        - Attached to: clusterLBGroup (or, without LB groups, the local node switch and
+          gateway router)
 
-     b. Template LBs (if Chassis_Template_Var supported):
+     b. Template LBs (buildTemplateLBs):
         - Name: "Service_<namespace>/<name>_<protocol>_node_switch_template_<family>"
                 and "Service_<namespace>/<name>_<protocol>_node_router_template_<family>"
-        - VIPs: {"^NODEIP_IPv4_0:30000": "<endpoints>"} (uses template vars)
-        - Templates: Map chassis IDs to node IPs
-        - Attached to: cluster switch / cluster router Load_Balancer_Group
+        - VIPs: {"^NODEIP_IPv4_0:30000": "<endpoints>"} (the key is a template reference)
+        - Attached to: clusterSwitchLBGroup / clusterRouterLBGroup
 
-     c. Per-Node LBs:
-        - Name: "Service_<namespace>/<name>_<protocol>_node_router_<node>" (also node_switch_<node>,
-                node_router+switch_<node>, node_local_router_<node>)
-        - VIPs: {"<nodeIP>:<nodePort>": "<local-endpoints>"}
-        - Attached to: specific node gateway router
+     c. Per-Node LBs (buildPerNodeLBs), for the local node only:
+        - "..._node_router+switch_<node>" when the switch and router rules are identical
+        - otherwise "..._node_switch_<node>", "..._node_router_<node>" and, for ETP=Local
+          rules that have local endpoints, "..._node_local_router_<node>" (skip_snat=true)
+        - Attached to: the node switch and/or the node gateway router
+
+     LBs with the same protocol, options and rules are merged (mergeLBs); the merged LB keeps
+     the first name with the suffix "_merged" and all attachments.
    ```
 
 5. **Short-Circuit Check**:
@@ -396,29 +372,13 @@ stateDiagram-v2
   - **Informer listers**: Read-only, thread-safe
   - **Work queue**: Thread-safe, handles concurrent adds
 
-**Example**:
-```go
-// Lock order example (state is the *networkState of the service's network)
-state.nodeInfoRWLock.RLock()
-defer state.nodeInfoRWLock.RUnlock()
-
-// ... use state.nodeInfosByName ...
-
-state.alreadyAppliedRWLock.RLock()
-existingLBs := state.alreadyApplied[key]
-state.alreadyAppliedRWLock.RUnlock()
-
-state.alreadyAppliedRWLock.Lock()
-state.alreadyApplied[key] = newLBs
-state.alreadyAppliedRWLock.Unlock()
-```
 
 ### Error Handling
 
 - **Retry Strategy**: Exponential backoff via rate-limiting queue
   - Max retries: 15 (sequence: 5ms, 10ms, 20ms, 40ms, 80ms, ..., 82s)
   - After max retries: Drop from queue, log warning
-  - Rate limiter: Per-item exponential backoff with base delay 5ms
+  - Rate limiter: maximum of a per-item exponential backoff (base delay 5ms) and a token bucket (`newRatelimiter`)
 
 - **Partial Failure Handling**:
   - **NBDB transaction failure**: Retry service reconciliation with backoff
@@ -427,8 +387,8 @@ state.alreadyAppliedRWLock.Unlock()
   - **Load_Balancer attachment failure**: Retry entire transaction
 
 - **Error Reporting**:
-  - Kubernetes Events: Generated for persistent failures (via event recorder)
-  - Service Status: Not updated (Service status controlled by endpoints controller)
+  - Kubernetes Events: none are emitted by this controller
+  - Service Status: Not updated
   - Logs: Error logs with service key, operation, error details
   - Metrics: Requeue counter, sync latency histogram
 
@@ -468,10 +428,10 @@ func (c *Controller) handleErr(err error, key string) {
 **Purpose**: Distribute ClusterIP traffic across all pod endpoints
 
 **Characteristics**:
-- Attached to cluster Load_Balancer_Group (includes all switches and routers)
+- Added to the `clusterLBGroup` Load_Balancer_Group (the network controller attaches that group to the node switches and gateway routers)
 - VIP: Service ClusterIP and Port
-- Backends: All ready pod endpoints (regardless of node)
-- Created for: All services with ClusterIP
+- Backends: All eligible pod endpoints (regardless of node)
+- Created for: ClusterIP VIPs (plus ExternalIPs / LoadBalancer IPs when ETP is not Local) of services that have no host-networked endpoints and no `internalTrafficPolicy: Local`
 
 **Example**:
 ```
@@ -483,7 +443,7 @@ Load_Balancer:
   VIPs: {"10.96.100.10:80": "10.244.0.5:8080,10.244.1.10:8080"}
   Protocol: TCP
   External_IDs: {"k8s.ovn.org/owner": "default/nginx", "k8s.ovn.org/kind": "Service"}
-  Attached to: cluster_lb_group
+  Attached to: clusterLBGroup
 ```
 
 ### Template Load Balancers
@@ -493,8 +453,8 @@ Load_Balancer:
 **Characteristics**:
 - Uses Chassis_Template_Var for dynamic VIP resolution
 - VIP: Template variable referencing node IP (e.g., `^NODEIP_IPv4_0:30000`)
-- Backends: All ready pod endpoints
-- Created for: NodePort services when templates supported
+- Backends: All eligible pod endpoints; if they differ per node (for example host-networked endpoints), a second per-service template variable holds the per-chassis backends
+- Created for: NodePort services when Load_Balancer_Groups and templates are in use, `externalTrafficPolicy` is not `Local` and there is no session affinity timeout. User-defined networks do not use templates (see [NodePort flow](../../traffic-flows/service-loadbalancing/nodeport-flow.md))
 
 **Example**:
 ```
@@ -504,12 +464,13 @@ Chassis_Template_Var:
   - chassis2: {NODEIP_IPv4_0: 192.168.1.20}
 
 Load_Balancer:
-  Name: Service_default/nginx_TCP_node_router_template_IPv4
+  Name: Service_default/nginx_TCP_node_switch_template_IPv4_merged
   VIPs: {"^NODEIP_IPv4_0:30000": "10.244.0.5:8080,10.244.1.10:8080"}
   Protocol: TCP
-  Options: {"template": "true", "address_family": "ipv4"}
-  External_IDs: {"k8s.ovn.org/owner": "default/nginx"}
-  Attached to: cluster router Load_Balancer_Group
+  Options: {"template": "true", "address-family": "ipv4", ...}
+  External_IDs: {"k8s.ovn.org/owner": "default/nginx", "k8s.ovn.org/kind": "Service"}
+  Attached to: clusterSwitchLBGroup and clusterRouterLBGroup
+  (the switch and router template LBs have identical rules here, so mergeLBs collapses them)
 
 Effective VIPs per chassis:
   - On chassis1: 192.168.1.10:30000 → 10.244.0.5:8080,10.244.1.10:8080
@@ -520,13 +481,21 @@ Effective VIPs per chassis:
 
 ### Per-Node Load Balancers
 
-**Purpose**: Distribute NodePort traffic to local endpoints only (externalTrafficPolicy: Local)
+**Purpose**: Hold the rules that are specific to one node. Each ovnkube-controller only builds them for its local node.
 
-**Characteristics**:
-- Attached to specific node gateway router
-- VIP: Node external IP and NodePort
-- Backends: Only endpoints on THIS node
-- Created for: NodePort services with `externalTrafficPolicy: Local`
+**Created for** (`buildPerNodeLBs`):
+- NodePort VIPs when templates are not used (ETP=Local, session affinity timeout, no template/group support)
+- ExternalIPs and LoadBalancer ingress IPs with `externalTrafficPolicy: Local`
+- ClusterIP VIPs of services with host-networked endpoints or `internalTrafficPolicy: Local`
+
+**Load balancers per node and protocol**:
+
+| Name suffix | Attached to | Content |
+|-------------|-------------|---------|
+| `node_router+switch_<node>` | node switch and gateway router | Used when the switch and router rules are identical |
+| `node_switch_<node>` | node switch | Switch rules. For ETP=Local NodePorts it also has the host ETP-local masquerade IP as VIP with local endpoints only; for ITP=Local the ClusterIP rule only has local endpoints |
+| `node_router_<node>` | gateway router | Router rules; host-networked endpoints of the local node are replaced by the host masquerade IP |
+| `node_local_router_<node>` | gateway router | ETP=Local rules that have local endpoints, with `skip_snat=true` |
 
 **Example**:
 ```
@@ -535,21 +504,21 @@ Node: worker-1 (IP: 192.168.1.10)
 Local Endpoints: 10.244.0.5:8080, 10.244.0.6:8080
 
 Load_Balancer:
-  Name: Service_default/nginx_TCP_node_router_worker-1
+  Name: Service_default/nginx_TCP_node_local_router_worker-1
   VIPs: {"192.168.1.10:30000": "10.244.0.5:8080,10.244.0.6:8080"}
   Protocol: TCP
-  Options: {"skip_snat": "true"} // Preserve source IP
-  External_IDs: {"k8s.ovn.org/owner": "default/nginx"}
+  Options: {"skip_snat": "true", ...} // Preserve source IP
+  External_IDs: {"k8s.ovn.org/owner": "default/nginx", "k8s.ovn.org/kind": "Service"}
   Attached to: GR_worker-1 (gateway router)
 ```
 
-**Why Per-Node**:
-- Preserves source IP (no SNAT)
-- Ensures local traffic policy (traffic stays on node where it arrives)
+If the node has no local endpoints, the rule stays in the regular `node_router_<node>` LB with no backends. See the [NodePort flow](../../traffic-flows/service-loadbalancing/nodeport-flow.md) for the datapath.
 
 ---
 
 ## Load Balancer Options
+
+`buildLB` (`loadbalancer.go`) always writes `reject`, `event`, `skip_snat`, `neighbor_responder=none` and `hairpin_snat_ip=<V4 and V6 OVN service hairpin masquerade IPs>`.
 
 ### Session Affinity
 
@@ -560,40 +529,23 @@ Load_Balancer:
 Load_Balancer Options: {"affinity_timeout": "10800"}
 ```
 
-**Behavior**: OVN tracks client IP and consistently routes to same backend for duration
+If the timeout is the maximum allowed value (`MaxClientIPServiceAffinitySeconds`), no `affinity_timeout` is set; the LB uses `selection_fields` `ip_src`, `ip_dst` instead.
 
 ### Reject on No Endpoints
 
-**Service Spec**: (Always enabled for better UX)
-
-**OVN Configuration**:
-```
-Load_Balancer Options: {"reject": "true"}
-```
-
-**Behavior**: OVN sends TCP RST (or ICMP port unreachable for UDP) if no backends available
+**OVN Configuration**: `reject=true` by default (`lbOpts`). It is set to `false` only when `--ovn-empty-lb-events` is enabled and the service is idled or in its unidling grace period.
 
 ### Skip SNAT
 
-**Service Spec**: `externalTrafficPolicy: Local`
-
-**OVN Configuration**:
-```
-Load_Balancer Options: {"skip_snat": "true"}
-```
-
-**Behavior**: OVN does not SNAT traffic, preserving original source IP
+**OVN Configuration**: `skip_snat=true` only on the `node_local_router_<node>` load balancer (`externalTrafficPolicy: Local` rules); `false` on all others.
 
 ### Empty LB Events
 
-**Service Spec**: (Enabled when service has no endpoints)
+**OVN Configuration**: `event=true` only when `--ovn-empty-lb-events` (`config.Kubernetes.OVNEmptyLbEvents`) is enabled and the service is idled or in its unidling grace period; otherwise `false`.
 
-**OVN Configuration**:
-```
-Load_Balancer Options: {"event": "true"}
-```
+### Template
 
-**Behavior**: OVN generates events visible in SBDB for monitoring
+Template LBs additionally get `template=true` and `address-family=ipv4|ipv6`.
 
 ---
 
@@ -603,19 +555,13 @@ Load_Balancer Options: {"event": "true"}
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `OVN_CONTROLLER_METRICS_BIND_ADDRESS` | `:9108` | Metrics server bind address |
-
-### Feature Gates
-
-| Gate | Default | Description |
-|------|---------|-------------|
-| N/A | N/A | No feature gates, always enabled |
+| `OVN_METRICS_WORKER_PORT` | `9410` | Port of the metrics server (`--metrics-bind-address`) when the container is started with `ovnkube.sh ovnkube-controller-with-node` |
 
 ### Default Behaviors
 
-- **Load Balancer Groups**: Enabled if OVN version supports (recommended)
-- **Template Variables**: Enabled if OVN version supports Chassis_Template_Var
-- **Worker count**: 4 workers
+- **Load Balancer Groups**: Used when the network controller created the cluster Load_Balancer_Group (`useLBGroups` argument of `Run`)
+- **Template Variables**: Used when the `svcTemplateSupport` value of the network controller is true (`useTemplates` argument of `Run`)
+- **Worker count**: 5 workers (`StartServiceController`)
 - **Retry limit**: 15 retries with exponential backoff
 
 ---
@@ -625,8 +571,6 @@ Load_Balancer Options: {"event": "true"}
 ### Unit Tests
 
 **Location**: `go-controller/pkg/ovn/controller/services/*_test.go`
-
-**Coverage**: ~70%
 
 **Key Test Scenarios**:
 
@@ -656,38 +600,29 @@ Load_Balancer Options: {"event": "true"}
 
 **Test Structure**: The controller tests are table-driven Go tests rather than Ginkgo specs. `TestSyncServices` in `services_controller_test.go` defines cases such as "create service from Single Stack Service without endpoints", "transition to endpoints, create nodeport" and "deleting a node should not leave stale load balancers". Each case seeds a libovsdb test harness with initial NBDB data, creates the Service and EndpointSlice objects, calls `syncService` and compares the resulting NBDB contents (Load_Balancers, switches, routers, groups and template variables) with the expected state.
 
-### Integration Tests
-
-**OVSDB Harness Usage**: Yes (libovsdb test harness for NBDB)
-
-**Test Files**: `go-controller/pkg/ovn/controller/services/*_test.go` (using OVSDB harness)
-
-**Key Scenarios**:
-- Full service lifecycle with mocked NBDB
-- Concurrent service updates
-- Node topology changes triggering full sync
-
 ### E2E Tests
 
-**Test Files**: `test/e2e/e2e_*.go`
+**Test Files**: `test/e2e/service.go`
 
 **Scenarios Covered**:
-- ClusterIP service load balancing across pods
-- NodePort service accessibility from external
-- Session affinity persistence
+- Traffic distribution to multiple endpoints with named target ports
+- NodePort service queries for TCP and UDP
+- Session affinity after backend deletion
 - Service with externalTrafficPolicy: Local
-- Service endpoint updates
+- Service connectivity during a rolling update that changes the target port
 
 **Running Tests**:
 ```bash
-# Run all Services Controller tests
-make test GINKGO_FOCUS="Services Controller"
+# Run all Services Controller tests (from go-controller/)
+cd go-controller
+go test ./pkg/ovn/controller/services/...
 
 # Run specific test
-make test GINKGO_FOCUS="ClusterIP load balancing"
+go test ./pkg/ovn/controller/services/ -run Test_buildClusterLBs
 
-# E2E tests
-make test-e2e GINKGO_FOCUS="Service"
+# E2E tests (from test/, against a KinD cluster created with contrib/kind.sh)
+cd ../test
+make control-plane WHAT="Services"
 ```
 
 ---
@@ -718,8 +653,7 @@ spec:
   ```
   Name: Service_default/nginx_TCP_cluster
   VIPs: {"10.96.100.10:80": "<pod-endpoints>"}
-  Attached to: cluster_lb_group
-  ```
+  Attached to: clusterLBGroup
 - All pods in cluster can reach nginx via ClusterIP 10.96.100.10:80
 - Traffic distributed across nginx pod endpoints
 
@@ -745,20 +679,19 @@ spec:
 ```
 
 **Expected Behavior**:
-- Controller creates:
-  1. Cluster-wide LB for ClusterIP
-  2. Per-node LBs (one per node with nginx pods):
+- Each ovnkube-controller creates, for its own node:
+  1. Cluster-wide LB for the ClusterIP
+  2. Per-node LBs; on a node with nginx pods the gateway router gets:
      ```
-     Name: Service_default/nginx_TCP_node_router_worker-1
+     Name: Service_default/nginx_TCP_node_local_router_worker-1
      VIPs: {"192.168.1.10:30000": "<local-pod-endpoints>"}
-     Options: {"skip_snat": "true"}
+     Options: {"skip_snat": "true", ...}
      Attached to: GR_worker-1
      ```
 - External traffic to NodePort:
-  - Arrives at any node IP:30000
-  - Routed only to pods on THAT node (local traffic policy)
+  - Routed only to pods on the node where it arrives (local traffic policy)
   - Source IP preserved (skip_snat)
-- If no local pods, traffic dropped (no SNAT to other nodes)
+- On a node without local pods the rule has no backends (in `node_router_<node>`), so the connection is rejected
 
 ### Troubleshooting
 
@@ -817,7 +750,7 @@ kubectl exec -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller -- \
    ```
 
 **Prevention**:
-- Monitor service reconciliation errors (metric: `ovnkube_controller_service_reconcile_errors_total`)
+- Monitor service requeues (metric: `ovnkube_controller_requeue_service_total`)
 - Set alerts for services with no Load_Balancers after 5 minutes
 - Ensure EndpointSlice controller is running correctly
 
@@ -1001,7 +934,6 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep 
    ```
 
 **Prevention**:
-- Monitor stale Load_Balancer count (metric: `ovnkube_controller_stale_lb_count`)
 - Run periodic cleanup jobs
 - Ensure proper shutdown of controllers (avoid hard kills)
 - Repair controller should run on every startup
@@ -1061,7 +993,6 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep 
    ```
 
 **Prevention**:
-- Monitor EndpointSlice reconciliation lag (metric: `ovnkube_controller_endpointslice_reconcile_lag_seconds`)
 - Ensure EndpointSlice controller is healthy
 - For UDN, ensure EndpointSlice Mirror Controller is running
 
@@ -1071,27 +1002,23 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep 
 
 ### Prometheus Metrics
 
+Defined in `go-controller/pkg/metrics/ovnkube_controller.go`:
+
 | Metric | Type | Description |
 |--------|------|-------------|
-| `ovnkube_controller_service_sync_count_total` | Counter | Total number of service reconciliations |
-| `ovnkube_controller_service_sync_latency_seconds` | Histogram | Service reconciliation latency |
-| `ovnkube_controller_service_requeue_count_total` | Counter | Number of service requeues (errors) |
-| `ovnkube_controller_load_balancers_total` | Gauge | Total number of Load_Balancers in NBDB |
-| `ovnkube_controller_stale_lb_count` | Gauge | Number of stale Load_Balancers detected during repair |
-| `ovnkube_controller_service_endpoints_total` | Gauge | Total number of endpoints across all services |
+| `ovnkube_controller_sync_service_total` | Counter | Number of times a service is synced with OVN load balancers |
+| `ovnkube_controller_sync_service_latency_seconds` | Histogram | Latency of syncing a service with the OVN load balancers |
+| `ovnkube_controller_requeue_service_total` | Counter | Number of times a service is requeued after failing to sync with OVN |
 
 **Example Query**:
 ```promql
-# Average service reconciliation latency
-rate(ovnkube_controller_service_sync_latency_seconds_sum[5m])
+# Average service sync latency
+rate(ovnkube_controller_sync_service_latency_seconds_sum[5m])
 /
-rate(ovnkube_controller_service_sync_latency_seconds_count[5m])
+rate(ovnkube_controller_sync_service_latency_seconds_count[5m])
 
-# Service error rate
-rate(ovnkube_controller_service_requeue_count_total[5m])
-
-# Load Balancer count per zone
-ovnkube_controller_load_balancers_total
+# Service requeue (error) rate
+rate(ovnkube_controller_requeue_service_total[5m])
 ```
 
 ### Logs
@@ -1099,90 +1026,23 @@ ovnkube_controller_load_balancers_total
 **Key Log Patterns**:
 
 ```
-# Service reconciliation
-level=info msg="Processing sync for service default/nginx for network=default"
-level=info msg="Built service default/nginx LB cluster-wide configs: [{ClusterIP tcp [{10.96.100.10 80}] [{10.244.0.5 8080}]}]"
-level=info msg="Finished syncing service nginx on namespace default for network=default: 150ms"
-
-# Load_Balancer creation
-level=debug msg="Creating Load_Balancer Service_default/nginx_TCP_cluster"
-level=debug msg="Attaching Load_Balancer to cluster_lb_group"
-
-# EndpointSlice update
-level=debug msg="EndpointSlice default/nginx-abc added for network=default"
-level=debug msg="Enqueuing service default/nginx for EndpointSlice change"
+# Service reconciliation (V(5))
+Processing sync for service default/nginx for network=default
+Finished syncing service nginx on namespace default for network=default : 1.5ms
+Skipping no-op change for service default/nginx for network=default
 
 # Node topology change
-level=info msg="Node worker-1 switch/router topology changed, requesting full sync"
-level=info msg="Full sync requested, enqueuing all services"
+Node worker-1 switch + router changed, syncing services in network "default"
+Full service sync requested for network=default
 
 # Error patterns
-level=error msg="Error syncing service, retrying" service="default/nginx" err="transaction failed"
-level=warn msg="Dropping service default/nginx out of queue: max retries exceeded"
+"Error syncing service, retrying" service="default/nginx" err="..."
+Dropping service "default/nginx" out of the queue for network=default: ...
 ```
-
-**Log Levels**:
-- `error`: Reconciliation failures, NBDB transaction errors
-- `warn`: Max retries exceeded, stale resources detected
-- `info`: Service reconciliation lifecycle, topology changes
-- `debug`: Detailed LB config building, NBDB operations
 
 ### Kubernetes Events
 
-**Events Generated**:
-
-| Event | Reason | Type | When |
-|-------|--------|------|------|
-| Load Balancer created | LoadBalancerCreated | Normal | Load_Balancer successfully created for service |
-| Load Balancer updated | LoadBalancerUpdated | Normal | Load_Balancer VIPs updated |
-| Failed to sync service | FailedToSyncService | Warning | Service reconciliation failed after max retries |
-
-**Viewing Events**:
-```bash
-# Service events
-kubectl get events --field-selector involvedObject.kind=Service,involvedObject.name=<service-name> -n <namespace>
-```
-
----
-
-## Performance Characteristics
-
-### Resource Requirements
-
-**Zone Controllers** (per node):
-- **CPU**: 200m-1 core (depends on service count, endpoint churn)
-- **Memory**: 512Mi-2Gi (depends on service count, Load_Balancer count)
-- **Network**: Moderate (watches K8s API + local NBDB access)
-
-### Latency
-
-| Operation | Typical Latency | Notes |
-|-----------|-----------------|-------|
-| Service reconciliation | 50-300ms | Includes config building, NBDB transaction |
-| Load_Balancer creation | 100-500ms | NBDB create + attachment to LB groups |
-| Endpoint update | 50-200ms | NBDB update VIPs |
-| Full sync (all services) | 5-30s | Triggered by node topology change |
-
-### Throughput
-
-| Metric | Typical Rate | Limit |
-|--------|--------------|-------|
-| Service reconciliations/sec | 20/sec | Limited by NBDB throughput and worker count |
-| EndpointSlice updates/sec | 50/sec | Limited by work queue deduplication |
-
-### Scalability
-
-**Tested Limits**:
-- Max services per zone: 5,000
-- Max endpoints per service: 500
-- Max Load_Balancers per zone: 15,000 (3 per service average)
-- Max nodes per zone: 250
-
-**Bottlenecks**:
-- **NBDB throughput**: Transaction rate limited by NBDB raft consensus
-- **Full sync duration**: All services reconciled on node change (scales with service count)
-- **alreadyApplied cache size**: Memory scales with service count × LB per service
-- **Work queue size**: High endpoint churn can cause queue backlog
+The controller does not emit Kubernetes events.
 
 ---
 
@@ -1199,37 +1059,10 @@ kubectl get events --field-selector involvedObject.kind=Service,involvedObject.n
 
 ### NBDB Operations
 
-**Tables Accessed**:
-- **Read**: Load_Balancer, Load_Balancer_Group, Logical_Switch, Logical_Router, Chassis_Template_Var
-- **Write**: Load_Balancer, Chassis_Template_Var
-- **Delete**: Load_Balancer, Chassis_Template_Var
-
-**Example NBDB Operation**:
-```go
-// Create cluster-wide Load_Balancer for service
-lb := &nbdb.LoadBalancer{
-    Name: "Service_default/nginx_TCP_cluster",
-    Protocol: &nbdb.LoadBalancerProtocolTCP,
-    Vips: map[string]string{
-        "10.96.100.10:80": "10.244.0.5:8080,10.244.1.10:8080",
-    },
-    Options: map[string]string{
-        "reject": "true",
-    },
-    ExternalIDs: map[string]string{
-        "k8s.ovn.org/owner": "default/nginx",
-        "k8s.ovn.org/kind":  "Service",
-    },
-}
-
-ops, err := libovsdbops.CreateOrUpdateLoadBalancersOps(nbClient, nil, lb)
-_, err = libovsdbops.TransactAndCheck(nbClient, ops)
-
-// Attach to Load_Balancer_Group
-lbGroup := &nbdb.LoadBalancerGroup{Name: "cluster_lb_group"}
-ops, err = libovsdbops.AddLoadBalancersToGroupOps(nbClient, nil, lbGroup, lb)
-_, err = libovsdbops.TransactAndCheck(nbClient, ops)
-```
+**Tables Accessed** (`EnsureLBs`, one transaction per service):
+- **Read**: Load_Balancer, Chassis_Template_Var
+- **Write**: Load_Balancer, Chassis_Template_Var, and the `load_balancer` column of Logical_Switch, Logical_Router and Load_Balancer_Group (attachment)
+- **Delete**: Load_Balancer, Chassis_Template_Var variables
 
 **NBDB Schema Reference**:
 - [Load_Balancer](https://man7.org/linux/man-pages/man5/ovn-nb.5.html#LOAD_BALANCER_TABLE)
@@ -1264,14 +1097,6 @@ _, err = libovsdbops.TransactAndCheck(nbClient, ops)
 
 ---
 
-## Revision History
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-04-17 | Documentation Team | Initial documentation |
-
----
-
 **Feedback**: [ovn-kubernetes/issues](https://github.com/ovn-org/ovn-kubernetes/issues)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

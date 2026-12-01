@@ -973,11 +973,6 @@ The file holds one Ginkgo suite, `Unidling Controller`, registered by `TestUnidl
 The service VIP cache (`AddServiceVIPToName`, `GetServiceVIPToName`, `DeleteServiceVIPToName`) has
 no dedicated unit test; it is exercised through the controller event spec.
 
-### Integration Tests
-
-There is no separate integration suite. The unit specs above run the controller against the
-libovsdb test harness (a real in-memory OVSDB server for the southbound schema).
-
 ### E2E Tests
 
 **File**: `test/e2e/unidling.go` (`Describe("Unidling", feature.Unidle, ...)`). The suite needs a
@@ -1356,7 +1351,7 @@ Zone 2:
   Unidling controller processes zone 2 events only
 ```
 
-**Key Differences from Central Mode**:
+**Zone-local behaviour**:
 - Each zone has its own OVN SB Controller_Event table
 - Events created based on traffic in that zone
 - No cross-zone event sharing (events are zone-local)
@@ -1567,4 +1562,4 @@ Controller_Event {
 |---------|------|--------|---------|
 | 1.0 | 2026-04-17 | Documentation Team | Initial Unidling Controller documentation |
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

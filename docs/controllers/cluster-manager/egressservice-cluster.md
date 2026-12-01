@@ -13,14 +13,6 @@ render_macros: false
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Manages cluster-wide EgressService assignment, allocating LoadBalancer services to specific egress nodes for source NAT (SNAT) or network-based source IP preservation.
@@ -40,7 +32,7 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 - EndpointSlice Handler: [`go-controller/pkg/clustermanager/egressservice/egressservice_cluster_endpointslices.go`](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/egressservice/egressservice_cluster_endpointslices.go)
 - Tests: [`go-controller/pkg/clustermanager/egressservice_cluster_test.go`](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/egressservice_cluster_test.go)
 
-**Metrics Endpoint**: `:9109/metrics`
+**Metrics Endpoint**: address given with `--metrics-bind-address` (no built-in default); `<node IP>:9411` when started by `ovnkube.sh ovn-cluster-manager` (helm deployment; the port is fixed in the script)
 
 ---
 
@@ -379,8 +371,6 @@ kubectl exec -n ovn-kubernetes $(kubectl get pods -n ovn-kubernetes -l name=ovnk
 
 **Location**: [`go-controller/pkg/clustermanager/egressservice_cluster_test.go`](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/egressservice_cluster_test.go)
 
-**Coverage**: ~75% (allocation logic, node selection, health checks)
-
 **Key Test Scenarios**:
 
 1. **Service Assignment to Eligible Node**
@@ -395,59 +385,9 @@ kubectl exec -n ovn-kubernetes $(kubectl get pods -n ovn-kubernetes -l name=ovnk
    - File: `egressservice_cluster_test.go` (Context "on nodes changes")
    - Description: Tests service reassignment when node becomes unreachable
 
-4. **Load Balancing**
-   - File: `egressservice_cluster_test.go` (Context "on nodes changes")
-   - Description: Tests preference for free nodes over loaded nodes
-
-5. **SourceIPBy=Network Mode**
+4. **SourceIPBy=Network Mode**
    - File: `egressservice_cluster_test.go` (Context "on services changes")
    - Description: Tests status.host="ALL" for Network mode
-
-**Example Test**:
-```go
-Describe("EgressService Cluster Controller", func() {
-    Context("when EgressService is created", func() {
-        It("should assign to eligible node", func() {
-            // Create service with LB IP
-            svc := &corev1.Service{
-                ObjectMeta: metav1.ObjectMeta{
-                    Name: "my-svc", Namespace: "default",
-                },
-                Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
-                Status: corev1.ServiceStatus{
-                    LoadBalancer: corev1.LoadBalancerStatus{
-                        Ingress: []corev1.LoadBalancerIngress{{IP: "1.2.3.4"}},
-                    },
-                },
-            }
-
-            // Create EgressService
-            es := &egressserviceapi.EgressService{
-                ObjectMeta: metav1.ObjectMeta{
-                    Name: "my-svc", Namespace: "default",
-                },
-                Spec: egressserviceapi.EgressServiceSpec{
-                    SourceIPBy: egressserviceapi.SourceIPLoadBalancerIP,
-                },
-            }
-
-            err := c.syncEgressService("default/my-svc")
-            Expect(err).NotTo(HaveOccurred())
-
-            // Verify assignment
-            es, _ = fakeClient.EgressServices("default").Get(context.TODO(), "my-svc", metav1.GetOptions{})
-            Expect(es.Status.Host).NotTo(BeEmpty())
-            Expect(es.Status.Host).To(Equal("node1"))
-        })
-    })
-})
-```
-
-### Integration Tests
-
-**OVSDB Harness Usage**: No (cluster-manager does not access OVN databases)
-
-**Test Files**: N/A (integration tests focus on zone controllers)
 
 ### E2E Tests
 
@@ -455,21 +395,21 @@ Describe("EgressService Cluster Controller", func() {
 
 **Scenarios Covered**:
 - EgressService assignment to node
-- Traffic egresses from assigned node
+- Pods' egress is SNATed to the LoadBalancer ingress IP
 - ExternalTrafficPolicy=Local enforcement
-- Reassignment on node failure
+- Reassignment when the node selector changes
 - SourceIPBy=Network mode (no SNAT)
 
 **Running Tests**:
 ```bash
-# Run all EgressService tests
-make test GINKGO_FOCUS="EgressService Cluster Controller"
+# Run all EgressService unit tests (from go-controller/)
+go test ./pkg/clustermanager/ -ginkgo.focus="Cluster manager Egress Service operations"
 
-# Run specific test
-make test GINKGO_FOCUS="EgressService Assignment"
+# Run specific tests (from go-controller/)
+go test ./pkg/clustermanager/ -ginkgo.focus="Cluster manager Egress Service operations on services changes"
 
-# Run E2E tests for EgressService
-make test-e2e GINKGO_FOCUS="Egress Service"
+# Run E2E tests for EgressService (from test/, against a KIND cluster)
+make control-plane WHAT="EgressService"
 ```
 
 ---
@@ -840,6 +780,9 @@ kubectl exec -it -n ovn-kubernetes $(kubectl get pods -n ovn-kubernetes -l name=
    # Update EgressService to match more nodes
    apiVersion: k8s.ovn.org/v1
    kind: EgressService
+   metadata:
+     name: my-svc
+     namespace: default
    spec:
      nodeSelector:
        matchLabels:
@@ -927,9 +870,12 @@ kubectl get pods -n ovn-kubernetes -l app=ovnkube-cluster-manager
 # Check cluster-manager logs (EgressService)
 kubectl logs -n ovn-kubernetes -l name=ovnkube-control-plane -c ovnkube-cluster-manager --tail=100 | grep -i egressservice
 
-# Check cluster-manager metrics
-kubectl port-forward -n ovn-kubernetes deployment/ovnkube-control-plane 9109:9109
-curl localhost:9109/metrics | grep ovnkube_egressservice
+# Check cluster-manager metrics. `ovnkube.sh ovn-cluster-manager` binds --metrics-bind-address to
+# <node IP>:9411 (the pod is host-networked; METRICS_IP / helm global.metricsIp overrides the IP)
+kubectl get pods -n ovn-kubernetes -l name=ovnkube-control-plane -o wide   # note the NODE IP
+# There are no EgressService-specific metrics; with --metrics-enable-scale the work queues
+# "egressservices" and "egressservicenodes" are covered by ovnkube_clustermanager_workqueue_*
+curl -s http://<node IP>:9411/metrics | grep 'ovnkube_clustermanager_workqueue_.*egressservice'
 ```
 
 **Check Resource State**:
@@ -977,14 +923,7 @@ grpcurl -plaintext <node-mgmt-ip>:9107 grpc.health.v1.Health/Check
 
 ### Prometheus Metrics
 
-**NOTE**: This controller currently does NOT expose controller-specific metrics. It shares the cluster-manager metrics namespace.
-
-**Planned Metrics** (not yet implemented):
-| Metric | Type | Description |
-|--------|------|-------------|
-| `ovnkube_egressservice_allocations_total` | Gauge | Total number of EgressService allocations |
-| `ovnkube_egressservice_unallocated_total` | Gauge | Number of unallocated EgressServices (waiting for node) |
-| `ovnkube_egressservice_node_draining_total` | Gauge | Number of nodes in draining state |
+The controller defines no metrics of its own. Its work queues are named `egressservices` and `egressservicenodes`; when scale metrics are enabled (`--metrics-enable-scale`) the cluster manager registers the client-go work queue metrics with the `ovnkube_clustermanager_workqueue_` prefix (`go-controller/pkg/metrics/workqueue.go`), e.g. `ovnkube_clustermanager_workqueue_depth{name="egressservices"}`.
 
 **Workaround for monitoring**:
 ```bash
@@ -1276,7 +1215,7 @@ func (c *Controller) checkNodesReachability()
 - [C4: Service Load Balancing](../../architecture/c4/code/service-load-balancing.md)
 
 ### External Documentation
-- [OVN-Kubernetes EgressService Design](https://github.com/ovn-org/ovn-kubernetes/../design/egress-service.md)
+- [OVN-Kubernetes EgressService Design](../../features/cluster-egress-controls/egress-service.md)
 - [Kubernetes ExternalTrafficPolicy](https://kubernetes.io/docs/tasks/access-application-cluster/create-external-load-balancer/#preserving-the-client-source-ip)
 
 ### Source Code
@@ -1296,4 +1235,4 @@ func (c *Controller) checkNodesReachability()
 
 **Feedback**: [Open an issue](https://github.com/ovn-org/ovn-kubernetes/issues/new?labels=documentation&template=documentation-feedback.md) for documentation feedback
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

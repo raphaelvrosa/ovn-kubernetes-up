@@ -522,114 +522,46 @@ kubectl exec <pod-name> -- ping <physical-network-host>
 ### Unit Tests
 
 **Test Files**:
-- `go-controller/pkg/ovn/base_network_controller_user_defined_test.go` (247 lines) - Base UDN controller shared logic
+- `go-controller/pkg/ovn/base_network_controller_user_defined_test.go` - Base UDN controller shared logic
 - No dedicated localnet-specific unit test file (localnet inherits from `BaseLayer2UserDefinedNetworkController`)
 
 **Test Scenarios Covered** (via base controller):
-- NAD processing and network configuration parsing
-- Localnet port creation with VLAN tagging
-- Pod LSP lifecycle on localnet networks
-- MultiNetworkPolicy ACL generation for localnet switches
-
-**Test Coverage**: ~70% (base controller logic applies to localnet)
-
-**Note**: Localnet controller has minimal custom logic beyond base Layer2 controller, as it primarily:
-1. Overrides `initializeLogicalSwitch` to create localnet port instead of gateway router
-2. Configures VLAN tagging on localnet port
-3. Parses `physicalNetworkName` from NAD
+- Pod LSP lifecycle on localnet networks (`localnet DHCP IPAM pod lifecycle`, `localnet pod sync at startup`)
 
 **Running Unit Tests**:
 ```bash
 cd go-controller
-make test-go WHAT=./pkg/ovn TEST_ARGS="-ginkgo.focus='base.*user.*defined'"
+go test ./pkg/ovn/ -ginkgo.focus="BaseUserDefinedNetworkController|localnet pod sync at startup"
 ```
 
 ### E2E Tests
 
 **Test Files**:
-- `test/e2e/network_segmentation_localnet.go` (348 lines) - Dedicated localnet E2E tests
-- `test/e2e/network_segmentation.go` - Generic network segmentation tests that also cover localnet
+- `test/e2e/network_segmentation_localnet.go` - Dedicated localnet E2E tests
 
 **E2E Test Scenarios Covered**:
 
 1. **ClusterUserDefinedNetwork with Localnet Topology**:
    - CUDN creation with `topology: localnet`
-   - Multi-namespace pod communication over localnet (namespace-scoped NAD generation)
-   - VLAN tagging configuration (e.g., VLAN 200)
-   - Physical network name mapping to bridge (e.g., `physnet1` → `ovsbr-udn`)
+   - Pod communication across namespaces over the localnet
+   - VLAN configuration (VLAN 200) on an underlay OVS bridge (`ovsbr-udn`) set up through the infrastructure provider
+   - Pod IPs stay outside the configured exclude subnets
 
-2. **Physical Network Integration**:
-   - Underlay setup with OVS bridge and VLAN configuration
-   - Bridge mapping configuration: `ovn-bridge-mappings=physnet1:br-ex`
-   - Pod-to-pod communication across different namespaces via physical network
-   - Subnet configuration with exclude CIDRs (reserved for physical DHCP)
-
-3. **IPAM-less Localnet Pods**:
-   - LSP persistence after `ovnkube-node` restart
-   - Pod without IP allocation (learns from physical network)
-   - Localnet port type: `addresses: ["unknown"]` for MAC learning
-
-4. **Node Failure and Restart Scenarios**:
-   - ovnkube-node pod restart without losing pod LSPs
-   - Localnet port recreation on node recovery
-   - Pod connectivity preservation across controller restarts
-
-5. **VLAN Isolation**:
-   - Pods on different VLANs cannot communicate (L2 segmentation)
-   - VLAN tagging on localnet port (`tag_request: <vlan-id>`)
-   - Traffic verification with tcpdump on physical interface
+2. **ovnkube-node Restart**:
+   - The LSP of a localnet pod is preserved after `ovnkube-node` restart, with no IPAM and with subnets
 
 **Running E2E Tests**:
 ```bash
-# Run all localnet E2E tests
-cd test/e2e
-make test-e2e FOCUS="Localnet"
+# Run all localnet E2E tests (from test/, against a KinD cluster created with contrib/kind.sh).
+# "Network Segmentation" selects the suite by label; the text after it is the Ginkgo focus.
+cd test
+make control-plane WHAT="Network Segmentation Localnet"
 
 # Run specific localnet scenarios
-make test-e2e FOCUS="ClusterUserDefinedNetwork.*localnet"
+make control-plane WHAT="Network Segmentation ClusterUserDefinedNetwork.*localnet"
 
 # Run IPAM-less LSP persistence test
-make test-e2e FOCUS="preserve LSPs for IPAM-less localnet pods"
-```
-
-### Integration Tests
-
-Localnet UDN controller integration coverage:
-
-1. **Infrastructure Provider Integration**:
-   - Underlay setup via infraprovider (OVS bridge, VLAN configuration)
-   - Physical network name mapping to bridge mappings
-   - Node-local bridge configuration for localnet connectivity
-
-2. **Cluster Manager Integration**:
-   - ClusterUserDefinedNetwork CRD triggers localnet NAD generation
-   - Multi-namespace NAD creation for shared localnet networks
-   - NAD spec parsing and validation (physicalNetworkName, vlanID, subnets, excludeSubnets)
-
-3. **Node-Level Integration**:
-   - OVS bridge mapping configuration on nodes
-   - Physical NIC attachment to bridge (e.g., `ovs-vsctl add-port br-ex ens3`)
-   - VLAN tagging at OVS level
-
-4. **External IPAM Integration** (Whereabouts):
-   - Tested via example manifests, not automated E2E tests
-   - Manual verification of Whereabouts IPAM coordination with physical network DHCP
-   - IPPool CRD usage for persistent IP tracking
-
-**Integration Coverage**: Validated through E2E tests with underlay setup (infrastructure provider integration) and CUDN multi-namespace scenarios
-
-**Prerequisites for Running Localnet Tests**:
-```bash
-# Tests require infrastructure provider support for underlay setup
-# Infraprovider creates OVS bridges and VLAN configuration
-# Example: KIND cluster with OVS bridge support
-
-# Check if infraprovider is available
-test/e2e/infraprovider/...
-
-# Enable network segmentation and localnet features
-export ENABLE_NETWORK_SEGMENTATION=true
-export ENABLE_UDN=true
+make control-plane WHAT="Network Segmentation should preserve the LSP of a localnet pod after ovnkube-node restart with no IPAM"
 ```
 
 ---
@@ -682,4 +614,4 @@ export ENABLE_UDN=true
 - **Load Balancer Integration**: Localnet-aware service load balancing
 - **Advanced Policies**: Hardware offload for NetworkPolicy enforcement
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

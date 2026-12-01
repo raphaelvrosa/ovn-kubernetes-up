@@ -7,14 +7,6 @@
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Allocates unique Node IDs and Transit Switch IP addresses for all nodes in the cluster, enabling distributed zone architecture in Interconnect Mode.
@@ -33,7 +25,7 @@ the file was previously named `zone_cluster_controller.go`):
 - Primary: [`go-controller/pkg/clustermanager/node_allocation_controller.go`](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/node_allocation_controller.go)
 - Tests: [`go-controller/pkg/clustermanager/node_allocation_controller_test.go`](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/node_allocation_controller_test.go)
 
-**Metrics Endpoint**: `:9109/metrics`
+**Metrics Endpoint**: address given with `--metrics-bind-address` (no built-in default); `<node IP>:9411` when started by `ovnkube.sh ovn-cluster-manager` (helm deployment; the port is fixed in the script)
 
 ---
 
@@ -302,8 +294,6 @@ None. Interconnect is the only supported architecture and there is no feature fl
 
 **Location**: [`go-controller/pkg/clustermanager/node_allocation_controller_test.go`](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/node_allocation_controller_test.go)
 
-**Coverage**: ~70% (allocation logic, sync, error paths)
-
 **Key Test Scenarios**:
 
 1. **Out-of-range Node IDs on sync**
@@ -316,31 +306,18 @@ None. Interconnect is the only supported architecture and there is no feature fl
 3. **Repair of invalid IDs on update**
    - File: `node_allocation_controller_test.go` (`TestNodeAllocationUpdateRepairsInvalidID`)
 
-### Integration Tests
-
-**OVSDB Harness Usage**: No (cluster-manager does not access OVN databases)
-
-**Test Files**: N/A (integration tests focus on zone controllers that interact with NBDB)
-
 ### E2E Tests
 
 **Test Files**: No E2E file targets this controller specifically; the node ID and transit switch annotations are exercised implicitly by every multi-node E2E suite under `test/e2e/`
 
-**Scenarios Covered**:
-- Node addition triggers Node ID allocation
-- Node deletion releases Node ID
-- Transit switch IPs are used for inter-zone routing (tested by zone controller E2E)
-
 **Running Tests**:
 ```bash
-# Run all zone cluster controller tests
-make test GINKGO_FOCUS="Zone Cluster Controller"
+# Run from go-controller/
+# Run the node allocation controller tests
+go test ./pkg/clustermanager/ -run 'TestSyncNodeIDsOutOfRange|TestNeedsNodeAllocation|TestNodeAllocationUpdateRepairsInvalidID'
 
-# Run specific test
-make test GINKGO_FOCUS="Node ID Allocation"
-
-# Run E2E tests for Interconnect
-make test-e2e GINKGO_FOCUS="Interconnect"
+# Run the Node ID allocation Ginkgo specs
+go test ./pkg/clustermanager/ -ginkgo.focus="Node Id allocations"
 ```
 
 ---
@@ -643,9 +620,10 @@ kubectl get lease -n ovn-kubernetes ovn-kubernetes-cluster-manager -o jsonpath='
 # Check cluster-manager logs (last 100 lines)
 kubectl logs -n ovn-kubernetes -l name=ovnkube-control-plane -c ovnkube-cluster-manager --tail=100 | grep -i "zone\|node id"
 
-# Check cluster-manager metrics
-kubectl port-forward -n ovn-kubernetes deployment/ovnkube-control-plane 9109:9109
-curl localhost:9109/metrics | grep ovnkube_clustermanager
+# Check cluster-manager metrics. `ovnkube.sh ovn-cluster-manager` binds --metrics-bind-address to
+# <node IP>:9411 (the pod is host-networked; METRICS_IP / helm global.metricsIp overrides the IP)
+kubectl get pods -n ovn-kubernetes -l name=ovnkube-control-plane -o wide   # note the NODE IP
+curl -s http://<node IP>:9411/metrics | grep ovnkube_clustermanager
 ```
 
 **Check Resource State**:
@@ -690,18 +668,7 @@ kubectl get nodes -o json | jq -r '.items[] | {
 
 ### Prometheus Metrics
 
-**NOTE**: This controller currently does NOT expose controller-specific metrics. It shares the cluster-manager metrics namespace.
-
-**Generic Metrics**:
-- Cluster-manager process metrics (CPU, memory, goroutines)
-- Leader election metrics (via kube-controller-manager lease metrics)
-
-**Planned Metrics** (not yet implemented):
-| Metric | Type | Description |
-|--------|------|-------------|
-| `ovnkube_clustermanager_node_id_allocations_total` | Counter | Total number of Node ID allocations |
-| `ovnkube_clustermanager_node_id_conflicts_total` | Counter | Total number of duplicate Node ID conflicts detected |
-| `ovnkube_clustermanager_node_id_usage` | Gauge | Number of allocated Node IDs (current usage) |
+The controller defines no metrics of its own. The cluster manager process exports `ovnkube_clustermanager_leader` (1 on the leader) and `ovnkube_clustermanager_ready_duration_seconds` (`go-controller/pkg/metrics/cluster_manager.go`).
 
 **Workaround for monitoring**:
 ```bash
@@ -839,10 +806,6 @@ Node 1 (Zone 1)                          Node 2 (Zone 2)
    - Reads Transit IPs from node annotations
    - Creates Logical_Router_Port on cluster router connecting to transit switch
    - Configures routes to other zones via transit switch
-
-**Key Difference from Central Mode**:
-- **Interconnect Mode**: Each zone has a router with a port on a shared transit switch
-- **Central Mode (DEPRECATED)**: Single centralized router, no transit switch needed
 
 ---
 
@@ -1068,7 +1031,7 @@ func (h *nodeAllocationControllerEventHandler) DeleteResource(_ context.Context,
 - [ADR-001: Interconnect Mode](../../architecture/adr/ADR-001-interconnect-mode-only.md) - Why Interconnect Mode is default
 
 ### External Documentation
-- [OVN-Kubernetes Interconnect Architecture](https://github.com/ovn-org/ovn-kubernetes/../architecture/index.md#interconnect-mode-architecture)
+- [OVN-Kubernetes Interconnect Architecture](../../architecture/index.md)
 - [OVN Transit Switch](https://docs.ovn.org/en/latest/topics/interconnection.html) - OVN Interconnection documentation
 
 ### Source Code
@@ -1086,4 +1049,4 @@ func (h *nodeAllocationControllerEventHandler) DeleteResource(_ context.Context,
 
 **Feedback**: [Open an issue](https://github.com/ovn-org/ovn-kubernetes/issues/new?labels=documentation&template=documentation-feedback.md) for documentation feedback
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

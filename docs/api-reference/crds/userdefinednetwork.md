@@ -911,20 +911,6 @@ spec:
 
 ---
 
-## Performance Metrics
-
-| Metric | Value | Notes |
-|--------|-------|-------|
-| **UDN creation** | ~5s | NBDB programming + SBDB distribution |
-| **Pod UDN interface attachment** | ~200ms | CNI ADD for second interface |
-| **Within-UDN latency (same-node)** | ~200µs | Direct L2/L3 forwarding |
-| **Within-UDN latency (cross-node)** | ~2ms | Transit switch overhead |
-| **Cross-UDN latency (with Network Connect)** | ~2ms | Router-to-router forwarding |
-| **Primary UDNs per namespace** | 1 | A namespace can have only one primary network |
-| **Max pods per UDN** | Unlimited | Limited by subnet size |
-
----
-
 ## Related Resources
 
 - **Traffic Flow Documentation**: [UDN Traffic Flow](../../traffic-flows/advanced-flows/udn-traffic.md)
@@ -950,4 +936,4 @@ spec:
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial UserDefinedNetwork API reference (Phase 5, Week 21) |
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

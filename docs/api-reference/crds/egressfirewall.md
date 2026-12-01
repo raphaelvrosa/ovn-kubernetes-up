@@ -703,18 +703,6 @@ spec:
 
 ---
 
-## Performance Metrics
-
-| Metric | Value | Notes |
-|--------|-------|-------|
-| **ACL programming** | ~1s | Per EgressFirewall creation |
-| **ACL match latency** | ~20µs | ACL table lookup |
-| **DNS re-resolution** | Record TTL | Not a fixed interval |
-| **Max rules per namespace** | 8000 | Enforced by the controller (not by the CRD schema) |
-| **ACL priority range** | 10000 down to 2001 | First rule gets 10000; each later rule gets one less |
-
----
-
 ## Related Resources
 
 - **Traffic Flow Documentation**: [EgressFirewall Flow](../../traffic-flows/egress-traffic/egressfirewall.md)
@@ -741,4 +729,4 @@ spec:
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial EgressFirewall API reference (Phase 5, Week 21) |
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

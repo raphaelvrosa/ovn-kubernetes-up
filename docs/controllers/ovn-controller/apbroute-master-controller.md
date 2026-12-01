@@ -25,7 +25,7 @@ Create and manage OVN logical router static routes and policies that redirect po
 | **Runs On** | Every node (per-zone) |
 | **Scope** | Zone-local pods and gateway routers |
 | **Leader Election** | No (each zone manages its own resources) |
-| **Metrics Port** | 9108 |
+| **Metrics Port** | Set with `--metrics-bind-address` (no built-in default); `<node IP>:9410` in the helm deployment (`OVN_METRICS_WORKER_PORT` in `dist/images/ovnkube.sh`) |
 
 ### API Versions
 
@@ -97,7 +97,7 @@ graph TB
 |----------|--------|---------|
 | **AdminPolicyBasedExternalRoute** | Add, Update, Delete | Create/update/delete static routes and hybrid policies for target pods |
 | **Namespace** | Add, Update, Delete | Requeue policies when namespace labels change (affects `from.namespaceSelector`) |
-| **Pod** | Add, Update, Delete | Update static routes when gateway pods change (for `dynamicHops`) or apply policies to new target pods |
+| **Pod** | Add, Update, Delete | Update static routes when gateway pods change (for `nextHops.dynamic`) or apply policies to new target pods |
 
 **Update Filters**:
 - **AdminPolicyBasedExternalRoute**: Only process if `Generation` changed or `DeletionTimestamp` is set
@@ -157,8 +157,8 @@ stateDiagram-v2
     ReconcilePod --> RequeuePolicies: Find affected policies
 
     ReconcilePolicy --> BuildPolicyConfig: Parse policy spec
-    BuildPolicyConfig --> ProcessStaticHops: Process staticHops[]
-    BuildPolicyConfig --> ProcessDynamicHops: Process dynamicHops[]
+    BuildPolicyConfig --> ProcessStaticHops: Process nextHops.static[]
+    BuildPolicyConfig --> ProcessDynamicHops: Process nextHops.dynamic[]
 
     ProcessStaticHops --> ListTargetNamespaces: Apply namespaceSelector
     ProcessDynamicHops --> ListGatewayPods: Apply namespace+pod selectors
@@ -429,7 +429,7 @@ func (m *externalPolicyManager) syncNamespace(namespace *corev1.Namespace, route
     // This returns policies that:
     // 1. Currently select this namespace (from.namespaceSelector matches)
     // 2. Previously selected this namespace (cached in policyReferencedObjects)
-    // 3. Have dynamic gateways in this namespace (dynamicHops.namespaceSelector matches)
+    // 3. Have dynamic gateways in this namespace (nextHops.dynamic.namespaceSelector matches)
 
     // STEP 2: Requeue all affected policies
     for policyKey := range policyKeys {
@@ -449,7 +449,7 @@ func (m *externalPolicyManager) syncPod(pod *corev1.Pod, routeQueue workqueue.Ty
     // This returns policies that:
     // 1. Currently select this pod's namespace (target namespace)
     // 2. Previously selected this pod's namespace (cached)
-    // 3. Currently select this pod as gateway (dynamicHops selectors match)
+    // 3. Currently select this pod as gateway (nextHops.dynamic selectors match)
     // 4. Previously selected this pod as gateway (cached in dynamicGWPods)
 
     // STEP 2: Requeue all affected policies
@@ -912,8 +912,8 @@ type externalPolicyManager struct {
 
 type policyReferencedObjects struct {
     targetNamespaces    sets.Set[string]           // Namespaces selected by from.namespaceSelector
-    dynamicGWNamespaces sets.Set[string]           // Namespaces selected by dynamicHops.namespaceSelector
-    dynamicGWPods       sets.Set[NamespacedName]   // Pods selected by dynamicHops selectors
+    dynamicGWNamespaces sets.Set[string]           // Namespaces selected by nextHops.dynamic.namespaceSelector
+    dynamicGWPods       sets.Set[NamespacedName]   // Pods selected by nextHops.dynamic selectors
 }
 ```
 
@@ -1256,114 +1256,80 @@ spec:
 - Policy reconciliation with static hops
 - Policy reconciliation with dynamic hops
 - Namespace selector matching
-- Pod selector matching
-- Gateway IP extraction (host network, multus network)
-- Route info cache operations (CreateOrLoad, Cleanup)
 - Policy referenced objects tracking
-- Annotation coexistence
 
 **File**: `go-controller/pkg/ovn/controller/apbroute/external_controller_namespace_test.go`
 
 **Test Coverage**:
 - Namespace add/update/delete events
-- Policy requeuing on namespace label changes
+- Policy retargeting on namespace label changes
 - Cleanup when namespace deleted
 
-### Integration Tests
+### Tests with OVN Databases
 
-**Test Scenarios** (with OVSDB harness):
+**Test Scenarios** (`go-controller/pkg/ovn/external_gateway_apb_test.go`, with OVSDB harness):
 
 1. **Single Policy, Single Static Gateway**:
    - Create policy with 1 static hop
-   - Verify: Static routes created for all pods in target namespaces
+   - Verify: Static route created for the pod in the target namespace
 
-2. **Multiple Static Gateways (ECMP)**:
-   - Create policy with 3 static hops
-   - Verify: 3 static routes per pod (one per gateway)
+2. **Two Static Gateways (ECMP)**:
+   - Create policy with 2 static hops
+   - Verify: 2 static routes per pod (one per gateway)
 
 3. **Dynamic Gateway with Host Network**:
-   - Create gateway pods with hostNetwork: true
-   - Create policy selecting gateway pods
-   - Verify: Static routes use node IPs as nexthops
+   - Create a host-networked gateway pod
+   - Create policy selecting the gateway pod
+   - Verify: Static route uses the gateway pod's host IP as nexthop
 
 4. **Dynamic Gateway with Multus Network**:
-   - Create NAD for external network
-   - Create gateway pods with multus annotation
+   - Create gateway pod with a network-status annotation
    - Create policy with networkAttachmentName
-   - Verify: Static routes use multus network IPs
+   - Verify: Static route uses the multus network IP
 
-5. **BFD Health Monitoring**:
-   - Create policy with bfdEnabled: true
-   - Verify: BFD sessions created with correct dst_ip
-   - Simulate BFD down → Verify routes withdrawn
+5. **BFD**:
+   - Verify: BFD is enabled only on the namespace gateway or only on the gateway pod when set, and removed with the static hop
 
-6. **Namespace Selector Changes**:
-   - Create policy selecting namespace with label env=prod
-   - Change namespace label to env=dev
-   - Verify: Routes removed from old namespace's pods
-
-7. **Pod Selector Changes** (dynamic hops):
-   - Create policy selecting pods with app=gateway
-   - Change pod label to app=router
-   - Verify: Routes updated to exclude old pod IP
-
-8. **Policy Deletion**:
+6. **Policy Deletion** (`external_controller_policy_test.go`):
    - Create policy
    - Delete policy
-   - Verify: All static routes and hybrid policies cleaned up
+   - Verify: The policy's gateway IPs are no longer applied to the target namespaces
 
 ### E2E Tests
 
 **File**: `test/e2e/external_gateways.go`
 
-**Test Scenarios**:
+**Test Scenarios** (all under `External Gateway`, context `With Admin Policy Based External Route CRs`):
 
-1. **Static Gateway Egress**:
-   - Create policy with static gateway IP
-   - Deploy pod in target namespace
-   - Verify: Pod traffic exits through external gateway (tcpdump on gateway)
+1. **Dynamic Gateway Egress**:
+   - Create policy with a dynamic hop selecting a gateway pod
+   - Verify: ICMP and TCP/UDP traffic from the target pod reaches the external gateway's loopback address
 
-2. **Dynamic Gateway Egress**:
-   - Deploy gateway pod
-   - Create policy selecting gateway pod
-   - Deploy target pod
-   - Verify: Target pod traffic routed through gateway pod
+2. **ECMP with Static Gateways**:
+   - Create policy with multiple static gateways
+   - Verify: ICMP reaches every gateway (tcpdump on the gateways), TCP/UDP connectivity to the gateways
 
-3. **Multiple Policies**:
-   - Create policy1 for namespace ns1
-   - Create policy2 for namespace ns2
-   - Verify: ns1 pods use policy1 gateways, ns2 pods use policy2 gateways
-
-4. **ECMP Load Balancing**:
-   - Create policy with 3 static gateways
-   - Generate traffic from 100 pods
-   - Verify: Traffic distributed across 3 gateways
-
-5. **BFD Failover**:
-   - Create policy with 2 gateways, BFD enabled
+3. **BFD Failover**:
+   - Create policy with static gateways, BFD enabled
    - Verify: Traffic uses both gateways
-   - Take down gateway1
-   - Verify: BFD detects failure, traffic switches to gateway2
-
-6. **Annotation Coexistence**:
-   - Create namespace with routing-external-gws annotation
-   - Create policy targeting same namespace with overlapping gateway IP
-   - Delete policy
-   - Verify: Routes remain (from annotation)
+   - Delete one gateway container
+   - Verify: Traffic still reaches the remaining gateway
 
 **Running Tests**:
 ```bash
-# Unit tests
-make test GINKGO_FOCUS="APB Route Controller"
+# Unit tests of the controller package (from go-controller/)
+cd go-controller
+go test ./pkg/ovn/controller/apbroute/...
 
-# Integration tests
-make test GINKGO_FOCUS="AdminPolicyBasedExternalRoute"
+# Tests that run the controller against the libovsdb test harness
+go test ./pkg/ovn/ -ginkgo.focus="OVN for APB External Route Operations"
 
-# E2E tests
-make test-e2e GINKGO_FOCUS="External Gateway"
+# E2E tests (from test/, against a KinD cluster created with contrib/kind.sh)
+cd ../test
+make control-plane WHAT="External Gateway"
 
-# Specific scenario
-make test-e2e GINKGO_FOCUS="should route traffic through static external gateway"
+# Specific scenario (WHAT must start with "External Gateway", otherwise the suite is skipped)
+make control-plane WHAT="External Gateway.*Should validate ICMP connectivity to multiple external gateways for an ECMP scenario"
 ```
 
 ---
@@ -1372,52 +1338,14 @@ make test-e2e GINKGO_FOCUS="should route traffic through static external gateway
 
 ### Prometheus Metrics
 
-**Endpoint**: `http://ovnkube-node:9108/metrics`
+**Endpoint**: the ovnkube-controller metrics server, address given with `--metrics-bind-address` (the ovnkube binary has no default; without the flag no metrics server is started). The helm chart starts the `ovnkube-controller` container with `ovnkube.sh ovnkube-controller-with-node`, which binds `<node IP>:9410` (port from `OVN_METRICS_WORKER_PORT`, default 9410; IP from `METRICS_IP`, set by the helm value `global.metricsIp`, otherwise the node's host IP).
 
-**Controller-Specific Metrics**:
-```
-# Policy reconciliation latency
-ovnkube_controller_apbroute_policy_reconcile_duration_seconds{policy="external-gw-policy"} 0.456
+The controller defines no metrics of its own. Its three work queues are named `adminpolicybasedexternalroutes`, `apbexternalroutepods` and `apbexternalroutenamespaces` (`go-controller/pkg/ovn/controller/apbroute/external_controller.go`). The client-go work queue metrics are registered with the `ovnkube_controller_workqueue_` prefix (`go-controller/pkg/metrics/workqueue.go`), and only when scale metrics are enabled (`--metrics-enable-scale`, helm value `global.enableMetricsScale`).
 
-# Policy reconciliation errors
-ovnkube_controller_apbroute_policy_reconcile_errors_total{policy="external-gw-policy"} 2
-
-# Pod reconciliation latency
-ovnkube_controller_apbroute_pod_reconcile_duration_seconds{namespace="ns1",pod="pod1"} 0.023
-
-# Namespace reconciliation latency
-ovnkube_controller_apbroute_namespace_reconcile_duration_seconds{namespace="ns1"} 0.012
-
-# Queue depth
-ovnkube_controller_apbroute_queue_depth{queue="policy"} 3
-ovnkube_controller_apbroute_queue_depth{queue="pod"} 5
-ovnkube_controller_apbroute_queue_depth{queue="namespace"} 1
-
-# Active static routes
-ovnkube_controller_apbroute_static_routes_total{policy="external-gw-policy",zone="local"} 150
-
-# Active hybrid policies
-ovnkube_controller_apbroute_hybrid_policies_total{node="node1"} 25
-
-# BFD sessions
-ovnkube_bfd_sessions_total{status="up"} 5
-ovnkube_bfd_sessions_total{status="down"} 1
-```
-
-**General Metrics**:
-```
-# Workqueue metrics
-workqueue_depth{name="adminpolicybasedexternalroutes"} 3
-workqueue_adds_total{name="adminpolicybasedexternalroutes"} 245
-workqueue_retries_total{name="adminpolicybasedexternalroutes"} 12
-
-workqueue_depth{name="apbexternalroutepods"} 5
-workqueue_adds_total{name="apbexternalroutepods"} 1340
-workqueue_retries_total{name="apbexternalroutepods"} 8
-
-workqueue_depth{name="apbexternalroutenamespaces"} 1
-workqueue_adds_total{name="apbexternalroutenamespaces"} 89
-workqueue_retries_total{name="apbexternalroutenamespaces"} 3
+```promql
+ovnkube_controller_workqueue_depth{name="adminpolicybasedexternalroutes"}
+rate(ovnkube_controller_workqueue_retries_total{name="apbexternalroutepods"}[5m])
+ovnkube_controller_workqueue_adds_total{name="apbexternalroutenamespaces"}
 ```
 
 ### Logging
@@ -1611,7 +1539,7 @@ kubectl wait --for=condition=Ready pod/my-pod -n production-ns1 --timeout=60s
 ### Scenario 2: Dynamic Gateway Pods Not Found
 
 **Symptoms**:
-- Policy uses dynamicHops
+- Policy uses nextHops.dynamic
 - Gateway pods exist and are running
 - Controller logs: "No gateway pods found matching selectors"
 - Status messages show empty gateway IPs
@@ -1936,7 +1864,7 @@ Processing time: 3000 routes / 200 routes/second = 15 seconds
 | Namespace label changes | High (requeues all matching policies) | Referenced objects cache |
 
 **Performance Tuning**:
-```yaml
+```text
 # Increase threadiness
 --apbroute-threadiness=3
 
@@ -1973,7 +1901,7 @@ Zone 2 (node2):
     └─ Address sets for node2 pods
 ```
 
-**Key Differences from Central Mode**:
+**Zone-local behaviour**:
 - Each zone only manages routes for its local pods
 - Gateway routers are zone-specific (GR_nodeX)
 - No cross-zone route creation (pods are zone-local)
@@ -2478,4 +2406,4 @@ status:
 |---------|------|--------|---------|
 | 1.0 | 2026-04-17 | Documentation Team | Initial APB Route Master Controller documentation |
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

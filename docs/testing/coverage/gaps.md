@@ -1,6 +1,6 @@
 # Test Coverage Gap Analysis
 
-> **Generated**: 2026-04-28
+> **Generated**: 2026-12-01
 
 > **Purpose**: Identify testing gaps and provide recommendations
 
@@ -10,16 +10,16 @@
 ## Executive Summary
 
 
-**Coverage Gaps Identified**: 21 controllers with gaps
+**Coverage Gaps Identified**: 29 controllers with gaps
 
 
-- **Missing Unit Tests**: 7 controllers
-- **Missing Integration Tests**: 19 controllers
-- **Missing E2E Tests**: 13 controllers
-- **No Tests At All**: 3 controllers ⚠️
+- **Missing Unit Tests**: 0 controllers
+- **Missing Integration Tests**: 24 controllers
+- **Missing E2E Tests**: 16 controllers
+- **No Tests At All**: 0 controllers ⚠️
 
 
-⚠️ **Critical**: Some controllers have no test coverage at all.
+✅ **Good News**: All controllers have at least one type of test coverage!
 
 
 ---
@@ -27,170 +27,170 @@
 ## Coverage Gaps by Type
 
 
-### Controllers Missing Unit Tests (7)
+### Controllers Missing Integration Tests (24)
 
 
-- **EgressIP Zone** (zone)
-  - Package: `go-controller/pkg/ovn/controller/egressip`
-  - Recommendation: Add unit tests for core logic
-
-- **EgressQoS** (zone)
-  - Package: `go-controller/pkg/ovn/controller/egressqos`
-  - Recommendation: Add unit tests for core logic
-
-- **EgressService Cluster** (cluster)
-  - Package: `go-controller/pkg/clustermanager/egressservice`
-  - Recommendation: Add unit tests for core logic
-
-- **EgressService Zone** (zone)
-  - Package: `go-controller/pkg/ovn/controller/egressservice`
-  - Recommendation: Add unit tests for core logic
-
-- **Multi-Network Policy** (zone)
-  - Package: `go-controller/pkg/ovn/controller/multinetworkpolicy`
-  - Recommendation: Add unit tests for core logic
-
-- **Network Policy** (zone)
-  - Package: `go-controller/pkg/ovn/controller/networkpolicy`
-  - Recommendation: Add unit tests for core logic
-
-- **User Defined Network Zone** (zone)
-  - Package: `go-controller/pkg/ovn/controller/userdefinednetwork`
-  - Recommendation: Add unit tests for core logic
-
-
-### Controllers Missing Integration Tests (19)
-
-
-- **APB Route Node** (node)
-  - Package: `go-controller/pkg/node`
-  - Note: Node controllers may not need OVSDB harness tests
-
-- **DNS Name Resolver** (cluster)
+- **DNS Name Resolver** (cluster-manager)
   - Package: `go-controller/pkg/clustermanager/dnsnameresolver`
-  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
+  - Note: Node controllers may not need OVSDB harness tests
 
-- **Default Network Cluster** (cluster)
+- **Default Network Cluster** (cluster-manager)
   - Package: `go-controller/pkg/clustermanager`
-  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
+  - Note: Node controllers may not need OVSDB harness tests
 
-- **EgressIP Cluster** (cluster)
-  - Package: `go-controller/pkg/clustermanager`
-  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
-
-- **EgressIP Node** (node)
+- **Default Node Network Controller** (node)
   - Package: `go-controller/pkg/node`
   - Note: Node controllers may not need OVSDB harness tests
 
-- **EgressIP Zone** (zone)
-  - Package: `go-controller/pkg/ovn/controller/egressip`
-  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
+- **EgressIP Cluster** (cluster-manager)
+  - Package: `go-controller/pkg/clustermanager`
+  - Note: Node controllers may not need OVSDB harness tests
 
-- **EgressQoS** (zone)
-  - Package: `go-controller/pkg/ovn/controller/egressqos`
-  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
+- **EgressIP Node Controller** (node)
+  - Package: `go-controller/pkg/node/controllers/egressip`
+  - Note: Node controllers may not need OVSDB harness tests
 
-- **EgressService Cluster** (cluster)
+- **EgressService Cluster** (cluster-manager)
   - Package: `go-controller/pkg/clustermanager/egressservice`
-  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
-
-- **EgressService Zone** (zone)
-  - Package: `go-controller/pkg/ovn/controller/egressservice`
-  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
-
-- **EndpointSlice Mirror** (cluster)
-  - Package: `go-controller/pkg/clustermanager/endpointslicemirror`
-  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
-
-- **Gateway Manager** (node)
-  - Package: `go-controller/pkg/node`
   - Note: Node controllers may not need OVSDB harness tests
 
-- **Multi-Network Policy** (zone)
-  - Package: `go-controller/pkg/ovn/controller/multinetworkpolicy`
+- **EgressService Node Controller** (node)
+  - Package: `go-controller/pkg/node/controllers/egressservice`
+  - Note: Node controllers may not need OVSDB harness tests
+
+- **EndpointSlice Mirror** (cluster-manager)
+  - Package: `go-controller/pkg/clustermanager/endpointslicemirror`
+  - Note: Node controllers may not need OVSDB harness tests
+
+- **Hybrid Overlay Node Controller** (node)
+  - Package: `go-controller/hybrid-overlay/pkg/controller`
+  - Note: Node controllers may not need OVSDB harness tests
+
+- **Localnet UDN Network Controller** (zone)
+  - Package: `go-controller/pkg/ovn`
   - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
 
-- **Network Connect Cluster** (cluster)
+- **Managed BGP** (cluster-manager)
+  - Package: `go-controller/pkg/clustermanager/managedbgp`
+  - Note: Node controllers may not need OVSDB harness tests
+
+- **Management Port Device Controller** (node)
+  - Package: `go-controller/pkg/node/controllers/mgmtportdevice`
+  - Note: Node controllers may not need OVSDB harness tests
+
+- **NAD Controller** (network-manager)
+  - Package: `go-controller/pkg/networkmanager`
+  - Note: Node controllers may not need OVSDB harness tests
+
+- **Network Connect Cluster** (cluster-manager)
   - Package: `go-controller/pkg/clustermanager/networkconnect`
-  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
-
-- **Network Policy** (zone)
-  - Package: `go-controller/pkg/ovn/controller/networkpolicy`
-  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
-
-- **Node Manager** (node)
-  - Package: `go-controller/pkg/node`
   - Note: Node controllers may not need OVSDB harness tests
 
-- **Route Advertisements** (cluster)
+- **Network Controller** (network-manager)
+  - Package: `go-controller/pkg/networkmanager`
+  - Note: Node controllers may not need OVSDB harness tests
+
+- **No-Overlay** (cluster-manager)
+  - Package: `go-controller/pkg/clustermanager/nooverlay`
+  - Note: Node controllers may not need OVSDB harness tests
+
+- **Node Controller** (zone)
+  - Package: `go-controller/pkg/controllers/node`
+  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
+
+- **Route Advertisements** (cluster-manager)
   - Package: `go-controller/pkg/clustermanager/routeadvertisements`
+  - Note: Node controllers may not need OVSDB harness tests
+
+- **Route Import Controller** (zone)
+  - Package: `go-controller/pkg/ovn/routeimport`
   - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
 
-- **User Defined Network** (cluster)
+- **Uplink Cluster** (cluster-manager)
+  - Package: `go-controller/pkg/clustermanager/uplink`
+  - Note: Node controllers may not need OVSDB harness tests
+
+- **UplinkState Controller** (zone)
+  - Package: `go-controller/pkg/ovn`
+  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
+
+- **User Defined Network** (cluster-manager)
   - Package: `go-controller/pkg/clustermanager/userdefinednetwork`
-  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
+  - Note: Node controllers may not need OVSDB harness tests
 
-- **User Defined Network Zone** (zone)
-  - Package: `go-controller/pkg/ovn/controller/userdefinednetwork`
-  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
+- **VTEP** (cluster-manager)
+  - Package: `go-controller/pkg/clustermanager/vtep`
+  - Note: Node controllers may not need OVSDB harness tests
 
-- **Zone Cluster** (cluster)
+- **Zone Cluster (node allocation)** (cluster-manager)
   - Package: `go-controller/pkg/clustermanager`
-  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions
+  - Note: Node controllers may not need OVSDB harness tests
 
 
-### Controllers Missing E2E Tests (13)
+### Controllers Missing E2E Tests (16)
 
 
-- **APB Route Node** (node)
-  - Package: `go-controller/pkg/node`
-  - Recommendation: Add end-to-end tests for user-facing features
-
-- **CNI Server** (node)
-  - Package: `go-controller/pkg/cni`
-  - Recommendation: Add end-to-end tests for user-facing features
-
-- **DNS Name Resolver** (cluster)
+- **DNS Name Resolver** (cluster-manager)
   - Package: `go-controller/pkg/clustermanager/dnsnameresolver`
   - Recommendation: Add end-to-end tests for user-facing features
 
-- **Default Network Cluster** (cluster)
+- **Default Network Cluster** (cluster-manager)
   - Package: `go-controller/pkg/clustermanager`
   - Recommendation: Add end-to-end tests for user-facing features
 
-- **Default Network Zone** (zone)
-  - Package: `go-controller/pkg/ovn/controller/services`
+- **Default Network Controller** (zone)
+  - Package: `go-controller/pkg/ovn`
   - Recommendation: Add end-to-end tests for user-facing features
 
-- **EgressQoS** (zone)
-  - Package: `go-controller/pkg/ovn/controller/egressqos`
-  - Recommendation: Add end-to-end tests for user-facing features
-
-- **EndpointSlice Mirror** (cluster)
-  - Package: `go-controller/pkg/clustermanager/endpointslicemirror`
-  - Recommendation: Add end-to-end tests for user-facing features
-
-- **Gateway Manager** (node)
+- **Default Node Network Controller** (node)
   - Package: `go-controller/pkg/node`
   - Recommendation: Add end-to-end tests for user-facing features
 
-- **Multi-Network Policy** (zone)
-  - Package: `go-controller/pkg/ovn/controller/multinetworkpolicy`
+- **EVPN Node Controller** (node)
+  - Package: `go-controller/pkg/node/controllers/evpn`
   - Recommendation: Add end-to-end tests for user-facing features
 
-- **Node Manager** (node)
-  - Package: `go-controller/pkg/node`
+- **EVPN Pod Controller** (node)
+  - Package: `go-controller/pkg/node/controllers/evpn`
   - Recommendation: Add end-to-end tests for user-facing features
 
-- **User Defined Network** (cluster)
-  - Package: `go-controller/pkg/clustermanager/userdefinednetwork`
+- **Hybrid Overlay Node Controller** (node)
+  - Package: `go-controller/hybrid-overlay/pkg/controller`
   - Recommendation: Add end-to-end tests for user-facing features
 
-- **User Defined Network Zone** (zone)
-  - Package: `go-controller/pkg/ovn/controller/userdefinednetwork`
+- **MAC Binding Node Controller** (node)
+  - Package: `go-controller/pkg/node/controllers/macbinding`
   - Recommendation: Add end-to-end tests for user-facing features
 
-- **Zone Cluster** (cluster)
+- **Managed BGP** (cluster-manager)
+  - Package: `go-controller/pkg/clustermanager/managedbgp`
+  - Recommendation: Add end-to-end tests for user-facing features
+
+- **Management Port Device Controller** (node)
+  - Package: `go-controller/pkg/node/controllers/mgmtportdevice`
+  - Recommendation: Add end-to-end tests for user-facing features
+
+- **NAD Controller** (network-manager)
+  - Package: `go-controller/pkg/networkmanager`
+  - Recommendation: Add end-to-end tests for user-facing features
+
+- **Network Controller** (network-manager)
+  - Package: `go-controller/pkg/networkmanager`
+  - Recommendation: Add end-to-end tests for user-facing features
+
+- **Node Controller** (zone)
+  - Package: `go-controller/pkg/controllers/node`
+  - Recommendation: Add end-to-end tests for user-facing features
+
+- **UDN Enabled Services Controller** (zone)
+  - Package: `go-controller/pkg/ovn/controller/udnenabledsvc`
+  - Recommendation: Add end-to-end tests for user-facing features
+
+- **VTEP** (cluster-manager)
+  - Package: `go-controller/pkg/clustermanager/vtep`
+  - Recommendation: Add end-to-end tests for user-facing features
+
+- **Zone Cluster (node allocation)** (cluster-manager)
   - Package: `go-controller/pkg/clustermanager`
   - Recommendation: Add end-to-end tests for user-facing features
 
@@ -203,9 +203,8 @@
 ### Priority 1: Critical Gaps (No Tests)
 
 
-- [ ] **EgressQoS**: Add basic unit tests
-- [ ] **Multi-Network Policy**: Add basic unit tests
-- [ ] **User Defined Network Zone**: Add basic unit tests
+✅ No critical gaps - all controllers have some test coverage!
+
 
 ### Priority 2: Integration Test Coverage
 
@@ -213,21 +212,10 @@
 Controllers that interact with NBDB/SBDB should have integration tests:
 
 
-- [ ] **DNS Name Resolver**: Add OVSDB harness tests
-- [ ] **Default Network Cluster**: Add OVSDB harness tests
-- [ ] **EgressIP Cluster**: Add OVSDB harness tests
-- [ ] **EgressIP Zone**: Add OVSDB harness tests
-- [ ] **EgressQoS**: Add OVSDB harness tests
-- [ ] **EgressService Cluster**: Add OVSDB harness tests
-- [ ] **EgressService Zone**: Add OVSDB harness tests
-- [ ] **EndpointSlice Mirror**: Add OVSDB harness tests
-- [ ] **Multi-Network Policy**: Add OVSDB harness tests
-- [ ] **Network Connect Cluster**: Add OVSDB harness tests
-- [ ] **Network Policy**: Add OVSDB harness tests
-- [ ] **Route Advertisements**: Add OVSDB harness tests
-- [ ] **User Defined Network**: Add OVSDB harness tests
-- [ ] **User Defined Network Zone**: Add OVSDB harness tests
-- [ ] **Zone Cluster**: Add OVSDB harness tests
+- [ ] **Localnet UDN Network Controller**: Add OVSDB harness tests
+- [ ] **Node Controller**: Add OVSDB harness tests
+- [ ] **Route Import Controller**: Add OVSDB harness tests
+- [ ] **UplinkState Controller**: Add OVSDB harness tests
 
 ### Priority 3: E2E Test Coverage
 
@@ -237,10 +225,10 @@ User-facing features should have E2E tests:
 
 - [ ] **DNS Name Resolver**: Add E2E test scenarios
 - [ ] **Default Network Cluster**: Add E2E test scenarios
-- [ ] **EndpointSlice Mirror**: Add E2E test scenarios
-- [ ] **User Defined Network**: Add E2E test scenarios
-- [ ] **Zone Cluster**: Add E2E test scenarios
-- ... and 8 more controllers
+- [ ] **Managed BGP**: Add E2E test scenarios
+- [ ] **VTEP**: Add E2E test scenarios
+- [ ] **Zone Cluster (node allocation)**: Add E2E test scenarios
+- ... and 11 more controllers
 
 
 ---
@@ -307,4 +295,4 @@ User-facing features should have E2E tests:
 
 | Version | Date | Generator | Changes |
 |---------|------|-----------|---------|
-| 1.0 | 2026-04-28 | generate-coverage-matrix.py | Initial gap analysis (Week 16) |
+| - | 2026-12-01 | generate-coverage-matrix.py | Generated |

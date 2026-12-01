@@ -1,31 +1,30 @@
 # libovsdb Operations Patterns
 
-> **Last Updated**: 2026-04-17
-> **Package**: `github.com/ovn-org/ovn-kubernetes/go-controller/pkg/libovsdb/ops`
-> **Purpose**: Idempotent OVSDB operation builders for integration testing
+> **Package**: `github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/libovsdb/ops`
+> **Purpose**: OVSDB operation builders used by the controllers and their tests
 > **Pattern**: Build ops → Transact → Validate
 
 ---
 
 ## Overview
 
-The **libovsdb ops package** provides high-level operation builders for interacting with OVSDB. These are essential for integration testing as they abstract the complexity of low-level OVSDB operations.
+The **libovsdb ops package** provides high-level operation builders for interacting with OVSDB. Controllers use them to write to the OVN Northbound and Southbound databases; tests use them, together with the [OVSDB test harness](../unit/ovsdb-harness.md), to prepare and inspect database state.
 
 **Key Concepts**:
 - **Operations** (`ovsdb.Operation`) - Low-level OVSDB commands (Insert, Update, Delete, Mutate)
-- **Ops Builders** (`*Ops` functions) - High-level functions that build operation lists
+- **Ops Builders** (`*Ops` functions) - Functions that append operations to a list and return it
 - **Transact** (`TransactAndCheck`) - Execute operations against NBDB/SBDB
-- **Idempotent** - Operations can be safely retried
+- **Convenience wrappers** - Functions without the `Ops` suffix build the operations and transact them in one call
 
 **Package Location**: `go-controller/pkg/libovsdb/ops/`
+
+In the snippets below, `libovsdbops` is the usual import alias of this package and `libovsdbtest` the alias of `go-controller/pkg/testing/libovsdb`.
 
 ---
 
 ## Architecture
 
 ### Two-Phase Pattern
-
-All OVSDB interactions follow this pattern:
 
 ```
 Phase 1: Build Operations          Phase 2: Execute Transaction
@@ -40,20 +39,22 @@ Phase 1: Build Operations          Phase 2: Execute Transaction
 
 **Why separate build and execute?**
 1. **Composability**: Combine multiple ops before transaction
-2. **Testability**: Can test op building without NBDB
+2. **Atomicity**: Related changes are committed in a single transaction
 3. **Efficiency**: Batch multiple changes in single transaction
-4. **Idempotency**: Easier to retry failed transactions
+
+The builders need a connected client: they look up existing rows in the client cache to decide between insert and update.
 
 ### Example Flow
 
 ```go
 // Phase 1: Build operations
+sw := &nbdb.LogicalSwitch{Name: "node1"}
 lsp := &nbdb.LogicalSwitchPort{
-    Name: "pod1",
+    Name:      "namespace1_pod1",
     Addresses: []string{"0a:58:0a:80:00:02 10.128.0.2"},
 }
 
-ops, err := libovsdbops.CreateOrUpdateLogicalSwitchPortOps(nbClient, nil, lsp)
+ops, err := libovsdbops.CreateOrUpdateLogicalSwitchPortsAndSwitchOps(nbClient, nil, sw, lsp)
 if err != nil {
     return err
 }
@@ -74,35 +75,27 @@ if err != nil {
 Most common pattern - creates if not exists, updates if exists:
 
 ```go
-// Load Balancer
-func CreateOrUpdateLoadBalancersOps(
-    nbClient libovsdbclient.Client,
-    ops []ovsdb.Operation,  // Existing ops to append to (pass nil for new)
-    lbs ...*nbdb.LoadBalancer,
-) ([]ovsdb.Operation, error)
+// Load Balancer (go-controller/pkg/libovsdb/ops/loadbalancer.go)
+func CreateOrUpdateLoadBalancersOps(nbClient libovsdbclient.Client, ops []ovsdb.Operation, lbs ...*nbdb.LoadBalancer) ([]ovsdb.Operation, error)
 
-// Logical Switch Port
-func CreateOrUpdateLogicalSwitchPortOps(
-    nbClient libovsdbclient.Client,
-    ops []ovsdb.Operation,
-    lsp *nbdb.LogicalSwitchPort,
-) ([]ovsdb.Operation, error)
+// Logical Switch Ports, added to a switch that is created if missing
+// (go-controller/pkg/libovsdb/ops/switch.go)
+func CreateOrUpdateLogicalSwitchPortsAndSwitchOps(nbClient libovsdbclient.Client, ops []ovsdb.Operation, sw *nbdb.LogicalSwitch, lsps ...*nbdb.LogicalSwitchPort) ([]ovsdb.Operation, error)
 
-// ACL
-func CreateOrUpdateACLsOps(
-    nbClient libovsdbclient.Client,
-    ops []ovsdb.Operation,
-    acls ...*nbdb.ACL,
-) ([]ovsdb.Operation, error)
+// ACL (go-controller/pkg/libovsdb/ops/acl.go)
+func CreateOrUpdateACLsOps(nbClient libovsdbclient.Client, ops []ovsdb.Operation, samplingConfig *SamplingConfig, acls ...*nbdb.ACL) ([]ovsdb.Operation, error)
 ```
+
+The `ops` argument is the list to append to; pass `nil` to start a new list.
 
 **Usage Example**:
 
 ```go
 It("should create load balancer", func() {
+    protocol := nbdb.LoadBalancerProtocolTCP
     lb := &nbdb.LoadBalancer{
-        Name: "Service_default/foo_TCP",
-        Protocol: &nbdb.LoadBalancerProtocolTCP,
+        Name:     "lb1",
+        Protocol: &protocol,
         Vips: map[string]string{
             "192.168.1.1:80": "10.128.0.2:8080",
         },
@@ -115,9 +108,7 @@ It("should create load balancer", func() {
     Expect(err).NotTo(HaveOccurred())
 
     // Validate
-    retrieved, err := libovsdbops.GetLoadBalancer(nbClient, lb.Name)
-    Expect(err).NotTo(HaveOccurred())
-    Expect(retrieved.Vips).To(HaveKeyWithValue("192.168.1.1:80", "10.128.0.2:8080"))
+    Eventually(nbClient).Should(libovsdbtest.HaveDataIgnoringUUIDs(lb))
 })
 ```
 
@@ -126,29 +117,18 @@ It("should create load balancer", func() {
 Delete specific OVSDB objects:
 
 ```go
-func DeleteLoadBalancersOps(
-    nbClient libovsdbclient.Client,
-    ops []ovsdb.Operation,
-    lbs ...*nbdb.LoadBalancer,
-) ([]ovsdb.Operation, error)
+func DeleteLoadBalancersOps(nbClient libovsdbclient.Client, ops []ovsdb.Operation, lbs ...*nbdb.LoadBalancer) ([]ovsdb.Operation, error)
 
-func DeleteACLsOps(
-    nbClient libovsdbclient.Client,
-    ops []ovsdb.Operation,
-    acls ...*nbdb.ACL,
-) ([]ovsdb.Operation, error)
+// Deletes the ports and removes them from the switch
+func DeleteLogicalSwitchPortsOps(nbClient libovsdbclient.Client, ops []ovsdb.Operation, sw *nbdb.LogicalSwitch, lsps ...*nbdb.LogicalSwitchPort) ([]ovsdb.Operation, error)
 ```
 
 **Usage Example**:
 
 ```go
 It("should delete load balancer", func() {
-    // First create
-    lb := &nbdb.LoadBalancer{Name: "Service_default/foo_TCP"}
-    ops, _ := libovsdbops.CreateOrUpdateLoadBalancersOps(nbClient, nil, lb)
-    libovsdbops.TransactAndCheck(nbClient, ops)
+    // lb exists in the initial data of the harness
 
-    // Then delete
     ops, err := libovsdbops.DeleteLoadBalancersOps(nbClient, nil, lb)
     Expect(err).NotTo(HaveOccurred())
 
@@ -156,53 +136,42 @@ It("should delete load balancer", func() {
     Expect(err).NotTo(HaveOccurred())
 
     // Validate deletion
-    Eventually(func() bool {
-        _, err := libovsdbops.GetLoadBalancer(nbClient, lb.Name)
-        return err != nil  // Should not exist
-    }).Should(BeTrue())
+    Eventually(nbClient).Should(libovsdbtest.HaveEmptyData())
 })
 ```
 
 ### List and Get Operations
 
-Query OVSDB cache:
+Query the client cache:
 
 ```go
 // List all
 func ListLoadBalancers(nbClient libovsdbclient.Client) ([]*nbdb.LoadBalancer, error)
-func ListACLs(nbClient libovsdbclient.Client) ([]*nbdb.ACL, error)
 
-// Get by name
-func GetLoadBalancer(nbClient libovsdbclient.Client, name string) (*nbdb.LoadBalancer, error)
-func GetLogicalSwitchPort(nbClient libovsdbclient.Client, name string) (*nbdb.LogicalSwitchPort, error)
+// Get by index: the model passed in carries the index fields (for example Name)
+func GetLogicalSwitch(nbClient libovsdbclient.Client, sw *nbdb.LogicalSwitch) (*nbdb.LogicalSwitch, error)
+func GetLogicalSwitchPort(nbClient libovsdbclient.Client, lsp *nbdb.LogicalSwitchPort) (*nbdb.LogicalSwitchPort, error)
 
 // Find with predicate
-func FindLoadBalancersWithPredicate(
-    nbClient libovsdbclient.Client,
-    p loadBalancerPredicate,
-) ([]*nbdb.LoadBalancer, error)
+func FindLoadBalancersWithPredicate(nbClient libovsdbclient.Client, p loadBalancerPredicate) ([]*nbdb.LoadBalancer, error)
+func FindACLsWithPredicate(nbClient libovsdbclient.Client, p aclPredicate) ([]*nbdb.ACL, error)
 ```
 
 **Usage Example**:
 
 ```go
-It("should list all load balancers", func() {
-    // Create multiple LBs
-    lb1 := &nbdb.LoadBalancer{Name: "lb1"}
-    lb2 := &nbdb.LoadBalancer{Name: "lb2"}
+// Get specific
+sw, err := libovsdbops.GetLogicalSwitch(nbClient, &nbdb.LogicalSwitch{Name: "node1"})
+Expect(err).NotTo(HaveOccurred())
+Expect(sw.Name).To(Equal("node1"))
 
-    ops, _ := libovsdbops.CreateOrUpdateLoadBalancersOps(nbClient, nil, lb1, lb2)
-    libovsdbops.TransactAndCheck(nbClient, ops)
+// A lookup of a row that does not exist returns libovsdbclient.ErrNotFound
+_, err = libovsdbops.GetLogicalSwitch(nbClient, &nbdb.LogicalSwitch{Name: "missing"})
+Expect(err).To(MatchError(libovsdbclient.ErrNotFound))
 
-    // List all
-    lbs, err := libovsdbops.ListLoadBalancers(nbClient)
-    Expect(err).NotTo(HaveOccurred())
-    Expect(lbs).To(HaveLen(2))
-
-    // Get specific
-    lb, err := libovsdbops.GetLoadBalancer(nbClient, "lb1")
-    Expect(err).NotTo(HaveOccurred())
-    Expect(lb.Name).To(Equal("lb1"))
+// Find with predicate
+lbs, err := libovsdbops.FindLoadBalancersWithPredicate(nbClient, func(lb *nbdb.LoadBalancer) bool {
+    return lb.ExternalIDs["owner"] == "test"
 })
 ```
 
@@ -212,83 +181,33 @@ It("should list all load balancers", func() {
 
 ### Batching Multiple Operations
 
-Combine multiple ops in single transaction:
+Combine multiple ops in single transaction by passing the list from one builder to the next:
 
 ```go
-It("should create switch with ports in single transaction", func() {
-    ls := &nbdb.LogicalSwitch{Name: "node1"}
+It("should create switch with ports and a load balancer in single transaction", func() {
+    sw := &nbdb.LogicalSwitch{Name: "node1"}
     lsp1 := &nbdb.LogicalSwitchPort{Name: "pod1"}
     lsp2 := &nbdb.LogicalSwitchPort{Name: "pod2"}
+    lb := &nbdb.LoadBalancer{Name: "lb1"}
 
     // Build ops list
     var ops []ovsdb.Operation
 
-    ops, err := libovsdbops.CreateOrUpdateLogicalSwitchOps(nbClient, ops, ls)
+    ops, err := libovsdbops.CreateOrUpdateLogicalSwitchPortsAndSwitchOps(nbClient, ops, sw, lsp1, lsp2)
     Expect(err).NotTo(HaveOccurred())
 
-    ops, err = libovsdbops.CreateOrUpdateLogicalSwitchPortOps(nbClient, ops, lsp1)
-    Expect(err).NotTo(HaveOccurred())
-
-    ops, err = libovsdbops.CreateOrUpdateLogicalSwitchPortOps(nbClient, ops, lsp2)
+    ops, err = libovsdbops.CreateOrUpdateLoadBalancersOps(nbClient, ops, lb)
     Expect(err).NotTo(HaveOccurred())
 
     // Single transaction
     _, err = libovsdbops.TransactAndCheck(nbClient, ops)
     Expect(err).NotTo(HaveOccurred())
-
-    // Validate all created
-    lsCheck, _ := libovsdbops.GetLogicalSwitch(nbClient, "node1")
-    Expect(lsCheck).NotTo(BeNil())
-
-    lsp1Check, _ := libovsdbops.GetLogicalSwitchPort(nbClient, "pod1")
-    Expect(lsp1Check).NotTo(BeNil())
-
-    lsp2Check, _ := libovsdbops.GetLogicalSwitchPort(nbClient, "pod2")
-    Expect(lsp2Check).NotTo(BeNil())
 })
 ```
 
 ### Cross-Resource Operations
 
-Create objects with references:
-
-```go
-It("should link LSP to LogicalSwitch", func() {
-    ls := &nbdb.LogicalSwitch{
-        UUID: "ls-uuid",
-        Name: "node1",
-    }
-
-    lsp := &nbdb.LogicalSwitchPort{
-        UUID: "lsp-uuid",
-        Name: "pod1",
-    }
-
-    // Build ops
-    var ops []ovsdb.Operation
-
-    // Create switch
-    ops, err := libovsdbops.CreateOrUpdateLogicalSwitchOps(nbClient, ops, ls)
-    Expect(err).NotTo(HaveOccurred())
-
-    // Create port
-    ops, err = libovsdbops.CreateOrUpdateLogicalSwitchPortOps(nbClient, ops, lsp)
-    Expect(err).NotTo(HaveOccurred())
-
-    // Add port to switch
-    ls.Ports = []string{lsp.UUID}
-    ops, err = libovsdbops.AddPortsToSwitchOps(nbClient, ops, ls, lsp)
-    Expect(err).NotTo(HaveOccurred())
-
-    // Execute
-    _, err = libovsdbops.TransactAndCheck(nbClient, ops)
-    Expect(err).NotTo(HaveOccurred())
-
-    // Validate link
-    lsCheck, _ := libovsdbops.GetLogicalSwitch(nbClient, "node1")
-    Expect(lsCheck.Ports).To(ContainElement(lsp.UUID))
-})
-```
+Builders that take a parent object also maintain the reference from the parent. `CreateOrUpdateLogicalSwitchPortsAndSwitchOps` above inserts the ports and adds them to the `ports` column of the switch in the same transaction; `AddLoadBalancersToLogicalSwitchOps` and `AddACLsToLogicalSwitchOps` do the same for load balancers and ACLs.
 
 ---
 
@@ -296,61 +215,28 @@ It("should link LSP to LogicalSwitch", func() {
 
 ### Overview
 
-`TransactAndCheck` is the core function that executes operations:
+`TransactAndCheck` is the core function that executes operations (`go-controller/pkg/libovsdb/ops/transact.go`):
 
 ```go
-func TransactAndCheck(
-    c client.Client,
-    ops []ovsdb.Operation,
-) ([]ovsdb.OperationResult, error)
+func TransactAndCheck(c client.Client, ops []ovsdb.Operation) ([]ovsdb.OperationResult, error)
 ```
 
 **What it does**:
-1. Executes operations with timeout (`config.Default.OVSDBTxnTimeout`)
-2. Retries on `ErrNotConnected` (client disconnected)
-3. Validates results using `ovsdb.CheckOperationResults`
-4. Returns error if any operation failed
+1. Returns immediately when `ops` is empty
+2. Executes operations with timeout (`config.Default.OVSDBTxnTimeout`)
+3. Retries on `ErrNotConnected` (client disconnected)
+4. Validates results using `ovsdb.CheckOperationResults`
+5. Returns error if any operation failed
 
-### Usage in Tests
-
-```go
-It("should handle transaction errors", func() {
-    // Try to update non-existent object
-    lb := &nbdb.LoadBalancer{
-        UUID: "non-existent-uuid",
-        Name: "fake-lb",
-    }
-
-    ops, err := libovsdbops.CreateOrUpdateLoadBalancersOps(nbClient, nil, lb)
-    Expect(err).NotTo(HaveOccurred())
-
-    // Should fail
-    _, err = libovsdbops.TransactAndCheck(nbClient, ops)
-    Expect(err).To(HaveOccurred())
-})
-```
+`TransactAndCheckWithContext` is the variant that also honors cancellation of a caller context.
 
 ### TransactAndCheckAndSetUUIDs
 
-Sets UUIDs on models after insert:
-
 ```go
-It("should set UUID after insert", func() {
-    lb := &nbdb.LoadBalancer{
-        UUID: libovsdbops.BuildNamedUUID(),  // Named UUID
-        Name: "Service_default/foo_TCP",
-    }
-
-    ops, _ := libovsdbops.CreateOrUpdateLoadBalancersOps(nbClient, nil, lb)
-
-    // UUID will be set on lb after transaction
-    _, err := libovsdbops.TransactAndCheckAndSetUUIDs(nbClient, lb, ops)
-    Expect(err).NotTo(HaveOccurred())
-
-    // lb.UUID now contains real UUID (not named UUID)
-    Expect(lb.UUID).NotTo(HavePrefix("_uuid"))
-})
+func TransactAndCheckAndSetUUIDs(client client.Client, models interface{}, ops []ovsdb.Operation) ([]ovsdb.OperationResult, error)
 ```
+
+Transacts like `TransactAndCheck` and then replaces the named UUID of each inserted model passed in `models` with the real UUID assigned by the server. Controllers use it when they need the UUID of a row they just created, for example the logical switch port of a pod.
 
 ---
 
@@ -362,118 +248,65 @@ Safe to call multiple times:
 
 ```go
 It("should be idempotent", func() {
+    sw := &nbdb.LogicalSwitch{Name: "node1"}
     lsp := &nbdb.LogicalSwitchPort{
-        Name: "pod1",
+        Name:      "pod1",
         Addresses: []string{"0a:58:0a:80:00:02 10.128.0.2"},
     }
 
     // First call - creates
-    ops, _ := libovsdbops.CreateOrUpdateLogicalSwitchPortOps(nbClient, nil, lsp)
-    _, err := libovsdbops.TransactAndCheck(nbClient, ops)
+    err := libovsdbops.CreateOrUpdateLogicalSwitchPortsOnSwitch(nbClient, sw, lsp)
     Expect(err).NotTo(HaveOccurred())
 
     // Second call - updates (no error)
     lsp.Addresses = []string{"0a:58:0a:80:00:03 10.128.0.3"}
-    ops, _ = libovsdbops.CreateOrUpdateLogicalSwitchPortOps(nbClient, nil, lsp)
-    _, err = libovsdbops.TransactAndCheck(nbClient, ops)
+    err = libovsdbops.CreateOrUpdateLogicalSwitchPortsOnSwitch(nbClient, sw, lsp)
     Expect(err).NotTo(HaveOccurred())
 
     // Verify update
-    retrieved, _ := libovsdbops.GetLogicalSwitchPort(nbClient, "pod1")
+    retrieved, err := libovsdbops.GetLogicalSwitchPort(nbClient, &nbdb.LogicalSwitchPort{Name: "pod1"})
+    Expect(err).NotTo(HaveOccurred())
     Expect(retrieved.Addresses).To(Equal(lsp.Addresses))
 })
 ```
 
-### Pattern 2: Conditional Operations
+`CreateOrUpdateLogicalSwitchPortsOnSwitch` requires the switch to exist; the harness in this example was started with `node1` in its initial data.
 
-Only execute if precondition met:
+### Pattern 2: Bulk Operations
 
-```go
-It("should only update if exists", func() {
-    lb := &nbdb.LoadBalancer{Name: "Service_default/foo_TCP"}
-
-    // Try to update non-existent LB
-    ops, err := libovsdbops.CreateOrUpdateLoadBalancersOps(nbClient, nil, lb)
-    Expect(err).NotTo(HaveOccurred())
-
-    // This will create it (CreateOrUpdate pattern)
-    _, err = libovsdbops.TransactAndCheck(nbClient, ops)
-    Expect(err).NotTo(HaveOccurred())
-
-    // Now exists
-    retrieved, _ := libovsdbops.GetLoadBalancer(nbClient, lb.Name)
-    Expect(retrieved).NotTo(BeNil())
-})
-```
-
-### Pattern 3: Bulk Operations
-
-Process multiple objects efficiently:
+The variadic builders process multiple objects in one call:
 
 ```go
-It("should create multiple ACLs in one transaction", func() {
-    acls := []*nbdb.ACL{
-        {
-            UUID: libovsdbops.BuildNamedUUID(),
-            Direction: nbdb.ACLDirectionToLport,
-            Match: "inport == @default_pod1",
-            Action: nbdb.ACLActionAllowRelated,
-            Priority: 1000,
-        },
-        {
-            UUID: libovsdbops.BuildNamedUUID(),
-            Direction: nbdb.ACLDirectionFromLport,
-            Match: "outport == @default_pod1",
-            Action: nbdb.ACLActionAllowRelated,
-            Priority: 1000,
-        },
-    }
+ops, err := libovsdbops.CreateOrUpdateLoadBalancersOps(nbClient, nil, lb1, lb2, lb3)
+Expect(err).NotTo(HaveOccurred())
 
-    // Single ops call for all ACLs
-    ops, err := libovsdbops.CreateOrUpdateACLsOps(nbClient, nil, acls...)
-    Expect(err).NotTo(HaveOccurred())
+_, err = libovsdbops.TransactAndCheck(nbClient, ops)
+Expect(err).NotTo(HaveOccurred())
 
-    _, err = libovsdbops.TransactAndCheck(nbClient, ops)
-    Expect(err).NotTo(HaveOccurred())
-
-    // Validate both created
-    allACLs, _ := libovsdbops.ListACLs(nbClient)
-    Expect(allACLs).To(HaveLen(2))
-})
+lbs, err := libovsdbops.ListLoadBalancers(nbClient)
+Expect(err).NotTo(HaveOccurred())
+Expect(lbs).To(HaveLen(3))
 ```
 
-### Pattern 4: Delete with Cleanup
+### Pattern 3: Delete with Cleanup
 
 Remove object and references:
 
 ```go
 It("should remove LSP from switch when deleting", func() {
-    ls := &nbdb.LogicalSwitch{
-        UUID: "ls-uuid",
-        Name: "node1",
-    }
-    lsp := &nbdb.LogicalSwitchPort{
-        UUID: "lsp-uuid",
-        Name: "pod1",
-    }
+    // sw "node1" with port lsp exists in the initial data of the harness
 
-    // Create switch and port
-    var ops []ovsdb.Operation
-    ops, _ = libovsdbops.CreateOrUpdateLogicalSwitchOps(nbClient, ops, ls)
-    ops, _ = libovsdbops.CreateOrUpdateLogicalSwitchPortOps(nbClient, ops, lsp)
-    ops, _ = libovsdbops.AddPortsToSwitchOps(nbClient, ops, ls, lsp)
-    libovsdbops.TransactAndCheck(nbClient, ops)
-
-    // Delete port (also removes from switch)
-    ops, err := libovsdbops.DeleteLogicalSwitchPortOps(nbClient, nil, lsp)
+    // Delete port (also removes it from the switch)
+    ops, err := libovsdbops.DeleteLogicalSwitchPortsOps(nbClient, nil, sw, lsp)
     Expect(err).NotTo(HaveOccurred())
 
     _, err = libovsdbops.TransactAndCheck(nbClient, ops)
     Expect(err).NotTo(HaveOccurred())
 
     // Validate removal from switch
-    lsCheck, _ := libovsdbops.GetLogicalSwitch(nbClient, "node1")
-    Expect(lsCheck.Ports).NotTo(ContainElement(lsp.UUID))
+    Eventually(nbClient).Should(libovsdbtest.HaveData(
+        &nbdb.LogicalSwitch{UUID: "node1-UUID", Name: "node1"},
+    ))
 })
 ```
 
@@ -481,54 +314,40 @@ It("should remove LSP from switch when deleting", func() {
 
 ## Testing libovsdb Operations
 
-### Unit Testing Operation Building
-
-Test operation construction without NBDB:
+The tests of the ops package itself (`go-controller/pkg/libovsdb/ops/*_test.go`) are table-driven Go tests. Each case starts a harness with an initial database, calls the function under test and compares the resulting database with the expected one. Abbreviated from `go-controller/pkg/libovsdb/ops/switch_test.go`:
 
 ```go
-It("should build correct insert operation", func() {
-    // No NBDB client needed for this test
-    lsp := &nbdb.LogicalSwitchPort{
-        Name: "pod1",
-        Addresses: []string{"0a:58:0a:80:00:02 10.128.0.2"},
+func TestRemoveACLsFromSwitches(t *testing.T) {
+    // ...
+    tests := []struct {
+        desc         string
+        expectErr    bool
+        initialNbdb  libovsdbtest.TestSetup
+        expectedNbdb libovsdbtest.TestSetup
+    }{
+        // ...
     }
+    for _, tt := range tests {
+        t.Run(tt.desc, func(t *testing.T) {
+            nbClient, cleanup, err := libovsdbtest.NewNBTestHarness(tt.initialNbdb, nil)
+            if err != nil {
+                t.Fatalf("test: \"%s\" failed to set up test harness: %v", tt.desc, err)
+            }
+            t.Cleanup(cleanup.Cleanup)
 
-    // Create mock client (or use nil for ops-only testing)
-    ops, err := buildLogicalSwitchPortOps(lsp)  // Hypothetical helper
+            // ...
+            p := func(*nbdb.LogicalSwitch) bool { return true }
+            err = RemoveACLsFromLogicalSwitchesWithPredicate(nbClient, p, ACLs...)
+            if err != nil && !tt.expectErr {
+                t.Fatal(fmt.Errorf("RemoveACLFromNodeSwitches() error = %v", err))
+            }
 
-    Expect(err).NotTo(HaveOccurred())
-    Expect(ops).To(HaveLen(1))
-    Expect(ops[0].Op).To(Equal(ovsdb.OperationInsert))
-    Expect(ops[0].Table).To(Equal("Logical_Switch_Port"))
-    Expect(ops[0].Row).To(HaveKey("name"))
-})
-```
-
-### Integration Testing with OVSDB Harness
-
-Test complete flow:
-
-```go
-It("should execute operations against NBDB", func() {
-    dbSetup := libovsdbtest.TestSetup{NBData: []libovsdbtest.TestData{}}
-    nbClient, cleanup, _ := libovsdbtest.NewNBTestHarness(dbSetup, nil)
-    defer cleanup.Cleanup()
-
-    // Build and execute
-    lsp := &nbdb.LogicalSwitchPort{
-        Name: "pod1",
-        Addresses: []string{"0a:58:0a:80:00:02 10.128.0.2"},
+            matcher := libovsdbtest.HaveData(tt.expectedNbdb.NBData)
+            success, err := matcher.Match(nbClient)
+            // ...
+        })
     }
-
-    ops, err := libovsdbops.CreateOrUpdateLogicalSwitchPortOps(nbClient, nil, lsp)
-    Expect(err).NotTo(HaveOccurred())
-
-    _, err = libovsdbops.TransactAndCheck(nbClient, ops)
-    Expect(err).NotTo(HaveOccurred())
-
-    // Validate using harness matcher
-    Expect(nbClient).To(libovsdbtest.HaveDataIgnoringUUIDs(lsp))
-})
+}
 ```
 
 ---
@@ -555,94 +374,62 @@ Expect(err).NotTo(HaveOccurred())
 ### ❌ Mistake 2: Multiple Transactions Instead of Batching
 
 ```go
-// Bad: Multiple transactions
-ops1, _ := libovsdbops.CreateOrUpdateLogicalSwitchOps(nbClient, nil, ls)
+// Bad: two transactions for changes that belong together
+ops1, _ := libovsdbops.CreateOrUpdateLoadBalancersOps(nbClient, nil, lb)
 libovsdbops.TransactAndCheck(nbClient, ops1)
 
-ops2, _ := libovsdbops.CreateOrUpdateLogicalSwitchPortOps(nbClient, nil, lsp)
+ops2, _ := libovsdbops.AddLoadBalancersToLogicalSwitchOps(nbClient, nil, sw, lb)
 libovsdbops.TransactAndCheck(nbClient, ops2)
 ```
 
 **Fix**: Batch operations:
 ```go
 var ops []ovsdb.Operation
-ops, _ = libovsdbops.CreateOrUpdateLogicalSwitchOps(nbClient, ops, ls)
-ops, _ = libovsdbops.CreateOrUpdateLogicalSwitchPortOps(nbClient, ops, lsp)
-libovsdbops.TransactAndCheck(nbClient, ops)
+ops, err := libovsdbops.CreateOrUpdateLoadBalancersOps(nbClient, ops, lb)
+// ...
+ops, err = libovsdbops.AddLoadBalancersToLogicalSwitchOps(nbClient, ops, sw, lb)
+// ...
+_, err = libovsdbops.TransactAndCheck(nbClient, ops)
 ```
 
-### ❌ Mistake 3: Not Using Eventually for Async
+### ❌ Mistake 3: Not Using Eventually
+
+A controller reconciles asynchronously, and the client cache is updated asynchronously after a transaction. Assert on the database with `Eventually`:
 
 ```go
-// Bad: Immediate check after K8s resource creation
-createService(...)
-lbs, _ := libovsdbops.ListLoadBalancers(nbClient)
-Expect(lbs).To(HaveLen(1))  // Race condition!
-```
-
-**Fix**: Use Eventually:
-```go
-createService(...)
-Eventually(func() int {
-    lbs, _ := libovsdbops.ListLoadBalancers(nbClient)
-    return len(lbs)
-}).Should(Equal(1))
+Eventually(nbClient).Should(libovsdbtest.HaveData(expectedDatabaseState))
 ```
 
 ---
 
 ## Best Practices
 
-### 1. Build Ops, Then Execute
+### 1. Validate the Whole Database
+
+Prefer the harness matchers over reading single rows: `HaveData` fails on unexpected leftovers as well as on missing rows.
 
 ```go
-// ✅ Good: Separate build and execute
-ops, err := buildOps(...)
-Expect(err).NotTo(HaveOccurred())
-
-_, err = libovsdbops.TransactAndCheck(nbClient, ops)
-Expect(err).NotTo(HaveOccurred())
-
-// ❌ Bad: Inline everything
-_, err := libovsdbops.TransactAndCheck(nbClient, buildOps(...))
+Eventually(nbClient).Should(libovsdbtest.HaveData(expectedDatabaseState))
 ```
 
-### 2. Validate After Transaction
-
-```go
-// ✅ Good: Explicit validation
-ops, _ := libovsdbops.CreateOrUpdateLoadBalancersOps(nbClient, nil, lb)
-_, err := libovsdbops.TransactAndCheck(nbClient, ops)
-Expect(err).NotTo(HaveOccurred())
-
-retrieved, err := libovsdbops.GetLoadBalancer(nbClient, lb.Name)
-Expect(err).NotTo(HaveOccurred())
-Expect(retrieved.Vips).To(HaveLen(1))
-
-// ❌ Bad: No validation
-libovsdbops.TransactAndCheck(nbClient, ops)
-// Did it work? Who knows!
-```
-
-### 3. Use Type-Safe Builders
+### 2. Use the Builder Functions for Models
 
 ```go
 // ✅ Good: Use builder functions
 lb := libovsdbops.BuildLoadBalancer(
-    "Service_default/foo_TCP",
+    "lb1",
     nbdb.LoadBalancerProtocolTCP,
     nil,  // selection fields
     map[string]string{"192.168.1.1:80": "10.128.0.2:8080"},
     nil,  // options
-    map[string]string{"owner": "services-controller"},
+    map[string]string{"owner": "test"},
 )
 
-// ❌ Bad: Manual struct construction (error-prone)
+// Manual construction needs a pointer for optional columns
 protocol := nbdb.LoadBalancerProtocolTCP
 lb := &nbdb.LoadBalancer{
-    Name: "Service_default/foo_TCP",
-    Protocol: &protocol,  // Easy to forget pointer
-    Vips: map[string]string{...},
+    Name:     "lb1",
+    Protocol: &protocol,
 }
 ```
 
@@ -652,32 +439,19 @@ lb := &nbdb.LoadBalancer{
 
 | Pattern | Use When | Example |
 |---------|----------|---------|
-| `CreateOrUpdateOps` | Creating/updating resources | Service → LoadBalancer |
-| `DeleteOps` | Removing resources | Service deletion → Delete LB |
-| `List` / `Get` | Querying cache | Validation in tests |
+| `CreateOrUpdate*Ops` | Creating/updating resources | `CreateOrUpdateLoadBalancersOps` |
+| `Delete*Ops` | Removing resources | `DeleteLoadBalancersOps` |
+| `List*` / `Get*` / `Find*WithPredicate` | Querying cache | `GetLogicalSwitch` |
 | Batching ops | Multiple related changes | Create switch + ports |
-| `TransactAndCheck` | Executing operations | All tests |
-
-**Key Takeaways**:
-- ✅ Always build ops before executing
-- ✅ Batch related operations
-- ✅ Validate after transactions
-- ✅ Use Eventually for async operations
-- ✅ Check all errors
+| `TransactAndCheck` | Executing operations | All builders |
 
 ---
 
 ## See Also
 
-- [Integration Testing Overview](index.md) - Integration test patterns
+- [Integration Testing Overview](index.md) - Controller tests against the OVSDB harness
 - [OVSDB Test Harness](../unit/ovsdb-harness.md) - In-memory NBDB/SBDB
 - [NBDB Schema](https://www.ovn.org/support/dist-docs/ovn-nb.5.html) - OVN Northbound schema
-- [libovsdb Documentation](https://github.com/ovn-org/libovsdb) - Upstream library
+- [libovsdb](https://github.com/ovn-kubernetes/libovsdb) - The library
 
----
-
-## Document Control
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-04-17 | Documentation Team | Initial libovsdb operations documentation (Phase 3, Week 14) |
+<!-- code-validated: d1130b92a 2026-12-01 -->

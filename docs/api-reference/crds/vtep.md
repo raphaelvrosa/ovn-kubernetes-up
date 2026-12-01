@@ -661,16 +661,6 @@ kubectl get vtep -o custom-columns=\
 
 ---
 
-## Performance Metrics
-
-| Metric | Value | Notes |
-|--------|-------|-------|
-| **VTEP creation** | ~2s | CIDR validation + initial setup |
-| **VXLAN encapsulation overhead** | 50 bytes | VXLAN (8) + UDP (8) + IP (20) + Ethernet (14) |
-| **EVPN convergence** | ~5s | BGP route advertisement + tunnel setup |
-
----
-
 ## EVPN vs Geneve
 
 | Feature | EVPN (with VTEP) | Geneve (default) |
@@ -719,4 +709,4 @@ kubectl get vtep -o custom-columns=\
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial VTEP API reference (Phase 5, Week 21) |
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

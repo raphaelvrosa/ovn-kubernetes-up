@@ -7,14 +7,6 @@
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Manages EVPN (Ethernet VPN) infrastructure on each node for BGP-based Layer 2/Layer 3 VXLAN networking. Reconciles VTEP (VXLAN Tunnel Endpoint) custom resources by creating and managing Linux network devices (bridges, VXLANs, SVIs) and OVS ports, and maintains static FDB and neighbor entries for pods on EVPN networks to enable ARP/ND suppression and Type-2 route advertisement via FRR.
@@ -763,22 +755,18 @@ bridge fdb show | grep <pod-mac>
 
 ## Metrics
 
-**Endpoint**: `:9109/metrics` (ovnkube-node metrics server)
+**Endpoint**: the ovnkube-node metrics server (`--metrics-bind-address`, no built-in default; `<node IP>:9410` in the helm deployment)
 
-### EVPN-Specific Metrics
+The EVPN metrics are defined in `go-controller/pkg/metrics/node_bgp.go` and are only registered when scale metrics are enabled (`--metrics-enable-scale`):
 
-Currently, EVPN controller does not expose dedicated Prometheus metrics. Observability relies on:
-
-1. **Kubernetes Events**: Errors recorded via event recorder on VTEP CRs and Pods
-2. **Logs**: Structured logging with verbosity levels (V(5) for debug)
-3. **FDB/Neighbor Table Inspection**: Direct kernel inspection via `ip` and `bridge` commands
-
-**Future Enhancement**: Add Prometheus metrics for:
-- VTEP reconciliation latency
-- FDB entry count per network
-- Neighbor entry count per network
-- VTEP device creation failures
-- Pod controller reconciliation rate
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `ovnkube_node_evpn_vtep_reconcile_duration_seconds` | Histogram | `vtep`, `result` | Time spent reconciling the netlink devices for a VTEP |
+| `ovnkube_node_evpn_networks` | Gauge | `vtep` | EVPN networks this node resolves to a VTEP, as of the last reconcile |
+| `ovnkube_node_evpn_vlans_used` | Gauge | `vtep` | VLAN IDs this node maps on a VTEP's single VXLAN device |
+| `ovnkube_node_evpn_pod_program_duration_seconds` | Histogram | `result` | Time spent programming the FDB and neighbor entries for a single pod on an EVPN network |
+| `ovnkube_node_evpn_pod_entries` | Gauge | | Pods on this node with EVPN FDB entries programmed |
+| `ovnkube_node_evpn_neighbor_entries` | Gauge | | Permanent neighbor entries programmed on this node for pods on EVPN networks |
 
 ---
 
@@ -864,4 +852,4 @@ Currently, EVPN controller does not expose dedicated Prometheus metrics. Observa
 **Status**: Active (Phase 2R New Controller Documentation)  
 **Last Updated**: 2026-06-29
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

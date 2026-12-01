@@ -49,7 +49,9 @@ class E2ETestCatalogGenerator:
 
         # Regex patterns
         self.describe_pattern = re.compile(
-            r'(?:var\s+_\s+=\s+)?(?:ginkgo\.)?Describe(?:TableSubtree)?\s*\(\s*"([^"]+)"(?:\s*,\s*feature\.(\w+))?(?:\s*,\s*feature\.(\w+))?(?:\s*,\s*feature\.(\w+))?',
+            # Only top-level containers start a suite; nested Describe and Context
+            # blocks belong to the suite that encloses them.
+            r'^var\s+_\s+=\s+(?:ginkgo\.)?(?:Describe|Context)(?:TableSubtree)?\s*\(\s*"([^"]+)"(?:\s*,\s*feature\.(\w+))?(?:\s*,\s*feature\.(\w+))?(?:\s*,\s*feature\.(\w+))?',
             re.MULTILINE
         )
         self.it_pattern = re.compile(
@@ -72,9 +74,12 @@ class E2ETestCatalogGenerator:
 
         suites = []
 
-        # Find all Describe blocks
-        for match in self.describe_pattern.finditer(content):
+        # Find all top-level suites. A spec belongs to the last suite that starts
+        # before it, so each suite owns the text up to the next suite.
+        matches = list(self.describe_pattern.finditer(content))
+        for index, match in enumerate(matches):
             suite_name = match.group(1)
+            suite_end = matches[index + 1].start() if index + 1 < len(matches) else len(content)
             line_number = content[:match.start()].count('\n') + 1
 
             # Extract features (filter None values)
@@ -84,24 +89,24 @@ class E2ETestCatalogGenerator:
                 name=suite_name,
                 features=features,
                 line_number=line_number,
-                file=str(file_path.relative_to(self.test_dir.parent))
+                file=str(file_path.relative_to(self.test_dir.parent.parent))
             )
 
-            # Find It() blocks in this file (simplified - assumes same level)
-            for it_match in self.it_pattern.finditer(content):
+            # Find It() blocks inside this suite
+            for it_match in self.it_pattern.finditer(content, match.start(), suite_end):
                 test_name = it_match.group(1)
                 it_line = content[:it_match.start()].count('\n') + 1
 
                 test_case = TestCase(
                     name=test_name,
                     line_number=it_line,
-                    file=str(file_path.relative_to(self.test_dir.parent))
+                    file=str(file_path.relative_to(self.test_dir.parent.parent))
                 )
                 suite.test_cases.append(test_case)
 
             # Find Entry() blocks for table-driven tests
             entries = []
-            for entry_match in self.entry_pattern.finditer(content):
+            for entry_match in self.entry_pattern.finditer(content, match.start(), suite_end):
                 entry_name = entry_match.group(1)
                 entries.append(entry_name)
 
@@ -143,7 +148,7 @@ class E2ETestCatalogGenerator:
         md = []
         md.append("# E2E Test Catalog\n")
         md.append(f"> **Generated**: {self._current_date()}\n")
-        md.append("> **Auto-generated**: Do not edit manually - regenerate with `make e2e-catalog`\n")
+        md.append("> **Auto-generated**: Do not edit manually - regenerate with `python3 docs/scripts/generate-e2e-catalog.py`\n")
         md.append("")
         md.append("---\n")
 
@@ -168,14 +173,14 @@ class E2ETestCatalogGenerator:
 
             for suite in sorted(suites, key=lambda s: s.name):
                 md.append(f"#### {suite.name}\n")
-                md.append(f"- **File**: `{suite.file}:{suite.line_number}`")
+                md.append(f"- **File**: `{suite.file}`")
                 md.append(f"- **Features**: {', '.join(suite.features) if suite.features else 'None'}")
                 md.append(f"- **Test Cases**: {len(suite.test_cases)}\n")
 
                 if suite.test_cases:
                     md.append("**Tests**:")
                     for tc in suite.test_cases[:10]:  # Limit to first 10
-                        md.append(f"- {tc.name} (`{tc.file}:{tc.line_number}`)")
+                        md.append(f"- {tc.name}")
                         if tc.table_entries:
                             md.append(f"  - **Table Entries**: {len(tc.table_entries)}")
 
@@ -209,9 +214,9 @@ class E2ETestCatalogGenerator:
         md.append("---\n")
 
         md.append("## Document Control\n")
-        md.append("| Version | Date | Generator | Changes |")
-        md.append("|---------|------|-----------|---------|")
-        md.append(f"| 1.0 | {self._current_date()} | generate-e2e-catalog.py | Initial catalog (Week 15) |\n")
+        md.append("| Date | Generator |")
+        md.append("|------|-----------|")
+        md.append(f"| {self._current_date()} | generate-e2e-catalog.py |\n")
 
         # Write to file
         output_path.parent.mkdir(parents=True, exist_ok=True)

@@ -1,20 +1,19 @@
 # C3: Node Infrastructure Component Diagram
 
-> **Level**: Component (C3)
-> **Last Updated**: 2026-04-16
-> **Parent Container**: ovs-node pod + node-level components
-> **Description**: Node-level infrastructure components for data plane and local networking
+> **Level**: Component (C3) - the node-level half of `ovnkube-controller` and the host
+> networking it manages
 
----
+This page covers what OVN-Kubernetes configures on the host itself: the CNI server, the
+management port, the external bridge, host routes and nftables. That code lives under
+`go-controller/pkg/node/` and `go-controller/pkg/cni/` and is started by `--init-node`. In the
+default deployment it runs in the same `ovnkube-controller` process as the zone controllers
+described in [C3: OVN Controller](ovn-controller.md).
 
-## Overview
-
-This diagram shows the node-level infrastructure components that enable OVN-Kubernetes networking on each node. These components are separate from the ovnkube-controller (zone controller) and focus on the data plane and low-level networking.
-
-**Key Components**:
-- **ovs-node pod**: OVS data plane (ovs-daemons container)
-- **Node-level managers**: iptables, gateway, network namespaces
-- **Kernel components**: veth pairs, network namespaces, routing tables
+Each controller has its own page under
+[Controllers](../../../controllers/index.md#node-level-controllers-ovnkube-node). The host data
+path itself is described in [Gateway Modes](../../../design/gateway-modes.md),
+[Bridge Flows](../../../design/bridge-flows.md) and [Traffic Flows](../../../design/traffic-flows.md),
+which are authoritative; this page shows which component owns which piece.
 
 ---
 
@@ -22,688 +21,253 @@ This diagram shows the node-level infrastructure components that enable OVN-Kube
 
 ```mermaid
 graph TB
-    subgraph "ovs-node Pod (Per Node)"
-        direction TB
+    Runtime[Container runtime]
+    Plugin[ovn-k8s-cni-overlay<br/>CNI plugin binary]
 
-        subgraph "ovs-daemons Container"
-            OVSVSwitchd[ovs-vswitchd<br/>🔀 Virtual Switch Daemon<br/>Packet forwarding]
-            OVSDBServer[ovsdb-server<br/>💾 OVS Configuration DB<br/>Bridge, port, interface config]
-            KernelModule[OVS Kernel Module<br/>⚡ Fast Path<br/>In-kernel packet processing]
-        end
+    subgraph "ovnkube-controller: node controllers"
+        NCM[NodeControllerManager<br/>process wiring]
+        CNIServer[CNI server]
+        DNNC[Default node network controller]
+        Gateway[Gateway<br/>external bridge, service rules]
+        OFM[OpenFlow manager]
+        MgmtPort[Management port controller]
+        UDNNode[User defined node network controller<br/>one per network]
+        Feature[Feature controllers<br/>see table below]
+        Helpers[Host helpers<br/>routes, ip rules, VRFs,<br/>link addresses, nftables elements]
     end
 
-    subgraph "ovnkube-node Pod Components (Node-Level)"
-        direction TB
-
-        subgraph "Network Configuration Managers"
-            GatewayManager[Gateway Manager<br/>🚪 Gateway Configuration<br/>Shared/Local gateway modes]
-            IPTablesManager[iptables/nftables Manager<br/>🔥 Firewall Rules<br/>NAT, masquerading, port forwarding]
-            RoutingManager[Routing Manager<br/>🗺️ Routing Tables<br/>Policy routing, static routes]
-        end
-
-        subgraph "Interface Managers"
-            VethManager[Veth Manager<br/>🔗 veth Pair Creation<br/>Pod ↔ OVS connectivity]
-            NetNSManager[Network Namespace Manager<br/>📦 Pod netns Configuration<br/>IP, routes, DNS]
-            BridgeManager[Bridge Manager<br/>🌉 br-int Management<br/>OVS bridge setup]
-        end
+    subgraph "Host"
+        BrInt[br-int]
+        BrEx[External bridge]
+        Mp0[ovn-k8s-mp0]
+        NFT[nftables table<br/>inet ovn-kubernetes]
+        Kernel[Routes, ip rules, VRFs]
+        Uplink[Uplink NIC]
+        PodNS[Pod network namespace]
     end
 
-    subgraph "Kernel Networking"
-        direction TB
+    OVNCtrl[ovn-controller]
 
-        NetNS[Network Namespaces<br/>📦 Per-pod isolation<br/>Separate network stacks]
-        VethPairs[veth Pairs<br/>🔗 Virtual Ethernet<br/>Pod ↔ host connectivity]
-        RoutingTable[Routing Tables<br/>🗺️ Kernel routing<br/>Main, local, policy tables]
-        IPTablesRules[iptables/nftables Rules<br/>🔥 Firewall & NAT<br/>DNAT, SNAT, masquerading]
-    end
+    Runtime -->|exec| Plugin
+    Plugin -->|HTTP over Unix socket| CNIServer
+    CNIServer -->|veth, addresses, routes| PodNS
+    CNIServer -->|Port with iface-id| BrInt
 
-    subgraph "Physical Network"
-        direction TB
-        PhysNIC[Physical NIC<br/>🌐 eth0/ens0<br/>Node network connectivity]
-        TunnelEndpoints[GENEVE Tunnel Endpoints<br/>🔀 Inter-node tunnels<br/>Overlay network]
-    end
+    NCM --> DNNC
+    NCM --> UDNNode
+    DNNC --> CNIServer
+    DNNC --> Gateway
+    DNNC --> MgmtPort
+    DNNC --> Feature
+    Gateway --> OFM
+    OFM -->|OpenFlow| BrEx
+    Gateway --> NFT
+    MgmtPort --> Mp0
+    MgmtPort --> NFT
+    Feature --> Helpers
+    UDNNode --> Helpers
+    Helpers --> Kernel
+    Helpers --> NFT
 
-    %% OVS internal flow
-    OVSVSwitchd <-->|Read config| OVSDBServer
-    OVSVSwitchd <-->|Program flows| KernelModule
-
-    %% OVN Controller → OVS
-    OVNController[ovn-controller<br/>From ovnkube-node] -->|OpenFlow| OVSVSwitchd
-    OVNController -.->|Query| OVSDBServer
-
-    %% Gateway Manager
-    GatewayManager -->|Configure bridge ports| BridgeManager
-    GatewayManager -->|Setup routing| RoutingManager
-    GatewayManager -->|Setup NAT rules| IPTablesManager
-
-    %% Pod Setup (CNI)
-    CNIServer[CNI Server<br/>From ovnkube-node] -->|Create veth| VethManager
-    CNIServer -->|Configure netns| NetNSManager
-    CNIServer -->|Add OVS port| BridgeManager
-
-    %% Veth Manager
-    VethManager -->|Create veth pair| VethPairs
-    VethManager -->|Move to netns| NetNS
-
-    %% Network Namespace Manager
-    NetNSManager -->|Create netns| NetNS
-    NetNSManager -->|Set IP address| VethPairs
-    NetNSManager -->|Add routes| RoutingTable
-
-    %% Bridge Manager
-    BridgeManager -->|Add port| OVSDBServer
-    BridgeManager -->|Query ports| OVSDBServer
-
-    %% iptables Manager
-    IPTablesManager -->|Program rules| IPTablesRules
-
-    %% Routing Manager
-    RoutingManager -->|Add routes| RoutingTable
-    RoutingManager -->|Policy routing| RoutingTable
-
-    %% OVS to Kernel
-    KernelModule <-->|Packets| VethPairs
-    KernelModule <-->|Tunnel traffic| TunnelEndpoints
-
-    %% Physical Network
-    TunnelEndpoints <-->|GENEVE/UDP| PhysNIC
-    RoutingTable -->|Forward| PhysNIC
-    IPTablesRules -.->|Filter/NAT| PhysNIC
-
-    %% Styling
-    classDef ovs fill:#FADBD8,stroke:#E74C3C,stroke-width:3px,color:#000
-    classDef manager fill:#FFF4E6,stroke:#F39C12,stroke-width:2px,color:#000
-    classDef kernel fill:#E8F8F5,stroke:#27AE60,stroke-width:2px,color:#000
-    classDef physical fill:#D6EAF8,stroke:#2874A6,stroke-width:2px,color:#000
-    classDef controller fill:#F4ECF7,stroke:#8E44AD,stroke-width:2px,color:#000
-
-    class OVSVSwitchd,OVSDBServer,KernelModule ovs
-    class GatewayManager,IPTablesManager,RoutingManager,VethManager,NetNSManager,BridgeManager manager
-    class NetNS,VethPairs,RoutingTable,IPTablesRules kernel
-    class PhysNIC,TunnelEndpoints physical
-    class OVNController,CNIServer controller
+    OVNCtrl -->|OpenFlow| BrInt
+    Mp0 --- BrInt
+    BrInt ---|patch ports| BrEx
+    BrEx --- Uplink
 ```
+
+---
+
+## Process Wiring
+
+`NodeControllerManager` (`go-controller/pkg/controllermanager/node_controller_manager.go`) is
+created for `--init-node`. It creates the shared host helpers, the
+`DefaultNodeNetworkController` and, through the network manager, one
+`UserDefinedNodeNetworkController` per user-defined network present on the node.
+
+`DefaultNodeNetworkController` (`go-controller/pkg/node/default_node_network_controller.go`)
+does the default network's node setup in two steps:
+
+- `Init()` creates the management port, starts the CNI server (`cni.NewCNIServer()`) and
+  prepares the gateway (`initGatewayPreStart()`).
+- `Start()` finishes the gateway (`initGatewayMainStart()`), starts the node-level feature
+  controllers and writes the CNI configuration file (`config.WriteCNIConfig()`), which is
+  what tells the container runtime that the node's network is ready.
+
+See [Default Node Network Controller](../../../controllers/node/default-node-network-controller.md).
 
 ---
 
 ## Components
 
-### ovs-node Pod
+### CNI server and plugin
 
-#### ovs-vswitchd
+The plugin binary `ovn-k8s-cni-overlay` is a thin client. The container runtime executes it
+and it forwards the request to the CNI server over the Unix socket
+`/var/run/ovn-kubernetes/cni/ovn-cni-server.sock`.
 
-**Purpose**: Virtual switch daemon for packet forwarding
+The server (`go-controller/pkg/cni/cniserver.go`, request handling in
+`go-controller/pkg/cni/cni.go`) handles an ADD as follows:
 
-**Technology**: C
-**Deployment**: 1 per node (DaemonSet, ovs-node pod)
+1. Wait for the pod's `k8s.ovn.org/pod-networks` annotation, written by the zone controller.
+2. `setupInterface()` in `go-controller/pkg/cni/helper_linux.go` creates a veth pair. The pod
+   end gets the interface name requested by the runtime and the MAC address from the
+   annotation; the host end is named after the first 15 characters of the sandbox ID.
+   `setupNetwork()` sets the addresses and routes inside the pod namespace.
+3. `ConfigureOVS()` adds the host end to `br-int` with `external_ids:iface-id` set to the
+   logical port name, so that `ovn-controller` binds it.
+4. Wait until `ovn-controller` sets `external_ids:ovn-installed` on the OVS interface, then
+   return the result.
 
-**Responsibilities**:
-1. **Packet Forwarding**:
-   - Processes packets matching OpenFlow rules
-   - Fast path: Forwards to kernel module for caching
-   - Slow path: Userspace processing for complex flows
+The network namespace and the pod's `/etc/resolv.conf` belong to the container runtime;
+OVN-Kubernetes only configures the interface inside the namespace.
 
-2. **Flow Management**:
-   - Receives OpenFlow rules from ovn-controller
-   - Programs flows into kernel module
-   - Manages flow table cache
+Variants: with `--unprivileged-mode` the server only returns the addresses and the plugin
+does the plumbing itself; for SR-IOV and DPU the pod gets a VF and its representor is added
+to `br-int` instead of a veth (`setupSriovInterface()`). A primary user-defined network adds
+a second interface, `ovn-udn1`, to the pod. See
+[Pod Creation Workflow](../../../design/pod-creation-workflow.md).
 
-3. **Tunnel Management**:
-   - Creates GENEVE tunnel endpoints
-   - Encapsulates/decapsulates tunnel traffic
-   - Maintains tunnel state
+### Management port
 
-4. **Bridge Management**:
-   - Manages OVS bridges (br-int, br-ex if used)
-   - Handles port additions/deletions
-   - Monitors port state
+The management port is the host's own leg into the node's logical switch: the OVS internal
+port `ovn-k8s-mp0` on `br-int`, bound to the logical port `k8s-<node-name>`. Host-networked
+processes reach pods through it, and in local gateway mode pod egress traffic enters the host
+stack through it. `go-controller/pkg/node/managementport/` creates the port, its address and
+routes, and the nftables chain `mgmtport-snat`. Each primary user-defined network gets its own
+management port.
 
-**Key Bridges**:
-- **br-int**: Integration bridge, connects all pod veth pairs and tunnel ports
-- **br-ex**: External bridge (optional, for local gateway mode or physical network access)
+### Gateway
 
-**Configuration**: Stored in ovsdb-server
+`go-controller/pkg/node/gateway_init.go` and `go-controller/pkg/node/gateway_shared_intf.go`
+set up the node's external connectivity for both gateway modes. They:
 
-**Code**: Native OVS component (not ovn-kubernetes)
+- resolve the gateway interface to an OVS external bridge, creating the bridge around the
+  uplink with `util.NicToBridge()` when the interface is not a bridge yet
+  (`go-controller/pkg/node/bridgeconfig/bridgeconfig.go`),
+- publish the gateway configuration in the node's `k8s.ovn.org/l3-gateway-config` annotation,
+  from which the zone controller builds the gateway router `GR_<node-name>`,
+- program the external bridge's OpenFlow table,
+- program the host's service rules in nftables.
 
----
+Local gateway mode adds `initLocalGateway()` (`go-controller/pkg/node/gateway_localnet.go`),
+which installs the masquerade rules for pod traffic that leaves through the host stack.
+`go-controller/pkg/node/gateway_udn.go` repeats the per-network parts for primary
+user-defined networks.
 
-#### ovsdb-server
+How packets traverse these pieces in each mode is described in
+[Gateway Modes](../../../design/gateway-modes.md).
 
-**Purpose**: Store OVS configuration (bridges, ports, interfaces)
+### OpenFlow manager
 
-**Technology**: OVSDB
-**Deployment**: 1 per node (inside ovs-daemons container)
+`go-controller/pkg/node/openflow_manager.go` owns the flows on the external bridge, and on
+additional uplink bridges when they exist. The flows are generated by
+`go-controller/pkg/node/bridgeconfig/bridgeflows.go` and by the node port watcher in
+`go-controller/pkg/node/gateway_shared_intf.go` for per-Service flows, kept in a flow cache
+and re-applied when the bridge changes. `br-int` is not touched here; its flows belong to
+`ovn-controller`. See [Bridge Flows](../../../design/bridge-flows.md).
 
-**Schema**:
-- `Bridge`: OVS bridges (br-int, br-ex)
-- `Port`: Bridge ports (veth, tunnel, internal)
-- `Interface`: Network interfaces (configuration, statistics)
-- `Open_vSwitch`: Global OVS configuration
+### Host helpers
 
-**Managed By**:
-- ovnkube-controller (adds/removes ports)
-- ovn-controller (queries interfaces)
-- ovs-vswitchd (queries configuration)
+Small controllers that own one kind of host state on behalf of the others:
 
-**Access**:
-- Local socket: `/var/run/openvswitch/db.sock`
-- TCP (if enabled): 6640
-
-**Code**: Native OVS component
-
----
-
-#### OVS Kernel Module
-
-**Purpose**: Fast path packet forwarding in kernel space
-
-**Technology**: Linux kernel module
-**Module Name**: `openvswitch.ko`
-
-**Responsibilities**:
-1. **Fast Path Forwarding**:
-   - Caches frequently-used flows
-   - Forwards packets without userspace involvement
-   - 10x-100x faster than userspace
-
-2. **Upcalls**:
-   - Sends first packet of new flow to ovs-vswitchd (upcall)
-   - ovs-vswitchd installs cached flow in kernel
-   - Subsequent packets use cached flow
-
-3. **Tunnel Processing**:
-   - GENEVE encapsulation/decapsulation
-   - Tunnel checksum offload (if hardware supports)
-
-**Performance**: Critical for data plane performance
-
-**Alternative**: DPDK for even higher performance (userspace, bypasses kernel)
+| Helper | Code | Owns |
+|--------|------|------|
+| Route manager | `go-controller/pkg/node/routemanager/` | Kernel routes |
+| IP rule manager | `go-controller/pkg/node/iprulemanager/` | `ip rule` entries |
+| VRF manager | `go-controller/pkg/node/vrfmanager/` | VRF devices |
+| Link manager | `go-controller/pkg/node/linkmanager/` | Addresses on links |
+| Netlink device manager | `go-controller/pkg/node/netlinkdevicemanager/` | Netlink devices (EVPN) |
+| nftables element manager | `go-controller/pkg/node/nftelementmanager/` | Elements of nftables sets and maps |
 
 ---
 
-### Network Configuration Managers
+## What Is Programmed Where
 
-These managers run inside the ovnkube-controller container (part of ovnkube-node pod) but manage node-level networking.
+Which mechanism carries a given function on the host:
 
-#### Gateway Manager
+| Mechanism | Owner | Used for |
+|-----------|-------|----------|
+| OpenFlow on `br-int` | `ovn-controller` | Everything expressed in the OVN logical topology: pod-to-pod, tunnels, ACLs, load balancers, gateway router NAT |
+| OpenFlow on the external bridge | OpenFlow manager | Steering between the uplink, the host and the patch ports to OVN, including per-Service flows for NodePort, external IP and load balancer traffic |
+| nftables | Gateway, management port and feature controllers | Host-side DNAT for services, masquerading, UDN isolation, EgressService and EgressIP on secondary host networks |
+| Kernel routes, ip rules, VRFs | Host helpers | Routes to the cluster and service networks, per-network VRFs, policy routing for EgressIP and EgressService |
 
-**Purpose**: Configure node gateway for pod ↔ external traffic
+### nftables
 
-**Modes**:
+Rules live in the table `inet ovn-kubernetes`
+(`go-controller/pkg/node/nftables/helpers.go`). The main chains:
 
-1. **Shared Gateway Mode** (default):
-   - Single gateway router per node
-   - All pods share the gateway
-   - Gateway router connects to br-int and external network
+| Chains | Created by | Purpose |
+|--------|-----------|---------|
+| `services-prerouting`, `services-output`, `services`, `services-etp`, `services-etp-no-nodeport`, `services-itp` | `initGatewayNFTables()` in `go-controller/pkg/node/gateway_nftables.go`, when NodePort support is enabled | DNAT of NodePort, external IP and load balancer traffic arriving at or originating from the host, with the special cases for `externalTrafficPolicy: Local` and `internalTrafficPolicy: Local`. Entries are kept in maps such as `nodeports-v4` and `external-ips-v4`. |
+| `mgmtport-snat` | `go-controller/pkg/node/managementport/port_linux.go` | SNAT of traffic leaving the host through the management port (comment in code: "OVN SNAT to Management Port") |
+| `ovn-kube-local-gw-masq`, `ovn-kube-pod-subnet-masq`, `ovn-kube-udn-masq` | `go-controller/pkg/node/gateway_nftables.go` | Local gateway mode: masquerade pod traffic that leaves through the host |
+| `udn-isolation`, `udn-service-prerouting`, `udn-service-output`, `udn-service-mark` | `go-controller/pkg/node/udn_isolation.go` and `go-controller/pkg/node/gateway_shared_intf.go` | Isolation of primary user-defined network pods from the host, and marking of UDN service traffic |
+| `no-pmtud` | `go-controller/pkg/node/node_nftables.go` | Blocks path MTU discovery packets from being sent to other cluster nodes |
 
-2. **Local Gateway Mode**:
-   - Still one gateway router per node
-   - Pod egress traffic leaves OVN through the management port and is routed by the host stack
+A second table, `netdev ovn-kubernetes-egressip`, holds the `egressip-drop` chain, which
+blocks ARP and NDP replies for egress IPs on the uplink during graceful shutdown
+(`SetupEgressIPARPBlockNFT()`).
 
-**Responsibilities**:
-1. **Gateway Router Setup**:
-   - Creates gateway router ports in OVN
-   - Configures gateway IP address
-   - Sets up gateway MAC
+### iptables
 
-2. **Bridge Configuration**:
-   - Configures br-int for gateway connectivity
-   - Optionally configures br-ex for physical network
+iptables is no longer used for services or masquerading. What remains in
+`go-controller/pkg/node/gateway_iptables.go`:
 
-3. **Routing**:
-   - Adds routes for pod subnet via gateway
-   - Configures default route for pods
-
-4. **NAT** (for external connectivity):
-   - Configures masquerading for pod → internet traffic
-   - Uses iptables or nftables
-
-**Code**: node side in `go-controller/pkg/node/gateway.go`, `go-controller/pkg/node/gateway_init.go`, `go-controller/pkg/node/gateway_shared_intf.go` and `go-controller/pkg/node/gateway_localnet.go`, with bridge configuration in `go-controller/pkg/node/bridgeconfig/`. The OVN gateway router itself is created by the zone controller in `go-controller/pkg/ovn/gateway.go`.
-
----
-
-#### iptables/nftables Manager
-
-**Purpose**: Manage firewall and NAT rules
-
-**Responsibilities**:
-1. **Masquerading** (SNAT):
-   - Masquerade pod traffic to external networks
-   - Rule: `-A POSTROUTING -s <pod-subnet> -j MASQUERADE`
-
-2. **Service NodePort**:
-   - DNAT traffic to NodePort to Service ClusterIP
-   - Rule: `-A PREROUTING -p tcp --dport <nodeport> -j DNAT --to <clusterip>:<port>`
-
-3. **Hairpin NAT**:
-   - Allow pods to access Services via NodePort on same node
-   - Rule: `-A POSTROUTING -s <pod-ip> -d <pod-ip> -j MASQUERADE`
-
-4. **EgressIP SNAT**:
-   - SNAT pod traffic to EgressIP
-   - Rule: `-A POSTROUTING -s <pod-ip> -j SNAT --to <egressip>`
-
-5. **Gateway Flows**:
-   - Forward traffic between br-int and external network
-
-**Tables Used**:
-- **filter**: Packet filtering
-- **nat**: SNAT, DNAT
-- **mangle**: Packet modification (DSCP marking)
-
-**Code**: `go-controller/pkg/node/gateway_iptables.go`, `go-controller/pkg/node/gateway_nftables.go`, `go-controller/pkg/node/iptables/`, `go-controller/pkg/node/nftables/` (helpers in `go-controller/pkg/util/iptables.go`)
+- Cleanup of the legacy chains `OVN-KUBE-NODEPORT`, `OVN-KUBE-EXTERNALIP`, `OVN-KUBE-ETP`,
+  `OVN-KUBE-ITP` and `OVN-KUBE-SNAT-MGMTPORT`.
+- `filter/FORWARD` accept rules for the cluster, service and masquerade subnets and for the
+  management port. They are installed only when `nodeutil.NeedIPTablesForwardingRules()` is
+  true, that is for IPv6 with global forwarding disabled on a kernel without per-interface
+  IPv6 forwarding, and removed otherwise.
 
 ---
 
-#### Routing Manager
+## Controllers
 
-**Purpose**: Manage kernel routing tables
+| Controller | Purpose |
+|------------|---------|
+| [Default Node Network Controller](../../../controllers/node/default-node-network-controller.md) | Gateway, management port and CNI server for the default network |
+| [User Defined Node Network Controller](../../../controllers/node/userdefinednode-network-controller.md) | Node-side setup for a user-defined network |
+| [EgressIP Node Controller](../../../controllers/node/egressip-node-controller.md) | Addresses, routes and rules for egress IPs hosted on secondary host networks |
+| [EgressService Node Controller](../../../controllers/node/egressservice-node-controller.md) | nftables SNAT and routing rules for EgressService |
+| [APB Route Node Controller](../../../controllers/node/apbroute-node-controller.md) | Conntrack cleanup when external gateways change |
+| [EVPN Node Controller](../../../controllers/node/evpn-node-controller.md), [EVPN Pod Controller](../../../controllers/node/evpn-pod-controller.md) | Bridges, VXLAN devices and neighbour entries for EVPN networks |
+| [Uplink Node Controller](../../../controllers/node/uplink-node-controller.md) | UplinkState for the node's uplinks |
+| [MAC Binding Node Controller](../../../controllers/node/macbinding-node-controller.md) | MAC binding mirroring between gateway routers |
+| [DPU Node Controller](../../../controllers/node/dpu-node-controller.md), [Management Port Device Controller](../../../controllers/node/mgmtportdevice-node-controller.md) | DPU mode only |
+| [Hybrid Overlay Node Controller](../../../controllers/node/hybrid-overlay-node-controller.md) | Hybrid overlay only |
 
-**Responsibilities**:
-1. **Pod Subnet Routes**:
-   - Add route for local pod subnet via br-int
-   - Example: `10.244.1.0/24 dev br-int`
-
-2. **Remote Pod Subnets**:
-   - Add routes for remote node pod subnets via GENEVE tunnels
-   - Handled by OVS, not kernel routing (tunnel encapsulation)
-
-3. **Policy-Based Routing**:
-   - Multiple routing tables for EgressIP, EgressService
-   - ip rule: `from <pod-ip> lookup <table-id>`
-   - ip route: `default via <egressip-node>`
-
-4. **Gateway Routes**:
-   - Default route via gateway router
-   - Service routes via gateway
-
-**Routing Tables**:
-- **main** (table 254): Default routing table
-- **local** (table 255): Local addresses
-- **custom tables**: For policy-based routing (EgressIP, EgressService)
-
-**Code**: `go-controller/pkg/node/routemanager/route_manager.go` (routes), `go-controller/pkg/node/iprulemanager/ip_rule_manager.go` (ip rules), `go-controller/pkg/node/vrfmanager/` (VRFs); EgressIP on secondary host networks uses them from `go-controller/pkg/node/controllers/egressip/`
+The default node network controller also runs the EgressIP health check server that the
+cluster manager probes (`startEgressIPHealthCheckingServer()`), listening on the management
+port address.
 
 ---
 
-### Interface Managers
-
-#### Veth Manager
-
-**Purpose**: Create veth pairs for pod connectivity
-
-**Veth Pair**:
-- **Pod side**: Placed in pod network namespace, named `eth0`
-- **Host side**: Placed in host namespace, named `<pod-id>`, connected to OVS br-int
-
-**Responsibilities**:
-1. **Create Veth Pair**:
-   - `ip link add <host-veth> type veth peer name eth0`
-
-2. **Move Pod Side to Pod Namespace**:
-   - `ip link set eth0 netns <pod-netns>`
-
-3. **Configure Host Side**:
-   - `ip link set <host-veth> up`
-   - Add to OVS bridge: `ovs-vsctl add-port br-int <host-veth>`
-
-4. **Set OVS External IDs**:
-   - `iface-id`: Logical_Switch_Port name (pod-namespace_pod-name)
-   - `iface-id-ver`: Version for idempotency
-
-**Code**: `setupInterface()` and `ConfigureOVS()` in `go-controller/pkg/cni/helper_linux.go` (OVS command helpers in `go-controller/pkg/cni/ovs.go`). This is a set of CNI helper functions, not a manager type.
-
----
-
-#### Network Namespace Manager
-
-**Purpose**: Configure pod network namespace
-
-**Responsibilities**:
-1. **Create Network Namespace**:
-   - `ip netns add <pod-netns>`
-
-2. **Configure Pod Interface** (eth0):
-   - Set IP address: `ip addr add <pod-ip>/24 dev eth0`
-   - Set MTU: `ip link set eth0 mtu 1400`
-   - Bring up: `ip link set eth0 up`
-
-3. **Configure Routes**:
-   - Default route: `ip route add default via <gateway-ip>`
-   - Service routes (if needed): `ip route add <service-cidr> via <gateway-ip>`
-
-4. **Configure DNS**:
-   - Write `/etc/resolv.conf` in pod netns
-   - Typically points to cluster DNS service (CoreDNS)
-
-5. **Configure ARP/ND**:
-   - Add static ARP entry for gateway: `ip neigh add <gateway-ip> lladdr <gateway-mac> dev eth0`
-
-**Code**: `setupNetwork()` in `go-controller/pkg/cni/helper_linux.go`. The namespace itself is created by the container runtime, which also writes the pod's `/etc/resolv.conf`; OVN-Kubernetes only configures the interface, addresses and routes inside it.
-
----
-
-#### Bridge Manager
-
-**Purpose**: Manage OVS bridges (br-int, br-ex)
-
-**Responsibilities**:
-1. **Bridge Creation**:
-   - Create br-int on node startup
-   - Create br-ex (if local gateway mode or physical network integration)
-
-2. **Port Management**:
-   - Add veth host-side to br-int
-   - Add tunnel ports (GENEVE) to br-int
-   - Add physical NIC to br-ex (if used)
-
-3. **Bridge Configuration**:
-   - Set bridge properties (datapath-type, fail-mode)
-   - Configure OpenFlow version
-
-4. **Port Queries**:
-   - List ports on bridge
-   - Get port statistics
-
-**OVS Commands**:
-- `ovs-vsctl add-br br-int`
-- `ovs-vsctl add-port br-int <port>`
-- `ovs-vsctl del-port br-int <port>`
-- `ovs-vsctl list-ports br-int`
-
-**Code**: `go-controller/pkg/node/bridgeconfig/` (external bridge configuration and flows), `go-controller/pkg/node/openflow_manager.go`, with `ovs-vsctl`/`ovs-ofctl` wrappers in `go-controller/pkg/util/ovs.go`
-
----
-
-## Kernel Networking Components
-
-### Network Namespaces
-
-**Purpose**: Isolate pod network stack
-
-**Per-Pod Namespace Contents**:
-- Network interfaces (eth0, lo)
-- IP addresses
-- Routing tables
-- iptables rules (if pod uses iptables)
-- Network sockets
-
-**Benefits**:
-- Isolation: Each pod has independent network stack
-- Security: Pods cannot interfere with each other's networking
-- Multi-tenancy: Different pods can use same IP ranges (if in different networks)
-
-**Management**: Created by CNI, cleaned up on pod deletion
-
----
-
-### veth Pairs
-
-**Purpose**: Connect pod namespace to host namespace
-
-**Structure**:
-```
-Pod Namespace          |  Host Namespace
-                      |
-eth0 ←→ veth pair ←→  |  ←→ <pod-id> ←→ br-int (OVS)
-```
-
-**Packet Flow**:
-1. Pod sends packet to eth0
-2. Packet arrives at host-side veth (<pod-id>)
-3. OVS receives packet from <pod-id> port
-4. OVS processes packet (forwarding, tunneling, etc.)
-
-**Properties**:
-- MTU: Typically 1400 (to account for GENEVE overhead, 1500 - 100)
-- MAC address: Assigned by OVN (Logical_Switch_Port.addresses)
-
----
-
-### Routing Tables
-
-**Purpose**: Kernel IP routing
-
-**Key Routes**:
-- **Pod subnet**: `10.244.1.0/24 dev br-int proto kernel scope link src 10.244.1.1`
-- **Service CIDR**: Via gateway router
-- **Default route**: Via node's default gateway (or via gateway router for pods)
-
-**Policy Routing** (for EgressIP, EgressService):
-- Multiple routing tables (table 1000+)
-- ip rule selects table based on source IP
-- Table contains routes to EgressIP node or EgressService node
-
-**Management**: Managed by ovnkube-controller (gateway manager, routing manager)
-
----
-
-### iptables/nftables Rules
-
-**Purpose**: Firewall and NAT at kernel level
-
-**Key Chains**:
-- **nat/PREROUTING**: DNAT for Services (NodePort, LoadBalancer)
-- **nat/POSTROUTING**: SNAT/masquerading for pod egress
-- **filter/FORWARD**: Forwarding rules
-- **mangle/PREROUTING**: DSCP marking (EgressQoS)
-
-**Example Rules**:
-```bash
-# Masquerade pod traffic
--A POSTROUTING -s 10.244.0.0/16 ! -d 10.244.0.0/16 -j MASQUERADE
-
-# NodePort DNAT
--A PREROUTING -p tcp -m tcp --dport 30000 -j DNAT --to-destination 10.96.0.10:80
-
-# EgressIP SNAT
--A POSTROUTING -s 10.244.1.5 -j SNAT --to 192.168.1.100
-```
-
----
-
-## Physical Network Components
-
-### Physical NIC
-
-**Purpose**: Node's network interface for external connectivity
-
-**Typical Names**: eth0, ens0, ens192, etc.
-
-**Responsibilities**:
-- Carry tunnel traffic (GENEVE UDP port 6081)
-- Carry external traffic (pod → internet, NodePort ingress)
-- Management traffic (SSH, kubelet → API server)
-
-**Configuration**:
-- IP address: Node IP (from DHCP or static)
-- Routes: Default route to external gateway
-- MTU: Typically 1500 (or higher for jumbo frames)
-
----
-
-### GENEVE Tunnel Endpoints
-
-**Purpose**: Overlay network connectivity between nodes
-
-**Protocol**: GENEVE (Generic Network Virtualization Encapsulation)
-**Port**: UDP 6081
-
-**Tunnel Creation**:
-- OVN ovn-controller creates tunnel ports in OVS
-- Tunnel port name: `ovn-<remote-node-name>-0`
-- Tunnel endpoint: Remote node's IP address
-
-**Packet Flow** (Pod A on Node 1 → Pod B on Node 2):
-1. Pod A sends packet to Pod B IP
-2. OVS on Node 1 matches flow, encapsulates in GENEVE
-3. GENEVE packet sent to Node 2 IP (UDP 6081)
-4. Node 2 receives GENEVE packet, decapsulates
-5. OVS on Node 2 forwards to Pod B veth
-
-**Encapsulation**:
-```
-Original Packet: [Pod A IP] → [Pod B IP]
-GENEVE Packet:   [Node 1 IP] → [Node 2 IP] [UDP 6081] [GENEVE Header] [Pod A IP] → [Pod B IP]
-```
-
-**MTU Considerations**:
-- Pod MTU: 1400 (1500 - 100 for GENEVE overhead)
-- Or use jumbo frames on physical network (MTU 9000) to avoid pod MTU reduction
-
----
-
-## Data Flows
-
-### Pod Packet Transmission (Same Node)
-
-```mermaid
-sequenceDiagram
-    participant PodA as Pod A (10.244.1.5)
-    participant VethA as veth (host side)
-    participant OVS as OVS br-int
-    participant VethB as veth (host side)
-    participant PodB as Pod B (10.244.1.6)
-
-    PodA->>VethA: Send packet to 10.244.1.6
-    VethA->>OVS: Packet arrives at port
-    OVS->>OVS: Match flow (same switch)
-    OVS->>VethB: Forward to Pod B port
-    VethB->>PodB: Deliver packet
-```
-
----
-
-### Pod Packet Transmission (Different Node)
-
-```mermaid
-sequenceDiagram
-    participant PodA as Pod A<br/>Node 1
-    participant OVS1 as OVS br-int<br/>Node 1
-    participant Tunnel as GENEVE Tunnel
-    participant OVS2 as OVS br-int<br/>Node 2
-    participant PodB as Pod B<br/>Node 2
-
-    PodA->>OVS1: Send packet to Pod B IP
-    OVS1->>OVS1: Match flow<br/>(remote delivery)
-    OVS1->>Tunnel: Encapsulate in GENEVE<br/>(dst: Node 2 IP)
-    Tunnel->>OVS2: GENEVE packet
-    OVS2->>OVS2: Decapsulate GENEVE
-    OVS2->>PodB: Deliver packet
-```
-
----
-
-### Pod External Traffic (Egress)
-
-```mermaid
-sequenceDiagram
-    participant Pod as Pod (10.244.1.5)
-    participant OVS as OVS br-int
-    participant IPTables as iptables (nat)
-    participant NIC as Physical NIC
-    participant Internet as Internet
-
-    Pod->>OVS: Send packet to 8.8.8.8
-    OVS->>OVS: Match flow (external)
-    OVS->>IPTables: Forward to kernel
-    IPTables->>IPTables: MASQUERADE<br/>(SNAT to node IP)
-    IPTables->>NIC: src: Node IP → dst: 8.8.8.8
-    NIC->>Internet: Packet
-
-    Internet->>NIC: Response (dst: Node IP)
-    NIC->>IPTables: Packet
-    IPTables->>IPTables: Reverse NAT<br/>(DNAT to pod IP)
-    IPTables->>OVS: dst: 10.244.1.5
-    OVS->>Pod: Deliver response
-```
-
----
-
-## Performance Characteristics
-
-### Latency
-
-| Path | Latency | Notes |
-|------|---------|-------|
-| Pod → Pod (same node) | < 50 µs | OVS fast path, no tunnel |
-| Pod → Pod (different node) | 100-500 µs | Depends on network, GENEVE overhead |
-| Pod → Service (same node backend) | < 100 µs | OVS load balancing |
-| Pod → Service (different node backend) | 200-600 µs | Load balancing + tunnel |
-| Pod → External | 1-10 ms | Depends on external network, NAT overhead minimal |
-
-### Throughput
-
-| Path | Throughput | Bottleneck |
-|------|------------|------------|
-| Pod → Pod (same node) | 10-40 Gbps | OVS software forwarding |
-| Pod → Pod (different node) | 1-10 Gbps | Physical NIC, GENEVE overhead |
-| Pod → External | 1-10 Gbps | Physical NIC, iptables |
-
-**Optimization**: Use DPDK for OVS to achieve near line-rate (40 Gbps+)
-
-### Packet Processing
-
-- **OVS Kernel Fast Path**: 10M+ pps (packets per second)
-- **OVS Userspace (ovs-vswitchd)**: 1M pps
-- **DPDK OVS**: 50M+ pps
-
----
-
-## Resource Requirements
-
-### ovs-vswitchd
-
-- **CPU**: 500m-2 cores (depends on packet rate)
-- **Memory**: 512Mi-1Gi
-- **Critical**: High packet rate requires more CPU
-
-### ovsdb-server
-
-- **CPU**: 100m-200m
-- **Memory**: 256Mi-512Mi
-- **I/O**: Persistent storage for database
-
-### OVS Kernel Module
-
-- **CPU**: Included in kernel CPU usage
-- **Memory**: Kernel memory (flow cache)
+## Open vSwitch
+
+The `ovs-node` DaemonSet runs `ovsdb-server` and `ovs-vswitchd` in the `ovs-daemons`
+container. OVN-Kubernetes relies on two kinds of bridge:
+
+- **`br-int`**, the OVN integration bridge. Pod interfaces, management ports and tunnel ports
+  are attached to it. `ovn-controller` creates the tunnel ports and all flows.
+- **The external bridge**, which holds the node's uplink. `ovn-controller` connects it to
+  `br-int` with patch ports for the gateway router's external port. Additional uplink bridges
+  can exist for localnet networks and Uplink objects.
+
+Tunnels between nodes use GENEVE on UDP port 6081 by default (`OVN_ENCAP_PORT` in
+`dist/images/ovnkube.sh`). EVPN and no-overlay networks use other transports; see
+[EVPN](../../../features/bgp-integration/evpn.md) and
+[No-Overlay](../../../features/bgp-integration/no-overlay.md).
 
 ---
 
 ## References
 
-### Component Diagrams
+- **Parent**: [C2: Container Diagram](../container.md)
+- **Related**: [C3: Cluster Manager](cluster-manager.md), [C3: OVN Controller](ovn-controller.md)
+- [Gateway Modes](../../../design/gateway-modes.md), [Bridge Flows](../../../design/bridge-flows.md),
+  [Traffic Flows](../../../design/traffic-flows.md), [Masquerade IPs](../../../design/masquerade-ips.md)
+- [Controllers](../../../controllers/index.md)
 
-- **Parent**: [C2 Container Diagram](../container.md) - ovs-node pod
-- **Related**:
-  - [C3: Cluster Manager](cluster-manager.md) - Cluster coordination
-  - [C3: OVN Controller](ovn-controller.md) - Zone controller
-
-### Architecture Documentation
-
-- **[Gateway Modes](../../gateway-modes.md)** - Shared vs Local gateway configuration, bridge topology
-- **[Topology](../../topology.md)** - OVN logical network topology (switches, routers, ports)
-- **[Data Plane Implementation](../../data-plane-implementation.md)** - Physical implementation details (OVS bridges, veth pairs, iptables, routing)
-
-### Feature Documentation
-
-- **[Pod Networking](../../features/pod-networking.md)** - IP allocation, pod connectivity, IPAM
-- **[Network Policies](../../features/network-policies.md)** - OVN ACL implementation for NetworkPolicies
-- **[Egress Firewall](../../features/egress-firewall.md)** - External traffic filtering
-
-### External Documentation
-
-- **OVS Documentation**: https://docs.openvswitch.org/
-- **GENEVE RFC**: https://datatracker.ietf.org/doc/html/rfc8926
-
----
-
-**Document Control**
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-04-16 | Documentation Team | Initial C3 Component - Node Infrastructure (Interconnect Mode) |
-
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

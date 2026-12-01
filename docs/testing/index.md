@@ -1,25 +1,22 @@
 # OVN-Kubernetes Testing Documentation
 
-> **Last Updated**: 2026-06-30
-> **Status**: Phase 3R - **UPDATED** 🔄
-> **Test Files**: 273 test files (271 unit + 2 E2E/integration)
-> **Test Suites**: 125+ Ginkgo unit suites, 80 E2E suites
-> **OVSDB Tests**: 1,900+ harness usages
-> **Controllers Analyzed**: 38 (63% with unit tests, 18% with integration, 37% with E2E)
-
 ---
 
 ## Overview
 
-OVN-Kubernetes uses a comprehensive testing strategy across three levels:
+OVN-Kubernetes is tested at these levels:
 
-1. **Unit Tests** - Component-level testing with Ginkgo/Gomega
-2. **Integration Tests** - OVSDB harness tests validating controller-database interactions
-3. **E2E Tests** - End-to-end cluster validation tests
+1. **Unit Tests** - Go tests under `go-controller/`, many of them written with Ginkgo/Gomega
+2. **Controller tests against an in-memory OVSDB server** - Unit tests that run a controller with fake Kubernetes clients and the libovsdb test harness; these pages call them integration tests
+3. **CRD Integration Tests** - CRD defaulting, validation and CEL rules against a real API server started by envtest (`test/crd-integration/`)
+4. **E2E Tests** - End-to-end tests against a KIND cluster (`test/e2e/`)
 
-**Testing Framework**: [Ginkgo v2](https://onsi.github.io/ginkgo/) + [Gomega](https://onsi.github.io/gomega/)
-**OVSDB Testing**: [libovsdb test harness](https://github.com/ovn-org/libovsdb)
-**Kubernetes Fakes**: `k8s.io/client-go/kubernetes/fake`
+**Testing Framework**: [Ginkgo v2](https://onsi.github.io/ginkgo/) + [Gomega](https://onsi.github.io/gomega/); versions are pinned in `go-controller/go.mod`, `test/e2e/go.mod` and `test/crd-integration/go.mod`
+**OVSDB Testing**: test harness in `go-controller/pkg/testing/libovsdb`, built on [libovsdb](https://github.com/ovn-kubernetes/libovsdb)
+**Kubernetes Fakes**: `k8s.io/client-go/kubernetes/fake` and the generated fake clientsets of the OVN-Kubernetes CRDs
+
+How to run the E2E and CRD integration tests locally is described in the
+[local testing guide](../developer-guide/local_testing_guide.md).
 
 ---
 
@@ -30,35 +27,42 @@ OVN-Kubernetes uses a comprehensive testing strategy across three levels:
 | Pattern | Description | Documentation |
 |---------|-------------|---------------|
 | **Test Structure** | Describe, Context, It blocks for BDD-style tests | [Ginkgo Patterns](unit/ginkgo-gomega.md) |
-| **Matchers** | Gomega assertions (Expect, Eventually, Consistently) | [Ginkgo Patterns](unit/ginkgo-gomega.md#matchers) |
-| **Setup/Teardown** | BeforeEach, AfterEach, BeforeSuite, AfterSuite | [Ginkgo Patterns](unit/ginkgo-gomega.md#setup-teardown) |
+| **Matchers** | Gomega assertions (Expect, Eventually, Consistently) | [Ginkgo Patterns](unit/ginkgo-gomega.md#gomega-matchers) |
+| **Setup/Teardown** | BeforeEach, AfterEach, BeforeSuite, AfterSuite | [Ginkgo Patterns](unit/ginkgo-gomega.md#setup-and-teardown) |
 | **Table-Driven Tests** | DescribeTable, Entry for parameterized tests | [Table-Driven Tests](unit/table-driven-tests.md) |
-| **Focus & Skip** | FDescribe, FIt, XDescribe, XIt for test selection | [Ginkgo Patterns](unit/ginkgo-gomega.md#focus-skip) |
+| **Focus & Skip** | FDescribe, FIt, XDescribe, XIt for test selection | [Ginkgo Patterns](unit/ginkgo-gomega.md#focus-and-skip) |
 
 ### Mocking & Fakes
 
 | Pattern | Description | Documentation |
 |---------|-------------|---------------|
-| **Kubernetes Fakes** | fake.Clientset for K8s API mocking | [Mocking Patterns](unit/mocking.md#kubernetes-fakes) |
+| **Kubernetes Fakes** | fake.Clientset for K8s API mocking | [Mocking Patterns](unit/mocking.md#kubernetes-fake-clients) |
 | **Custom Fakes** | Hand-written fakes for interfaces | [Mocking Patterns](unit/mocking.md#custom-fakes) |
+| **Generated Mocks** | mockery-generated testify mocks | [Mocking Patterns](unit/mocking.md#generated-mocks) |
 | **OVSDB Harness** | libovsdb test harness for NBDB/SBDB testing | [OVSDB Testing](unit/ovsdb-harness.md) |
 
 ### Test Organization
 
 ```
 go-controller/
+├── hack/test-go.sh              # Unit test runner used by `make test`
 ├── pkg/
-│   ├── clustermanager/          # Cluster Manager tests
-│   │   ├── *_test.go           # Unit tests
-│   │   └── *_suite_test.go     # Ginkgo suite setup
+│   ├── clustermanager/          # Cluster manager tests
+│   │   ├── *_test.go            # Unit tests
+│   │   └── *_suite_test.go      # Ginkgo suite setup
 │   ├── ovn/                     # OVN controller tests
-│   │   ├── controller/         # Zone controller tests
+│   │   ├── controller/          # Controllers in their own packages
 │   │   └── *_test.go
-│   └── node/                    # Node controller tests
-│       └── *_test.go
-└── test/
-    └── e2e/                     # E2E tests
-        └── e2e_*.go
+│   ├── node/                    # Node tests
+│   │   └── *_test.go
+│   └── testing/                 # Shared test helpers
+│       ├── libovsdb/            # OVSDB test harness and matchers
+│       └── mocks/               # Generated mocks of third-party interfaces
+test/
+├── Makefile                     # E2E and CRD integration test targets
+├── scripts/                     # E2E runner scripts
+├── crd-integration/             # CRD integration tests (envtest)
+└── e2e/                         # E2E tests
 ```
 
 ---
@@ -67,124 +71,105 @@ go-controller/
 
 ### All Unit Tests
 
+From `go-controller/`:
+
 ```bash
-# Run all tests
+# Run all unit tests
 make test
 
-# Run with verbose output
-make test GINKGO_FLAGS="-v"
+# Run the tests of selected packages
+make test PKGS=./pkg/ovn/controller/services/...
 
-# Run specific package
-go test -v ./go-controller/pkg/ovn/controller/services
+# Run one package directly
+go test -v ./pkg/ovn/controller/services/
 ```
+
+`make test` (alias `make check`) runs `hack/test-go.sh` with the race detector. It runs inside a Go container when `podman` or `docker` is available and directly on the host otherwise. Packages that manipulate network namespaces need root; outside the container the script compiles them and runs the test binary with `sudo`.
 
 ### Focused Tests
 
 ```bash
-# Run tests matching pattern
-make test GINKGO_FOCUS="EgressIP"
+# Ginkgo focus through the test script (packages using Ginkgo)
+PKGS=./pkg/clustermanager hack/test-go.sh focus "EgressIP Operations"
 
-# Run specific suite
-go test -v ./go-controller/pkg/clustermanager -ginkgo.focus="EgressIP Cluster Controller"
+# Ginkgo focus with go test
+go test -v ./pkg/clustermanager/ -ginkgo.focus="EgressIP"
 
-# Skip tests
-make test GINKGO_SKIP="slow tests"
+# A plain Go test by name
+go test -v ./pkg/ovn/controller/services/ -run TestSyncServices
 ```
+
+When the tests run in the container, `make test GINKGO_FOCUS="<text>"` passes the focus to the script. The host path of `make test` ignores `GINKGO_FOCUS`.
 
 ### Coverage Reports
 
 ```bash
-# Generate coverage report
-make test-coverage
+# Generate a coverage profile for one package
+go test -coverprofile=coverage.out ./pkg/ovn/controller/services/
 
 # View coverage in browser
 go tool cover -html=coverage.out
 ```
 
----
+Setting `COVERALLS=1` makes `hack/test-go.sh` write one `<index>.coverprofile` file per package.
 
-## Unit Testing (Week 13)
+### Other Test Targets
 
-**Objective**: Document testing patterns used across 232 test files
+```bash
+# CRD integration tests (no cluster needed)
+cd test && make test-crd
 
-| Document | Status | Lines | Description |
-|----------|--------|-------|-------------|
-| [Ginkgo/Gomega Patterns](unit/ginkgo-gomega.md) | ✅ Complete | 835 | BDD test structure, matchers, async testing |
-| [OVSDB Test Harness](unit/ovsdb-harness.md) | ✅ Complete | 848 | libovsdb harness for NBDB/SBDB testing |
-| [Table-Driven Tests](unit/table-driven-tests.md) | ✅ Complete | 703 | DescribeTable and Entry patterns |
-| [Mocking Patterns](unit/mocking.md) | ✅ Complete | 728 | Fakes, custom fakes, K8s fake clients |
+# E2E tests against an existing KIND cluster
+cd test && make control-plane WHAT="<spec text>"
+```
 
-**Progress**: 4/4 documents (100%) ✅ **COMPLETE**
-
----
-
-## Integration Testing (Week 14)
-
-**Objective**: Document integration test patterns
-
-| Document | Status | Lines | Description |
-|----------|--------|-------|-------------|
-| [Integration Testing Overview](integration/index.md) | ✅ Complete | 696 | Controller-NBDB-K8s interaction patterns |
-| [libovsdb Operations](integration/libovsdb-operations.md) | ✅ Complete | 886 | CreateOrUpdate, TransactAndCheck patterns |
-
-**Progress**: 2/2 documents (100%) ✅ **COMPLETE**
+See the [local testing guide](../developer-guide/local_testing_guide.md) for the cluster setup and the environment variables.
 
 ---
 
-## E2E Testing (Week 15)
+## Unit Testing
 
-**Objective**: Catalog and document E2E tests
-
-| Document | Status | Lines | Description |
-|----------|--------|-------|-------------|
-| [E2E Test Catalog](e2e/TEST_CATALOG.md) | ✅ Complete | Auto-gen | Manually maintained test inventory (80 suites, 22 features) |
-| [E2E Test Patterns](e2e/index.md) | ✅ Complete | 892 | Common E2E patterns, KIND setup, debugging |
-
-**Progress**: 2/2 deliverables (100%) ✅ **COMPLETE**
-
-**Note**: Catalog generation script planned but catalog currently maintained manually.
-
-**E2E Test Statistics**:
-- **Test Suites**: 80 suites
-- **Test Cases**: 555 individual tests
-- **Table Entries**: 2,705 parameterized test entries
-- **Features Covered**: 22 distinct features
-- **Test Files**: 97 E2E test files scanned
+| Document | Description |
+|----------|-------------|
+| [Ginkgo/Gomega Patterns](unit/ginkgo-gomega.md) | BDD test structure, matchers, async testing |
+| [OVSDB Test Harness](unit/ovsdb-harness.md) | libovsdb harness for NBDB/SBDB testing |
+| [Table-Driven Tests](unit/table-driven-tests.md) | DescribeTable and Entry patterns |
+| [Mocking Patterns](unit/mocking.md) | Fake clientsets, custom fakes, generated mocks, fake exec |
 
 ---
 
-## Coverage Analysis (Week 16)
+## Integration Testing
 
-**Objective**: Generate coverage matrix and identify gaps
+| Document | Description |
+|----------|-------------|
+| [Integration Testing Overview](integration/index.md) | Controller-NBDB-K8s interaction patterns |
+| [libovsdb Operations](integration/libovsdb-operations.md) | Operation builders and `TransactAndCheck` |
 
-| Document | Status | Lines | Description |
-|----------|--------|-------|-------------|
-| [Coverage Matrix](coverage/matrix.md) | ✅ Complete | Auto-gen | Controller × Test Type matrix (29 controllers) |
-| [Gap Analysis](coverage/gaps.md) | ✅ Complete | Auto-gen | Coverage gaps and recommendations |
+---
 
-**Note**: Matrix generation script planned but matrix currently maintained manually.
+## E2E Testing
 
-**Progress**: 3/3 deliverables (100%) ✅ **COMPLETE**
+| Document | Description |
+|----------|-------------|
+| [E2E Test Patterns](e2e/index.md) | Common E2E patterns, infrastructure provider, debugging |
+| [E2E Test Catalog](e2e/TEST_CATALOG.md) | Generated inventory of the specs in `test/e2e` |
 
-**Coverage Statistics**:
-- **Total Controllers**: 26
-- **With Unit Tests**: 19 (73%)
-- **With Integration Tests**: 7 (27%)
-- **With E2E Tests**: 13 (50%)
-- **Full Coverage**: 5 controllers with all 3 test types (19%)
-- **No Tests**: 3 controllers with zero coverage ⚠️
+The catalog is generated by `docs/scripts/generate-e2e-catalog.py`. Counts of
+suites, specs and features are stated only there, so that they cannot drift
+from the generated file.
 
-**Controllers with Full Coverage** (100%):
-- Admin Network Policy
-- Baseline Admin Network Policy
-- EgressFirewall
-- Network Connect Zone
-- Services
+---
 
-**Critical Gaps** (0% coverage):
-- EgressQoS
-- Multi-Network Policy
-- User Defined Network Zone
+## Coverage Analysis
+
+| Document | Description |
+|----------|-------------|
+| [Coverage Matrix](coverage/matrix.md) | Generated matrix of controllers and the kinds of tests found for them |
+| [Gap Analysis](coverage/gaps.md) | Generated list of controllers for which a kind of test was not found |
+
+Both pages are generated by `docs/scripts/generate-coverage-matrix.py` from
+file name and content heuristics; they do not measure code coverage. Refer to
+them for the numbers.
 
 ---
 
@@ -222,44 +207,34 @@ Expect(pod.Name == "test-pod").To(BeTrue())
 
 ```go
 // ✅ Good: Use Eventually for async operations
-Eventually(func() bool {
-    pod, _ := client.Get(context.TODO(), "test-pod", metav1.GetOptions{})
-    return pod != nil
-}).Should(BeTrue())
+Eventually(func() error {
+    _, err := fakeClient.CoreV1().Pods("default").Get(context.TODO(), "test-pod", metav1.GetOptions{})
+    return err
+}).Should(Succeed())
 
-// ❌ Bad: Sleep and poll manually
+// ❌ Bad: Sleep and check once
 time.Sleep(5 * time.Second)
-pod, _ := client.Get(...)
 ```
 
 ### 4. OVSDB Setup
 
 ```go
-// ✅ Good: Use test harness with expected data
+// ✅ Good: Use test harness with initial data
 dbSetup := libovsdbtest.TestSetup{
     NBData: []libovsdbtest.TestData{
         &nbdb.LogicalSwitch{Name: "test-switch"},
     },
 }
-nbClient, cleanup, _ := libovsdbtest.NewNBTestHarness(dbSetup, nil)
+nbClient, cleanup, err := libovsdbtest.NewNBTestHarness(dbSetup, nil)
+Expect(err).NotTo(HaveOccurred())
 defer cleanup.Cleanup()
 ```
 
----
+### 5. Test Placement
 
-## Test Statistics
-
-| Metric | Value | Notes |
-|--------|-------|-------|
-| **Total Test Files** | 232 | All `*_test.go` files |
-| **Ginkgo Suites** | 125+ | Test suites using Ginkgo |
-| **OVSDB Harness Usage** | 1,900+ | libovsdb test harness calls |
-| **Cluster Manager Tests** | ~30 files | Tier 1 controller tests |
-| **Zone Controller Tests** | ~80 files | Tier 2 controller tests |
-| **Node Controller Tests** | ~25 files | Tier 3 controller tests |
-| **E2E Tests** | ~40 files | End-to-end integration tests |
-
-**Test Coverage by Controller**: See [Coverage Matrix](coverage/matrix.md) (Week 16)
+- CRD admission behavior (defaulting, validation, CEL rules) belongs in `test/crd-integration/`, not in `test/e2e/`.
+- When adding an E2E spec, check that a CI lane selects it with its prerequisites enabled.
+- Before adding a test, look for an existing test or table that the new case fits into.
 
 ---
 
@@ -269,40 +244,13 @@ defer cleanup.Cleanup()
 
 - [Ginkgo Documentation](https://onsi.github.io/ginkgo/) - BDD testing framework
 - [Gomega Matchers](https://onsi.github.io/gomega/#provided-matchers) - Assertion library
-- [libovsdb](https://github.com/ovn-org/libovsdb) - OVN database client library
+- [libovsdb](https://github.com/ovn-kubernetes/libovsdb) - OVSDB client library
 - [Kubernetes Fake Client](https://pkg.go.dev/k8s.io/client-go/kubernetes/fake) - K8s API mocking
 
 ### Related Documentation
 
+- [Local testing guide](../developer-guide/local_testing_guide.md) - Running E2E and CRD integration tests locally
 - [Controller Documentation](../controllers/index.md) - Controller implementation details
 - [Architecture Overview](../architecture/index.md) - System architecture
-- [Contributing Guide](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/docs/planning/standards/CONTRIBUTING_DOCS.md) - Documentation contribution guidelines
 
----
-
-## Document Control
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-04-17 | Documentation Team | Initial testing documentation index (Phase 3, Week 13) |
-
----
-
-## Phase 3 Summary
-
-**Status**: ✅ **COMPLETE** (Weeks 13-16)
-**Completion Date**: 2026-04-17
-**Deliverables**: 10 comprehensive testing guides (5,800+ lines), 2 automation tools
-
-**Key Achievements**:
-- ✅ Documented all unit testing patterns (Ginkgo, OVSDB harness, table-driven, mocking)
-- ✅ Documented integration testing patterns (libovsdb operations, controller testing)
-- ✅ Built E2E test catalog generator (auto-scans 97 test files)
-- ✅ Generated coverage matrix for 29 controllers
-- ✅ Identified 3 controllers with zero test coverage (EgressQoS, Multi-Network Policy, UDN Zone)
-
-**See Also**: [Phase 3 Retrospective](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/docs/planning/retrospectives/PHASE3_RETROSPECTIVE.md) for complete summary
-
----
-
-**Next Phase**: Phase 4 - Traffic Flows & Sequence Diagrams (Weeks 17-20)
+<!-- code-validated: d1130b92a 2026-12-01 -->

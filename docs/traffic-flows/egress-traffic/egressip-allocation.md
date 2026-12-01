@@ -1,7 +1,6 @@
 # EgressIP Allocation Flow
 
-> **Last Updated**: 2026-04-20
-> **Architecture Mode**: Interconnect Mode (Distributed)
+> **Architecture Mode**: Interconnect (one zone per node)
 > **Purpose**: Document EgressIP allocation and assignment workflow
 
 ---
@@ -15,7 +14,7 @@ EgressIP allows pods to use a specific, predictable source IP when accessing ext
 - **Cluster-Wide Allocation**: Cluster manager assigns EgressIPs to nodes
 - **Zone-Level Programming**: Zone controllers program gateway routers with EgressIP NAT rules
 - **Node Selection**: Based on `egressNodeSelector` (default: nodes labelled `k8s.ovn.org/egress-assignable`), node readiness/reachability and capacity
-- **IP Assignment**: Each IP in `spec.egressIPs` is assigned to one node; on the node's primary network it is realized as gateway router SNAT, not as a host interface address
+- **IP Assignment**: Each IP in `spec.egressIPs` is assigned to one node; on the node's primary network it is realized as gateway router SNAT for default-network pods (see [EgressIP Traffic Flow](egressip-traffic.md) for secondary host interfaces and user defined networks)
 
 ---
 
@@ -34,7 +33,7 @@ spec:
     matchLabels:
       env: production
 
-  # Namespace selector (optional)
+  # Namespace selector (required)
   namespaceSelector:
     matchLabels:
       team: backend
@@ -241,7 +240,7 @@ Events end up in `EgressIPController.reconcileEgressIP` (`go-controller/pkg/ovn/
 
 The zone controller does not run `ip addr add` and does not send ARP itself.
 
-- **EgressIP on the node's primary (OVN) network**: the IP is not added to any host interface. It exists only as the `external_ip` of the SNAT rules on the node's gateway router (Phase 4); OVN answers ARP/ND for it on the gateway router's external port and announces it with gratuitous ARP.
+- **EgressIP on the node's primary (OVN) network**: the IP is the `external_ip` of the SNAT rules on the node's gateway router (Phase 4); OVN answers ARP/ND for it on the gateway router's external port and announces it with gratuitous ARP (`nat-addresses=router`). When network segmentation is enabled, ovnkube-node (`BridgeEIPAddrManager` in `go-controller/pkg/node/egressip/gateway_egressip.go`) additionally adds the IP to the external bridge interface and lists it in the node annotation `k8s.ovn.org/bridge-egress-ips`; this serves pods on user defined networks, which are SNATed by packet mark on the bridge instead of by a gateway router NAT row.
 - **EgressIP on a secondary host network** (bare metal, IP belongs to a subnet of another host interface): the ovnkube-node EgressIP controller (`go-controller/pkg/node/controllers/egressip/egressip.go`, `Controller.syncEIP` → `updateEIP`) adds the IP to that interface and programs the ip rules, routes and nftables SNAT for the selected pods.
 
 ```bash
@@ -310,17 +309,17 @@ For the default network this means:
 
 ```bash
 # Check NAT rules on gateway router
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl find NAT type=snat external_ip="203.0.113.10"
 
-_uuid               : 12345678-1234-1234-1234-123456789abc
+# Abridged output
 external_ip         : "203.0.113.10"
 logical_ip          : "10.128.0.10"  # One NAT row per matching pod IP
 logical_port        : k8s-node1
 type                : snat
 
 # List all NAT rules on gateway router
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl lr-nat-list GR_node1
 
 TYPE             EXTERNAL_IP        LOGICAL_IP            EXTERNAL_MAC         LOGICAL_PORT
@@ -593,19 +592,20 @@ kubectl get egressip -o custom-columns=NAME:.metadata.name,EGRESSIPS:.spec.egres
 # Only for EgressIPs hosted on a secondary host network: the IP is added to that interface
 ip addr show eth1 | grep 203.0.113.10
 
-# EgressIPs on the node's primary network are not configured on any host interface;
-# check the gateway router NAT rules instead (next section)
+# EgressIPs on the node's primary network: check the gateway router NAT rules (next section).
+# With network segmentation enabled they are also listed in the node annotation
+# k8s.ovn.org/bridge-egress-ips and added to the external bridge interface
 ```
 
 ### Check Gateway Router NAT Rules
 
 ```bash
 # List NAT rules on gateway router
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl lr-nat-list GR_node1
 
 # Check specific EgressIP SNAT rule
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl find NAT type=snat external_ip="203.0.113.10"
 ```
 
@@ -613,11 +613,11 @@ kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
 
 ```bash
 # Address set holding the IPs of all pods served by any EgressIP
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl find address_set external_ids:\"k8s.ovn.org/name\"=egressip-served-pods
 
 # Reroute policies for the EgressIP on the cluster router (priority 100)
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
   ovn-nbctl lr-policy-list ovn_cluster_router | grep "^ *100 "
 ```
 
@@ -662,7 +662,7 @@ kubectl get nodes -o json | jq -r '.items[] | {name: .metadata.name, ipconfig: .
 kubectl describe egressip production-egressip
 
 # Check cluster manager logs
-kubectl logs -n ovn-kubernetes ovnkube-cluster-manager-<pod> | grep EgressIP
+kubectl logs -n ovn-kubernetes deployment/ovnkube-control-plane -c ovnkube-cluster-manager | grep -i egressip
 ```
 
 **Fix**: Label nodes as egress-assignable:
@@ -681,14 +681,14 @@ ip addr show eth0 | grep 203.0.113.10
 ```
 
 **Possible Causes**:
-1. Expected: the EgressIP is on the node's primary network, where it is only a gateway router SNAT external IP and never a host address
+1. Expected: the EgressIP is on the node's primary network and network segmentation is disabled; it is then only a gateway router SNAT external IP
 2. The EgressIP is on a secondary host network and the ovnkube-node EgressIP controller failed to configure it
 
 **Debug**:
 
 ```bash
 # Check zone controller logs on node
-kubectl logs -n ovn-kubernetes ovnkube-node-node1 -c ovnkube-controller | grep -i egressip
+kubectl logs -n ovn-kubernetes <ovnkube-node-pod> -c ovnkube-controller | grep -i egressip
 ```
 
 **Fix**: For a primary-network EgressIP verify the NAT rules (Issue 3). For a secondary host network EgressIP check the ovnkube-node logs on the assigned node.
@@ -700,18 +700,17 @@ kubectl logs -n ovn-kubernetes ovnkube-node-node1 -c ovnkube-controller | grep -
 **Debug**:
 
 ```bash
-# Check NAT rules
-ovn-nbctl lr-nat-list GR_node1 | grep 203.0.113.10
+# Check NAT rules (nb-ovsdb container of the egress node's ovnkube-node pod)
+ovn-nbctl lr-nat-list GR_<egress-node> | grep 203.0.113.10
 
 # Check zone controller logs
-kubectl logs -n ovn-kubernetes ovnkube-node-node1 -c ovnkube-controller | grep SNAT
+kubectl logs -n ovn-kubernetes <ovnkube-node-pod> -c ovnkube-controller | grep SNAT
 ```
 
 **Possible Causes**:
-1. No matching pods found
-2. NBDB connection issue
-
-**Fix**: Verify pod selector matches pods, check NBDB connectivity.
+1. No pod matches both selectors
+2. The pod is on a user defined network (no NAT row is created, see the traffic flow page)
+3. The EgressIP is hosted on a secondary host interface (SNAT is done by nftables on the node)
 
 ---
 
@@ -723,12 +722,4 @@ kubectl logs -n ovn-kubernetes ovnkube-node-node1 -c ovnkube-controller | grep S
 - [EgressIP Cluster Controller](../../controllers/cluster-manager/egressip-cluster.md) - Cluster-level assignment logic
 - [EgressIP Zone Controller](../../controllers/ovn-controller/egressip-zone-controller.md) - Node-level programming
 
----
-
-## Document Control
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-04-20 | Documentation Team | Initial EgressIP allocation flow (Phase 4, Week 19) |
-
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

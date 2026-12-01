@@ -23,6 +23,8 @@ GO_BUILTINS = {
     'max', 'min', 'new', 'panic', 'print', 'println', 'real', 'recover', 'main', 'init',
 }
 GO_FENCES = ('```go', '```golang')
+# A make invocation at the start of a command line; captures the words after it.
+MAKE_CMD = re.compile(r'^\s*(?:[$#]\s+)?(?:cd\s+\S+\s*&&\s*)?make\s+(.*)$')
 
 
 def check_page(index: RepoIndex, result, file_str: str, lines: List[str]) -> None:
@@ -39,8 +41,38 @@ def check_page(index: RepoIndex, result, file_str: str, lines: List[str]) -> Non
         _check_paths(index, result, file_str, num, line)
         if in_go_block:
             _check_definitions(index, result, file_str, num, line)
+        elif in_block:
+            _check_make_target(index, result, file_str, num, line)
         elif not in_block:
             _check_inline_calls(index, result, file_str, num, line)
+
+
+def _check_make_target(index: RepoIndex, result, file_str: str, num: int, line: str) -> None:
+    """Record an error for a `make <target>` whose target no project Makefile defines."""
+    match = MAKE_CMD.match(line)
+    if not match:
+        return
+    words = match.group(1).split('#', 1)[0].split()
+    skip_next = False
+    for word in words:
+        if skip_next:
+            skip_next = False
+            continue
+        if word in ('-C', '-f', '-j'):
+            skip_next = word != '-j'
+            continue
+        if word.startswith('-') or '=' in word or word in ('&&', '||', ';', '|'):
+            if word in ('&&', '||', ';', '|'):
+                break
+            continue
+        result.references_checked += 1
+        if not index.has_make_target(word):
+            result.add_error('make-target', f"No Makefile in the repository defines target '{word}'",
+                             file_str, num, line.strip())
+            result.references_with_issues += 1
+        # Reason: words after the first target are usually quoted variable
+        # values split on spaces, so only the first target is checked.
+        break
 
 
 def _check_paths(index: RepoIndex, result, file_str: str, num: int, line: str) -> None:

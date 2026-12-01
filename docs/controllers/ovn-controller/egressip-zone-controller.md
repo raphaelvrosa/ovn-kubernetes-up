@@ -32,7 +32,7 @@ Enable pods to use **fixed source IPs** for egress traffic by:
 | **Container** | `ovnkube-controller` |
 | **Deployment** | DaemonSet (1 per node) |
 | **Scope** | Per-zone (default: 1 node = 1 zone) |
-| **Metrics Port** | 9108 |
+| **Metrics Port** | Set with `--metrics-bind-address` (no built-in default); `<node IP>:9410` in the helm deployment (`OVN_METRICS_WORKER_PORT` in `dist/images/ovnkube.sh`) |
 | **Leader Election** | No (per-zone independent operation) |
 
 ### API Versions
@@ -52,7 +52,7 @@ Enable pods to use **fixed source IPs** for egress traffic by:
 
 ### Metrics Port
 
-Exposes Prometheus metrics on port **9108** (shared with other zone controllers).
+Metrics are served by the shared ovnkube-controller metrics server: address given with `--metrics-bind-address` (the ovnkube binary has no default; without the flag no metrics server is started). The helm chart starts the `ovnkube-controller` container with `ovnkube.sh ovnkube-controller-with-node`, which binds `<node IP>:9410` (port from `OVN_METRICS_WORKER_PORT`, default 9410; IP from `METRICS_IP`, set by the helm value `global.metricsIp`, otherwise the node's host IP).
 
 ---
 
@@ -594,16 +594,17 @@ Located in `go-controller/pkg/ovn/egressip_test.go` and related files.
 
 **Running tests**:
 ```bash
-# All EgressIP tests
-make test GINKGO_FOCUS="EgressIP Zone Controller"
+# All EgressIP tests for the cluster default network (from go-controller/)
+cd go-controller
+go test ./pkg/ovn/ -ginkgo.focus="OVN EgressIP Operations cluster default network"
 
-# Specific test
-go test -v ./go-controller/pkg/ovn -run TestEgressIP
+# EgressIP tests for user defined networks
+go test -v ./pkg/ovn/ -ginkgo.focus="EgressIP Operations for user defined network"
 ```
 
-### Integration Tests
+### Tests with OVN Databases
 
-Uses libovsdb test harness to verify NBDB operations.
+The unit tests above use the libovsdb test harness to verify NBDB operations.
 
 **Test Scenarios**:
 1. **Reroute Policy Creation**: Verify LRP is created with correct match/action/nexthop
@@ -618,51 +619,41 @@ Uses libovsdb test harness to verify NBDB operations.
 Located in `test/e2e/egressip.go`.
 
 **Test Scenarios**:
-1. **Basic Egress IP**: Verify pod egress traffic uses egress IP
-2. **Multiple Pods**: Verify multiple pods share egress IP
-3. **Pod Selector**: Verify only matching pods use egress IP
-4. **Namespace Selector**: Verify pods in matching namespaces use egress IP
-5. **Cluster Traffic**: Verify pod-to-pod and pod-to-service traffic not affected
-6. **Egress IP Reassignment**: Verify traffic continues when egress IP moves to new node
-7. **Dual-Stack**: Verify IPv4 and IPv6 egress IPs work
+1. **Basic Egress IP**: Verify pod egress traffic to an external host uses egress IP
+2. **Multiple Pods**: Verify two pods matching the EgressIP both use its egress IPs
+3. **Pod Selector**: Verify a pod that stops matching uses the node IP
+4. **Namespace Selector**: Verify reassignment on namespace and pod label updates
+5. **Cluster Traffic**: Verify pod-to-pod and pod-to-API-server traffic not affected
+6. **Egress IP Reassignment**: Verify egress IPs are re-assigned when node readiness / reachability goes down/up
 
 **Running E2E tests**:
 ```bash
-# All EgressIP E2E tests
-make test-e2e GINKGO_FOCUS="EgressIP"
+# All EgressIP E2E tests (from test/, against a KinD cluster created with contrib/kind.sh)
+cd test
+make control-plane WHAT="e2e egress IP validation"
 ```
 
 ---
 
 ## Metrics
 
-The controller exposes the following Prometheus metrics on port **9108**:
-
-### Custom Metrics
+The EgressIP latency histograms are defined in `go-controller/pkg/metrics/ovnkube_controller.go` and are only registered and recorded when scale metrics are enabled (`--metrics-enable-scale`). The controller uses the retry framework, not a named work queue, so it has no work queue metrics.
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `ovn_egressip_assign_duration_seconds` | Histogram | - | EgressIP assignment latency |
-| `ovn_egressip_unassign_duration_seconds` | Histogram | - | EgressIP unassignment latency |
-
-### Common Controller Metrics
-
-| Metric | Type | Labels | Description |
-|--------|------|--------|-------------|
-| `workqueue_depth` | Gauge | `name` | Work queue depth |
-| `workqueue_adds_total` | Counter | `name` | Work queue items added |
-| `workqueue_retries_total` | Counter | `name` | Work queue retries |
+| `ovnkube_controller_egress_ips_assign_latency_seconds` | Histogram | - | Latency of egress IP assignment to the OVN NB database |
+| `ovnkube_controller_egress_ips_unassign_latency_seconds` | Histogram | - | Latency of egress IP unassignment from the OVN NB database |
 
 ### Example Queries
 
 **EgressIP assignment latency (p95)**:
 ```promql
-histogram_quantile(0.95, rate(ovn_egressip_assign_duration_seconds_bucket[5m]))
+histogram_quantile(0.95, rate(ovnkube_controller_egress_ips_assign_latency_seconds_bucket[5m]))
 ```
 
 **EgressIP unassignment rate**:
 ```promql
-rate(ovn_egressip_unassign_duration_seconds_count[5m])
+rate(ovnkube_controller_egress_ips_unassign_latency_seconds_count[5m])
 ```
 
 ---
@@ -719,7 +710,7 @@ rate(ovn_egressip_unassign_duration_seconds_count[5m])
 
 **Prevention**:
 - Use specific selectors to avoid pod matching multiple EgressIPs
-- Monitor `ovn_egressip_assign_duration_seconds` metric for assignment failures
+- Monitor `ovnkube_controller_egress_ips_assign_latency_seconds` (requires `--metrics-enable-scale`) for slow assignments
 
 ### Scenario 2: Cluster-Internal Traffic Broken
 
@@ -1288,7 +1279,7 @@ See [Configuration](#configuration) section for complete examples.
 
 - **OVN Logical Router Policy**: https://www.ovn.org/support/dist-docs/ovn-nb.5.html (search for `Logical_Router_Policy`)
 - **OVN NAT**: https://www.ovn.org/support/dist-docs/ovn-nb.5.html (search for `NAT`)
-- **OVN-Kubernetes EgressIP Design**: https://github.com/ovn-org/ovn-kubernetes/../design/egress-ip.md
+- [OVN-Kubernetes EgressIP feature](../../features/cluster-egress-controls/egress-ip.md)
 
 ---
 
@@ -1303,4 +1294,4 @@ See [Configuration](#configuration) section for complete examples.
 **Status**: Production
 **Maintained by**: OVN-Kubernetes Team
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

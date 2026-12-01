@@ -1,27 +1,136 @@
 # AdminNetworkPolicy Traffic Flow
 
-> **Last Updated**: 2026-04-20
-> **Architecture Mode**: Interconnect Mode (Distributed)
-> **Purpose**: Document AdminNetworkPolicy enforcement and ACL generation
+This page shows how `AdminNetworkPolicy` (ANP) and
+`BaselineAdminNetworkPolicy` (BANP) objects become OVN ACLs and where those
+ACLs sit in the path of a packet. User-facing behaviour and more examples are
+in the [AdminNetworkPolicy feature documentation](../../features/network-security-controls/admin-network-policy.md);
+the reconcile loop is described in the
+[AdminNetworkPolicy controller](../../controllers/ovn-controller/adminnetworkpolicy-controller.md)
+page.
 
----
+The feature is enabled with `enable-admin-network-policy`. The API is
+`policy.networking.k8s.io/v1alpha1`; both kinds are cluster-scoped, and the
+only BANP allowed is the one named `default` (CEL rule on the CRD).
 
-## Overview
+## Evaluation order
 
-AdminNetworkPolicy (ANP) provides cluster-wide network policy enforcement with more granular control than standard NetworkPolicy. ANP is evaluated before NetworkPolicy and supports priority-based rule ordering, allowing administrators to enforce security policies that cannot be overridden by namespace-level NetworkPolicy.
+OVN evaluates ACLs tier by tier, and by priority inside a tier. OVN-Kubernetes
+places the three kinds of policy in three tiers
+(`go-controller/pkg/types/const.go`):
 
-**Key Concepts**:
-- **Cluster-Scoped**: ANP applies cluster-wide (not namespace-scoped)
-- **Priority-Based**: Multiple ANPs evaluated in priority order (0-99, lower = higher priority)
-- **Actions**: Pass, Deny, Allow (Pass continues to next ANP, Deny/Allow terminates)
-- **Baseline**: BaselineAdminNetworkPolicy provides default-deny after all ANPs
-- **Advanced Selectors**: Pod selectors, namespace selectors, node selectors
+| Tier | Constant | Contents |
+|------|----------|----------|
+| 1 | `DefaultANPACLTier` | ANP rules |
+| 2 | `DefaultACLTier` | NetworkPolicy (and other default-tier ACLs) |
+| 3 | `DefaultBANPACLTier` | BANP rules |
 
----
+```
+Tier 1  ANP rules, highest OVN priority first
+          Allow -> accepted, later tiers are not consulted
+          Deny  -> dropped
+          Pass  -> rest of tier 1 skipped, continue with tier 2
+          no rule matched -> continue with tier 2
+Tier 2  NetworkPolicy
+          a verdict here is final; otherwise continue with tier 3
+Tier 3  BANP rules (Allow or Deny only)
+          no rule matched -> allowed (OVN default when no ACL matches)
+```
 
-## AdminNetworkPolicy Custom Resource
+A pod that is isolated by a NetworkPolicy gets that policy's default-deny in
+tier 2, so the BANP is only reached for traffic that no NetworkPolicy has an
+opinion about.
 
-**Example AdminNetworkPolicy CR**:
+## From API objects to OVN objects
+
+Each `ovnkube-controller` programs the policies in the NBDB of its own zone.
+For every ANP (and for the BANP) `ensureAdminNetworkPolicy` /
+`ensureBaselineAdminNetworkPolicy` build:
+
+| OVN object | How many | Contents |
+|------------|----------|----------|
+| `Port_Group` | One per policy | The logical switch ports of the subject pods **scheduled on this node**. Host-network and completed pods are skipped (`convertANPSubjectToLSPs`) |
+| `Address_Set` | One per rule and IP family | The IPs of the rule's peers, from all nodes: pod IPs of selected pods (host-network pods excluded), and for egress rules also node addresses (`nodes` peer) and CIDRs (`networks` peer) (`expandRulePeers`) |
+| `ACL` | One per rule, or one per protocol when the rule has ports; named ports add one more per protocol | Attached to the policy's port group |
+
+A new policy's address sets, ACLs and port group are created in a single
+transaction (`createNewANP`).
+
+Names are hashes of the object's IDs, so objects are looked up by
+`external_ids`:
+
+| Key | Value |
+|-----|-------|
+| `k8s.ovn.org/owner-type` | `AdminNetworkPolicy` or `BaselineAdminNetworkPolicy` |
+| `k8s.ovn.org/owner-controller` | `default-network-controller` |
+| `k8s.ovn.org/name` | Policy name |
+| `direction` | `Ingress` or `Egress` (ACLs and address sets) |
+| `gress-index` | Index of the rule in `spec.ingress` / `spec.egress` (ACLs and address sets) |
+| `port-policy-protocol` | Protocol of the ACL (ACLs only) |
+| `ip-family` | Address sets only |
+
+Subjects and peers are resolved with the pods' IPs and logical switch ports on
+the cluster default network.
+
+### Priorities
+
+Constants from `go-controller/pkg/ovn/controller/admin_network_policy/types.go`:
+
+| Constant | Value |
+|----------|-------|
+| `ANPFlowStartPriority` | 30000 |
+| `ANPMaxRulesPerObject` | 100 |
+| `BANPFlowPriority` | 1750 |
+
+- ANP: `base = 30000 - spec.priority * 100`. The rule at index `i` gets
+  `base - i`, so the first rule wins. ANP priority 0 uses 30000..29901,
+  priority 99 uses 20100..20001.
+- BANP: the rule at index `i` gets `1750 - i`, in tier 3.
+- Ingress and egress rules are numbered independently and may share a
+  priority; they are evaluated in different pipelines.
+- The API accepts `spec.priority` up to 1000 but OVN-Kubernetes only supports
+  0-99. A higher value produces the event `ANPWithUnsupportedPriority`, the
+  policy is not programmed and is not retried.
+- Two ANPs with the same priority are both programmed; the event
+  `ANPWithDuplicatePriority` warns that overlapping rules then have undefined
+  precedence.
+
+### Match
+
+`convertANPRuleToACL` builds the match from three parts joined with `&&`:
+
+| Part | Ingress rule | Egress rule |
+|------|--------------|-------------|
+| Subject (`GetACLMatch`) | `outport == @<pg>` | `inport == @<pg>` |
+| Peers (`constructMatchFromAddressSet`) | `(ip4.src == $<as>)` | `(ip4.dst == $<as>)` |
+| Ports (`GetL4MatchesFromNetworkPolicyPorts`) | e.g. `tcp && tcp.dst==9090` | same |
+
+The peer part uses `ip6` for IPv6 and `(ip4.. == $<as-v4> || ip6.. == $<as-v6>)`
+for dual-stack, and is wrapped in one more pair of parentheses.
+
+| | Ingress rule | Egress rule |
+|-|--------------|-------------|
+| ACL `direction` | `to-lport` | `from-lport` with option `apply-after-lb=true` |
+
+Because egress ACLs are applied after load balancing, an egress rule sees the
+backend IP of a Service connection, not the ClusterIP.
+
+Named ports are resolved to `(ip4.dst == <pod IP> && tcp.dst == <port>)` terms
+per matching pod, in a separate ACL per protocol.
+
+### Action
+
+| Rule action | ACL action |
+|-------------|------------|
+| `Allow` | `allow-related` |
+| `Deny` | `drop` |
+| `Pass` (ANP only) | `pass` |
+
+(`GetACLActionForANPRule`, `GetACLActionForBANPRule`.)
+
+ACL logging is controlled per policy with the `k8s.ovn.org/acl-logging`
+annotation (`allow`, `deny`, `pass` severities).
+
+## Worked example
 
 ```yaml
 apiVersion: policy.networking.k8s.io/v1alpha1
@@ -29,18 +138,12 @@ kind: AdminNetworkPolicy
 metadata:
   name: cluster-security-policy
 spec:
-  # Priority (0-99, lower number = higher priority)
   priority: 10
-
-  # Subject: pods this policy applies to
   subject:
     namespaces:
       matchLabels:
         environment: production
-
-  # Ingress rules
   ingress:
-  # Rule 1: Allow from monitoring namespace (high priority)
   - name: allow-monitoring
     action: Allow
     from:
@@ -51,26 +154,19 @@ spec:
     - portNumber:
         protocol: TCP
         port: 9090
-
-  # Rule 2: Deny from untrusted zones
   - name: deny-untrusted
     action: Deny
     from:
     - namespaces:
         matchLabels:
           trust-level: untrusted
-
-  # Rule 3: Pass to NetworkPolicy for same-namespace traffic
-  - name: pass-same-namespace
+  - name: pass-production
     action: Pass
     from:
     - namespaces:
         matchLabels:
           environment: production
-
-  # Egress rules
   egress:
-  # Rule 1: Allow to DNS
   - name: allow-dns
     action: Allow
     to:
@@ -81,522 +177,38 @@ spec:
     - portNumber:
         protocol: UDP
         port: 53
-
-  # Rule 2: Deny to external (internet)
-  - name: deny-external
+  - name: deny-everything-else
     action: Deny
     to:
     - networks:
       - 0.0.0.0/0
 ```
 
-**Spec Fields**:
-- **priority**: 0-99 (lower number = higher priority, evaluated first)
-- **subject**: Pods/namespaces this policy applies to
-- **ingress**: Ingress rules (who can connect to subject pods)
-- **egress**: Egress rules (where subject pods can connect)
+Note that `0.0.0.0/0` matches pod and node addresses as well as external ones.
 
-**Rule Actions**:
-- **Allow**: Explicitly allow traffic (terminates evaluation)
-- **Deny**: Explicitly deny traffic (terminates evaluation)
-- **Pass**: Pass to next ANP or NetworkPolicy (continues evaluation)
+ACLs created in each zone (IPv4 single-stack; `<pg>` is the hashed port group
+name, `<as-…>` the hashed address set of that rule):
 
----
+| Rule | Priority | Direction | Match | Action |
+|------|----------|-----------|-------|--------|
+| ingress 0 `allow-monitoring` | 29000 | `to-lport` | `outport == @<pg> && ((ip4.src == $<as-in0>)) && tcp && tcp.dst==9090` | `allow-related` |
+| ingress 1 `deny-untrusted` | 28999 | `to-lport` | `outport == @<pg> && ((ip4.src == $<as-in1>))` | `drop` |
+| ingress 2 `pass-production` | 28998 | `to-lport` | `outport == @<pg> && ((ip4.src == $<as-in2>))` | `pass` |
+| egress 0 `allow-dns` | 29000 | `from-lport` | `inport == @<pg> && ((ip4.dst == $<as-eg0>)) && udp && udp.dst==53` | `allow-related` |
+| egress 1 `deny-everything-else` | 28999 | `from-lport` | `inport == @<pg> && ((ip4.dst == $<as-eg1>))` | `drop` |
 
-## BaselineAdminNetworkPolicy
+All five are in tier 1. `<as-eg1>` contains the CIDR `0.0.0.0/0`.
 
-**Baseline provides default behavior** after all ANPs evaluated:
+A BANP that denies all remaining ingress:
 
 ```yaml
 apiVersion: policy.networking.k8s.io/v1alpha1
 kind: BaselineAdminNetworkPolicy
 metadata:
-  name: default-baseline
-spec:
-  # Subject: all pods
-  subject:
-    namespaces: {}  # Empty = all namespaces
-
-  # Ingress baseline
-  ingress:
-  # Default: deny all ingress not explicitly allowed
-  - name: default-deny
-    action: Deny
-    from:
-    - namespaces: {}
-
-  # Egress baseline
-  egress:
-  # Default: allow all egress
-  - name: default-allow
-    action: Allow
-    to:
-    - networks:
-      - 0.0.0.0/0
-```
-
-**Baseline is evaluated last** (after all ANPs with priority 0-99).
-
----
-
-## Policy Evaluation Order
-
-**Full evaluation chain**:
-
-```
-Packet arrives
-  ↓
-1. AdminNetworkPolicy (priority 0)
-     Action: Pass → Continue
-  ↓
-2. AdminNetworkPolicy (priority 10)
-     Action: Allow → ALLOW (terminate)
-  ↓
-(If all ANPs Pass or no match)
-  ↓
-3. NetworkPolicy (namespace-level)
-     Match: Allow → ALLOW
-     No match: Continue
-  ↓
-4. BaselineAdminNetworkPolicy
-     Action: Deny → DENY (terminate)
-```
-
-**Example evaluation**:
-
-```
-Packet: monitoring-pod → production-pod:9090
-
-Step 1: ANP priority=10 (cluster-security-policy)
-  Rule: allow-monitoring
-  Match: from monitoring namespace, to port 9090
-  Action: Allow → ALLOW (terminate)
-
-Result: Traffic allowed (NetworkPolicy not evaluated)
-```
-
-```
-Packet: untrusted-pod → production-pod:8080
-
-Step 1: ANP priority=10 (cluster-security-policy)
-  Rule: deny-untrusted
-  Match: from untrusted namespace
-  Action: Deny → DENY (terminate)
-
-Result: Traffic denied (NetworkPolicy not evaluated)
-```
-
-```
-Packet: production-pod-1 → production-pod-2:8080
-
-Step 1: ANP priority=10 (cluster-security-policy)
-  Rule: pass-same-namespace
-  Match: from production namespace
-  Action: Pass → Continue
-
-Step 2: NetworkPolicy (namespace-level)
-  Match: Allow same-namespace → ALLOW
-
-Result: Traffic allowed (via NetworkPolicy)
-```
-
----
-
-## OVN ACL Generation
-
-### ACL Priority Mapping
-
-**AdminNetworkPolicy priority → OVN ACL priority**:
-
-**Formula**: `OVN ACL Priority = 30000 - (ANP Priority × 100)`
-
-```
-ANP priority 0  → OVN ACL priority 30000 (highest)
-ANP priority 10 → OVN ACL priority 29000
-ANP priority 50 → OVN ACL priority 25000
-ANP priority 99 → OVN ACL priority 20100 (lowest ANP priority)
-NetworkPolicy   → OVN ACL priority 1000-2000
-Baseline ANP    → OVN ACL priority 1750-1651 (tier 3)
-```
-
-**Note**: Verified against OVN-Kubernetes 0.9.x with OVN 26.03. Priority constants defined in `go-controller/pkg/ovn/controller/admin_network_policy/types.go`.
-
-**Rule ordering within the same ANP**: each ANP owns a block of 100 OVN priorities (`ANPMaxRulesPerObject`). The rule at index `i` gets `ovnPriority - i`, so the first rule has the highest priority. Ingress and egress rules are numbered independently (both start at the ANP's base priority); they do not collide because they are evaluated in different pipelines.
-
-```go
-// go-controller/pkg/ovn/controller/admin_network_policy/types.go
-func newAdminNetworkPolicyState(raw *anpapi.AdminNetworkPolicy) (*adminNetworkPolicyState, error) {
-    anp := &adminNetworkPolicyState{
-        name:         raw.Name,
-        anpPriority:  raw.Spec.Priority,
-        ovnPriority:  (ANPFlowStartPriority - raw.Spec.Priority*ANPMaxRulesPerObject),
-        ingressRules: make([]*gressRule, 0),
-        egressRules:  make([]*gressRule, 0),
-    }
-    // ...
-    for i, rule := range raw.Spec.Ingress {
-        anpRule, err := newAdminNetworkPolicyIngressRule(rule, int32(i), anp.ovnPriority-int32(i))
-        // ...
-        anp.ingressRules = append(anp.ingressRules, anpRule)
-    }
-    for i, rule := range raw.Spec.Egress {
-        anpRule, err := newAdminNetworkPolicyEgressRule(rule, int32(i), anp.ovnPriority-int32(i))
-        // ...
-        anp.egressRules = append(anp.egressRules, anpRule)
-    }
-    // ...
-}
-```
-
-### ACL Generation Example
-
-`ensureAdminNetworkPolicy` (`admin_network_policy.go`) builds the desired state in three steps (subject pods → port group ports, rule peers → address sets, rules → ACLs) and then creates or updates everything in NBDB. Each rule is converted by `convertANPRuleToACL`:
-
-```go
-// go-controller/pkg/ovn/controller/admin_network_policy/admin_network_policy.go
-// convertANPRuleToACL takes the given gressRule and converts it into an ACL(0 ports rule) or
-// multiple ACLs(ports are set) and returns those ACLs for a given gressRule
-func (c *Controller) convertANPRuleToACL(rule *gressRule, pgName, anpName string, aclLoggingParams *libovsdbutil.ACLLoggingLevels, isBanp bool) []*nbdb.ACL {
-    // create match based on direction and address-set name
-    asIndex := GetANPPeerAddrSetDbIDs(anpName, rule.gressPrefix, fmt.Sprintf("%d", rule.gressIndex), c.controllerName, isBanp)
-    l3Match := constructMatchFromAddressSet(rule.gressPrefix, asIndex)
-    // create match based on rule type (ingress/egress) and port-group
-    lportMatch := libovsdbutil.GetACLMatch(pgName, "", libovsdbutil.ACLDirection(rule.gressPrefix))
-    // ...
-    for protocol, l4Match := range libovsdbutil.GetL4MatchesFromNetworkPolicyPorts(rule.ports) {
-        if l4Match == libovsdbutil.UnspecifiedL4Match {
-            // ...
-            match = fmt.Sprintf("%s && %s", lportMatch, l3Match)
-        } else {
-            match = fmt.Sprintf("%s && %s && %s", lportMatch, l3Match, l4Match)
-        }
-        acl := libovsdbutil.BuildANPACL(
-            getANPRuleACLDbIDs(anpName, rule.gressPrefix, fmt.Sprintf("%d", rule.gressIndex), protocol, c.controllerName, isBanp),
-            int(rule.priority),
-            match,
-            rule.action,
-            libovsdbutil.ACLDirectionToACLPipeline(libovsdbutil.ACLDirection(rule.gressPrefix)),
-            aclLoggingParams,
-        )
-        acls = append(acls, acl)
-    }
-    // ... one more ACL per protocol for named ports, if any
-
-    return acls
-}
-```
-
-A rule without ports produces one ACL; a rule with ports produces one ACL per protocol. `BuildANPACL` sets the tier from the ACL type (`GetACLTier`): tier 1 for ANP, tier 3 for BANP; NetworkPolicy ACLs are in tier 2.
-
-**Generated ACLs** (for ANP priority=10 with 3 ingress rules; `<pg>` is the hashed ANP port group name, `$<as-N>` the hashed peer address set of rule N):
-
-```bash
-# ACL for allow-monitoring (rule index 0)
-Priority: 29000
-Direction: to-lport
-Match: "outport == @<pg> && ((ip4.src == $<as-0>)) && tcp && tcp.dst==9090"
-Action: allow-related
-Tier: 1
-
-# ACL for deny-untrusted (rule index 1)
-Priority: 28999
-Direction: to-lport
-Match: "outport == @<pg> && ((ip4.src == $<as-1>))"
-Action: drop
-Tier: 1
-
-# ACL for pass-same-namespace (rule index 2)
-Priority: 28998
-Direction: to-lport
-Match: "outport == @<pg> && ((ip4.src == $<as-2>))"
-Action: pass  # skip the remaining tier-1 ACLs, continue with NetworkPolicy (tier 2)
-Tier: 1
-```
-
----
-
-## ACL Match Expression Building
-
-### Subject Matching
-
-**One port group per ANP holds the subject pods**. Its name is a hash of the ANP's DB IDs, not a readable string:
-
-```go
-// go-controller/pkg/ovn/controller/admin_network_policy/utils.go
-func GetANPPortGroupDbIDs(anpName string, isBanp bool, controller string) *libovsdbops.DbObjectIDs {
-    idsType := libovsdbops.PortGroupAdminNetworkPolicy
-    if isBanp {
-        idsType = libovsdbops.PortGroupBaselineAdminNetworkPolicy
-    }
-    return libovsdbops.NewDbObjectIDs(idsType, controller,
-        map[libovsdbops.ExternalIDKey]string{
-            libovsdbops.ObjectNameKey: anpName,
-        })
-}
-
-func (c *Controller) getANPPortGroupName(anpName string, isBanp bool) string {
-    return libovsdbutil.GetPortGroupName(GetANPPortGroupDbIDs(anpName, isBanp, c.controllerName))
-}
-```
-
-The ports are computed by `convertANPSubjectToLSPs`, which lists the namespaces and pods selected by the subject and collects the logical switch ports of the selected pods that are local to this zone. The port group, the ACLs and the peer address sets are created in one transaction by `createNewANP`.
-
-In the ACL the subject is matched with `GetACLMatch`: `outport == @<pg>` for ingress rules (traffic delivered *to* the subject) and `inport == @<pg>` for egress rules (traffic sent *from* the subject).
-
-### Ingress Rule Matching
-
-**Peers are matched by IP address through an address set, not through peer port groups**. `expandANPRulePeers` resolves each rule's peers (namespaces, pods, and for egress rules also nodes and CIDRs) to IP addresses, which are stored in one address set per rule (`GetANPPeerAddrSetDbIDs`). The L3 part of the match is then:
-
-```go
-// go-controller/pkg/ovn/controller/admin_network_policy/utils.go
-// constructMatchFromAddressSet returns the L3Match for an ACL constructed from a gressRule
-func constructMatchFromAddressSet(gressPrefix string, addrSetIndex *libovsdbops.DbObjectIDs) string {
-    hashedAddressSetNameIPv4, hashedAddressSetNameIPv6 := addressset.GetHashNamesForAS(addrSetIndex)
-    var match string
-    direction := getDirectionFromGressPrefix(gressPrefix)
-
-    switch {
-    case config.IPv4Mode && config.IPv6Mode:
-        match = fmt.Sprintf("(ip4.%s == $%s || ip6.%s == $%s)", direction, hashedAddressSetNameIPv4, direction, hashedAddressSetNameIPv6)
-    case config.IPv4Mode:
-        match = fmt.Sprintf("(ip4.%s == $%s)", direction, hashedAddressSetNameIPv4)
-    case config.IPv6Mode:
-        match = fmt.Sprintf("(ip6.%s == $%s)", direction, hashedAddressSetNameIPv6)
-    }
-
-    return fmt.Sprintf("(%s)", match)
-}
-```
-
-`direction` is `src` for ingress rules and `dst` for egress rules. Port matches come from `libovsdbutil.GetL4MatchesFromNetworkPolicyPorts`.
-
-**Example match expressions** (IPv4 single-stack):
-
-```
-allow-monitoring rule:
-  "outport == @<pg> && ((ip4.src == $<as-0>)) && tcp && tcp.dst==9090"
-
-deny-untrusted rule:
-  "outport == @<pg> && ((ip4.src == $<as-1>))"
-
-pass-same-namespace rule:
-  "outport == @<pg> && ((ip4.src == $<as-2>))"
-```
-
----
-
-## Action Mapping
-
-### ANP Actions to OVN ACL Actions
-
-```go
-// go-controller/pkg/ovn/controller/admin_network_policy/utils.go
-// GetACLActionForANPRule returns the corresponding OVN ACL action for a given ANP rule action
-func GetACLActionForANPRule(action anpapi.AdminNetworkPolicyRuleAction) string {
-    var ovnACLAction string
-    switch action {
-    case anpapi.AdminNetworkPolicyRuleActionAllow:
-        ovnACLAction = nbdb.ACLActionAllowRelated
-    case anpapi.AdminNetworkPolicyRuleActionDeny:
-        ovnACLAction = nbdb.ACLActionDrop
-    case anpapi.AdminNetworkPolicyRuleActionPass:
-        ovnACLAction = nbdb.ACLActionPass
-    default:
-        panic(fmt.Sprintf("Failed to build ANP ACL: unknown acl action %s", action))
-    }
-    return ovnACLAction
-}
-```
-
-BANP rules use `GetACLActionForBANPRule`, which only knows Allow and Deny.
-
-**Action semantics**:
-
-| ANP Action | OVN ACL Action | Behavior |
-|------------|----------------|----------|
-| **Allow** | `allow-related` | Allow traffic + related connections (e.g., return traffic) |
-| **Deny** | `drop` | Drop traffic (no ICMP unreachable) |
-| **Pass** | `pass` | Stop evaluating this tier and continue with the next tier |
-
-**Pass action implementation**:
-- `pass`: OVN skips the remaining ACLs of the current tier (tier 1, ANP)
-- ACLs in the following tiers are still evaluated: NetworkPolicy (tier 2), then BANP (tier 3)
-- If nothing matches in the later tiers, the traffic is allowed (OVN's default when no ACL matches)
-
----
-
-## NBDB State
-
-### ACLs for AdminNetworkPolicy
-
-```bash
-# Show ACLs for AdminNetworkPolicy
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl find ACL external_ids:\"k8s.ovn.org/owner-type\"=AdminNetworkPolicy external_ids:\"k8s.ovn.org/name\"=cluster-security-policy
-
-# ACL 1: allow-monitoring
-_uuid               : anp-acl1-uuid
-action              : allow-related
-direction           : to-lport
-match               : "outport == @<pg> && ((ip4.src == $<as-0>)) && tcp && tcp.dst==9090"
-priority            : 29000
-tier                : 1
-
-# ACL 2: deny-untrusted
-_uuid               : anp-acl2-uuid
-action              : drop
-direction           : to-lport
-match               : "outport == @<pg> && ((ip4.src == $<as-1>))"
-priority            : 28999
-tier                : 1
-
-# ACL 3: pass-same-namespace
-_uuid               : anp-acl3-uuid
-action              : pass
-direction           : to-lport
-match               : "outport == @<pg> && ((ip4.src == $<as-2>))"
-priority            : 28998
-tier                : 1
-```
-
-### Port Group and Address Sets
-
-```bash
-# Subject port group of the ANP (name is a hash)
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl find port_group external_ids:\"k8s.ovn.org/owner-type\"=AdminNetworkPolicy external_ids:\"k8s.ovn.org/name\"=cluster-security-policy
-
-# Peer address sets of the ANP (one per rule and IP family)
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl find address_set external_ids:\"k8s.ovn.org/owner-type\"=AdminNetworkPolicy external_ids:\"k8s.ovn.org/name\"=cluster-security-policy
-```
-
-The port group only contains the subject pods that are local to this zone; the address sets contain the IPs of all peers regardless of zone.
-
----
-
-## SBDB Logical Flows
-
-### Ingress ACL Flows
-
-```bash
-# Show logical flows for ANP ACLs
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-sbctl lflow-list node1 | grep "ls_out_acl_eval" | grep "<pg>"
-
-# Ingress ANP rules are to-lport ACLs, so they are evaluated in the switch egress
-# pipeline (ls_out_acl_eval). Table numbers and exact actions depend on the OVN version.
-# Logical flow priority = NBDB ACL priority + 1000.
-
-# allow-monitoring (ACL priority 29000)
-priority=30000, match=(... outport == @<pg> && ((ip4.src == $<as-0>)) && tcp && tcp.dst==9090)  # allow-related
-
-# deny-untrusted (ACL priority 28999)
-priority=29999, match=(... outport == @<pg> && ((ip4.src == $<as-1>)))  # drop
-
-# pass-same-namespace (ACL priority 28998)
-priority=29998, match=(... outport == @<pg> && ((ip4.src == $<as-2>)))  # pass: go on to the next tier
-```
-
-**Flow Priority Order**:
-```
-Tier 1: ANP rules      (ACL priority 30000 for ANP priority 0, 29000-28901 for ANP priority 10, ...)
-Tier 2: NetworkPolicy  (evaluated only if no tier-1 ACL gave a verdict, or after a pass)
-Tier 3: Baseline ANP   (ACL priority 1750-1651)
-Tiers are evaluated in order; priorities only order ACLs within a tier.
-```
-
----
-
-## Packet Flow with AdminNetworkPolicy
-
-### Scenario: Monitoring Pod → Production Pod
-
-**Monitoring pod connects to production pod on port 9090**:
-
-```bash
-# From monitoring pod
-kubectl exec -n monitoring prometheus -- curl http://production-pod:9090/metrics
-```
-
-**Packet Flow Table**:
-
-| Step | Where | srcIP:port | dstIP:port | ACL Evaluation | Result |
-|------|-------|------------|------------|----------------|--------|
-| 1 | Monitoring pod | 10.128.0.5:54321 | 10.128.1.10:9090 | - | Packet sent |
-| 2 | Node switch (ingress) | 10.128.0.5:54321 | 10.128.1.10:9090 | - | Port security |
-| 3 | Node switch (ACL table) | 10.128.0.5:54321 | 10.128.1.10:9090 | **Evaluate ANP** | - |
-| 4 | ANP ACL priority=29000 | 10.128.0.5:54321 | 10.128.1.10:9090 | **Match allow-monitoring** | **Allow** |
-| 5 | Node switch (routing) | 10.128.0.5:54321 | 10.128.1.10:9090 | - | Route to dest |
-| 6 | Production pod | 10.128.0.5:54321 | 10.128.1.10:9090 | - | Receive |
-
-**Key Observations**:
-- **Step 4**: ANP rule matched (allow-monitoring, ACL priority 29000)
-- **Action: Allow**: Traffic allowed, evaluation terminates
-- **NetworkPolicy skipped**: ANP Allow terminates evaluation chain
-
-### Scenario: Untrusted Pod → Production Pod (Denied)
-
-**Untrusted pod tries to connect**:
-
-```bash
-# From untrusted pod
-kubectl exec -n untrusted untrusted-pod -- curl http://production-pod:8080
-```
-
-**Packet Flow Table**:
-
-| Step | Where | srcIP:port | dstIP:port | ACL Evaluation | Result |
-|------|-------|------------|------------|----------------|--------|
-| 1 | Untrusted pod | 10.128.2.5:54321 | 10.128.1.10:8080 | - | Packet sent |
-| 2 | Node switch (ACL table) | 10.128.2.5:54321 | 10.128.1.10:8080 | **Evaluate ANP** | - |
-| 3 | ANP ACL priority=28999 | 10.128.2.5:54321 | 10.128.1.10:8080 | **Match deny-untrusted** | **Drop** |
-| 4 | - | - | - | **Packet dropped** | **Connection fails** |
-
-**Key Observations**:
-- **Step 3**: ANP rule matched (deny-untrusted, ACL priority 28999)
-- **Action: Deny**: Traffic dropped
-- **Connection fails**: Client sees timeout
-
-### Scenario: Same-Namespace Traffic (Pass to NetworkPolicy)
-
-**Production pod-1 → Production pod-2**:
-
-```bash
-# From production pod
-kubectl exec -n production pod-1 -- curl http://pod-2:8080
-```
-
-**Packet Flow Table**:
-
-| Step | Where | ACL Evaluation | Result |
-|------|-------|----------------|--------|
-| 1 | Node switch (ACL) | **ANP ACL priority=28998 (pass-same-namespace)** | **Pass** (continue) |
-| 2 | Node switch (ACL) | **NetworkPolicy (namespace-level)** | Match: Allow |
-| 3 | Node switch (routing) | - | Route to pod-2 |
-
-**Key Observations**:
-- **Step 1**: ANP Pass action → evaluation continues
-- **Step 2**: NetworkPolicy evaluated and allows traffic
-- **Action: Pass** allows multi-tier policy enforcement
-
----
-
-## Baseline AdminNetworkPolicy
-
-### Default Deny with Baseline
-
-**Baseline provides default-deny** for traffic not explicitly allowed:
-
-```yaml
-apiVersion: policy.networking.k8s.io/v1alpha1
-kind: BaselineAdminNetworkPolicy
-metadata:
-  name: default-baseline
+  name: default
 spec:
   subject:
-    namespaces: {}  # All namespaces
-
+    namespaces: {}
   ingress:
   - name: default-deny-ingress
     action: Deny
@@ -604,213 +216,99 @@ spec:
     - namespaces: {}
 ```
 
-**NBDB ACL**:
+produces one ACL: tier 3, priority 1750, `to-lport`,
+`outport == @<banp-pg> && ((ip4.src == $<banp-as>))`, action `drop`. The
+address set holds the IPs of all non-host-network pods, so this BANP does not
+affect traffic from nodes or from outside the cluster.
+
+## Where a packet meets the ACLs
+
+ACLs of a port group are applied on the logical switch of each member port.
+Subject pods are only added to the port group in their own zone, so:
+
+- an **ingress** rule is evaluated on the **destination** (subject) pod's
+  node, when the packet is about to be delivered to the pod's port;
+- an **egress** rule is evaluated on the **source** (subject) pod's node, when
+  the packet enters the switch from the pod's port, after load balancing.
+
+Peers are matched by IP address only, which is why the peer's node does not
+need any ANP object for that peer.
+
+`prometheus` (namespace labelled `role: monitoring`, node A) connects to a
+production pod on node B, port 9090, with the example ANP above:
+
+| Step | Where | What |
+|------|-------|------|
+| 1 | Node A, switch of `prometheus` | Pod is not an ANP subject: no tier-1 ACL applies on its port. (If it were a subject, egress rules would be evaluated here) |
+| 2 | Node A → node B | Normal pod-to-pod forwarding |
+| 3 | Node B, switch of the production pod, towards the pod's port | Tier 1: ACL 29000 matches (`ip4.src` in `<as-in0>`, TCP 9090) → `allow-related`. Tiers 2 and 3 are not consulted |
+| 4 | Production pod | Receives the connection; replies are allowed as part of the tracked connection |
+
+Variants at step 3:
+
+- Source in a `trust-level: untrusted` namespace: ACL 28999 → `drop`. The
+  client sees a timeout.
+- Source in another production namespace: ACL 28998 → `pass`. Tier 2 decides:
+  if a NetworkPolicy selects the destination pod, the connection is allowed
+  only if that policy allows it. If none does, tier 3 (BANP) decides, and if
+  the BANP has no matching rule the connection is allowed.
+- Source matching no ANP rule: same as `pass`.
+
+## Status
+
+Every zone reports its own condition on the policy
+(`go-controller/pkg/ovn/controller/admin_network_policy/status.go`):
+
+| Field | Value |
+|-------|-------|
+| `type` | `Ready-In-Zone-<zone name>` |
+| `reason` | `SetupSucceeded` or `SetupFailed` |
+
+## Verification
+
+In the default interconnect deployment the NBDB of a node is reached through
+the `nb-ovsdb` container of its `ovnkube-node` pod. Subject pods only appear
+in the port group on the node where they run.
 
 ```bash
-# Baseline ACL (low priority)
-priority: 500
-match: "inport == @all_pods"
-action: drop
-```
-
-**Evaluation**:
-```
-If no ANP or NetworkPolicy allows traffic:
-  ↓
-Baseline ANP (priority=500): Deny
-  ↓
-Traffic dropped
-```
-
----
-
-## Verification Commands
-
-### Check AdminNetworkPolicy
-
-```bash
-# List AdminNetworkPolicies
 kubectl get adminnetworkpolicy
+kubectl get baselineadminnetworkpolicy
+kubectl get adminnetworkpolicy cluster-security-policy -o jsonpath='{.status.conditions}'
 
-# Show ANP details
-kubectl get adminnetworkpolicy cluster-security-policy -o yaml
+NB="kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb --"
 
-# Check priority
-kubectl get adminnetworkpolicy -o custom-columns=NAME:.metadata.name,PRIORITY:.spec.priority
+# ACLs of an ANP (use owner-type BaselineAdminNetworkPolicy and name default for the BANP)
+$NB ovn-nbctl --columns=priority,direction,match,action,tier find ACL \
+  'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy' \
+  'external_ids:"k8s.ovn.org/name"=cluster-security-policy'
+
+# Subject port group and its ports
+$NB ovn-nbctl --columns=name,ports find Port_Group \
+  'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy' \
+  'external_ids:"k8s.ovn.org/name"=cluster-security-policy'
+
+# Peer address set of ingress rule 0
+$NB ovn-nbctl --columns=name,addresses find Address_Set \
+  'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy' \
+  'external_ids:"k8s.ovn.org/name"=cluster-security-policy' \
+  external_ids:direction=Ingress external_ids:gress-index=0
 ```
 
-### Check ACLs in NBDB
+Things to check when a rule does not seem to apply:
 
-```bash
-# List ACLs for ANP
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl find ACL external_ids:\"k8s.ovn.org/owner-type\"=AdminNetworkPolicy external_ids:\"k8s.ovn.org/name\"=cluster-security-policy
-
-# Check ACL priority
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl find ACL tier=1 | grep priority
-```
-
-### Check Port Groups
-
-```bash
-# Show port groups for ANP
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl find port_group external_ids:\"k8s.ovn.org/owner-type\"=AdminNetworkPolicy external_ids:\"k8s.ovn.org/name\"=cluster-security-policy
-
-# List ports in subject port group
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl get port_group <pg> ports
-```
-
-### Test Traffic Enforcement
-
-```bash
-# Test allowed traffic (monitoring → production)
-kubectl exec -n monitoring prometheus -- curl -v http://production-pod:9090/metrics
-# Should succeed
-
-# Test denied traffic (untrusted → production)
-kubectl exec -n untrusted untrusted-pod -- curl -v --connect-timeout 5 http://production-pod:8080
-# Should timeout (denied)
-```
-
----
-
-## Common Issues
-
-### Issue 1: ANP Not Enforced
-
-**Symptom**: Traffic flows despite Deny rule
-
-**Possible Causes**:
-1. Lower-priority ANP or NetworkPolicy allows traffic
-2. Subject selector doesn't match pods
-3. ACLs not generated
-
-**Debug**:
-
-```bash
-# Check ANP subject matches pods
-kubectl get pods -l environment=production --show-labels
-
-# Check ACLs generated
-ovn-nbctl find ACL external_ids:\"k8s.ovn.org/owner-type\"=AdminNetworkPolicy external_ids:\"k8s.ovn.org/name\"=<name>
-
-# Check priority order
-ovn-nbctl find ACL tier=1 | grep -A5 priority | sort -rn
-```
-
-**Fix**: Verify subject selector, check ANP priority order.
-
-### Issue 2: Pass Action Not Working
-
-**Symptom**: Pass action blocks traffic instead of continuing
-
-**Possible Causes**:
-1. No NetworkPolicy or Baseline to continue evaluation
-2. ACL action incorrect (drop instead of pass)
-
-**Debug**:
-
-```bash
-# Check ACL action for Pass rule
-ovn-nbctl list ACL <acl-uuid> | grep action
-# Should show: pass
-
-# Check if NetworkPolicy exists
-kubectl get networkpolicy -n <namespace>
-```
-
-**Fix**: Verify ACL action is `pass`, ensure NetworkPolicy or Baseline exists.
-
-### Issue 3: Wrong Priority Order
-
-**Symptom**: Lower-priority ANP evaluated before higher-priority
-
-**Possible Causes**:
-1. OVN ACL priority calculation incorrect
-2. Multiple ANPs with same priority
-
-**Debug**:
-
-```bash
-# Check ANP priorities
-kubectl get adminnetworkpolicy -o custom-columns=NAME:.metadata.name,PRIORITY:.spec.priority
-
-# Check OVN ACL priorities
-ovn-nbctl find ACL tier=1 | grep -A10 priority | sort -rn
-```
-
-**Fix**: Ensure ANP priorities unique, verify ACL priority calculation.
-
----
-
-## Best Practices
-
-### 1. Use Lower Priority Numbers for Critical Policies
-
-```yaml
-# ✅ Good: High-priority (low number) for security-critical rules
-apiVersion: policy.networking.k8s.io/v1alpha1
-kind: AdminNetworkPolicy
-metadata:
-  name: critical-security
-spec:
-  priority: 0  # Highest priority
-  subject:
-    namespaces:
-      matchLabels:
-        security: critical
-```
-
-### 2. Use Pass Action for Layered Policies
-
-```yaml
-# ✅ Good: ANP allows broad categories, NetworkPolicy handles details
-spec:
-  ingress:
-  - name: pass-to-networkpolicy
-    action: Pass  # Continue to NetworkPolicy
-    from:
-    - namespaces:
-        matchLabels:
-          environment: production
-```
-
-### 3. Implement Default Deny with Baseline
-
-```yaml
-# ✅ Good: Baseline provides default-deny safety net
-apiVersion: policy.networking.k8s.io/v1alpha1
-kind: BaselineAdminNetworkPolicy
-metadata:
-  name: default-deny
-spec:
-  subject:
-    namespaces: {}
-  ingress:
-  - name: default-deny
-    action: Deny
-    from:
-    - namespaces: {}
-```
-
----
+- The zone condition on the policy is `SetupSucceeded`, and there is no
+  `ANPWithUnsupportedPriority` or `ANPWithDuplicatePriority` event.
+- The port group on the **subject pod's node** contains the pod's port.
+- The peer's IP is in the rule's address set.
+- A rule earlier in the same policy, or an ANP with a lower `spec.priority`,
+  matches first.
+- After a `Pass`, the verdict comes from NetworkPolicy or the BANP.
 
 ## See Also
 
-- [NetworkPolicy](../../features/network-security-controls/network-policy.md) - Standard Kubernetes NetworkPolicy
-- [Baseline AdminNetworkPolicy](../../features/network-security-controls/admin-network-policy.md#baselineadminnetworkpolicy-sample-api) - Default policy configuration
-- [EgressFirewall](../egress-traffic/egressfirewall.md) - Namespace-level egress firewall
-- [AdminNetworkPolicy Controller](../../controllers/ovn-controller/adminnetworkpolicy-controller.md) - Controller implementation
+- [AdminNetworkPolicy feature documentation](../../features/network-security-controls/admin-network-policy.md)
+- [AdminNetworkPolicy controller](../../controllers/ovn-controller/adminnetworkpolicy-controller.md)
+- [NetworkPolicy](../../features/network-security-controls/network-policy.md)
+- [EgressFirewall](../egress-traffic/egressfirewall.md)
 
----
-
-## Document Control
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-04-20 | Documentation Team | Initial AdminNetworkPolicy flow (Phase 4, Week 20) |
-
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

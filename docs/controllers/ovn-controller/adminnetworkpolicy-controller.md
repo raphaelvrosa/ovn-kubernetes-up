@@ -60,7 +60,7 @@ ANPs with **Pass** action allow traffic to "fall through" to NetworkPolicy or BA
 **Pod**: `ovnkube-node` (DaemonSet)
 **Container**: `ovnkube-controller` (shared with other zone controllers)
 **Replicas**: 1 per node (zone-scoped)
-**Metrics Port**: 9108
+**Metrics Port**: Set with `--metrics-bind-address` (no built-in default); `<node IP>:9410` in the helm deployment (`OVN_METRICS_WORKER_PORT` in `dist/images/ovnkube.sh`)
 **Leader Election**: No (zone-local reconciliation)
 
 ### API Versions
@@ -833,8 +833,7 @@ The controller is started from `DefaultNetworkController.run` with `oc.anpContro
 No specific CLI flags. The controller respects:
 
 **Global Flags**:
-- `--metrics-bind-address=:9108`: Metrics port (inherited)
-- `--nbdb-address=unix:/var/run/ovn/ovnnb_db.sock`: NBDB socket (inherited)
+- `--metrics-bind-address`: Address and port of the ovnkube metrics server (no default in the binary; `<node IP>:9410` when the container is started with `ovnkube.sh ovnkube-controller-with-node`)
 
 **Environment Variables**:
 - `OVNKUBE_LOGLEVEL`: Log verbosity (inherited)
@@ -862,61 +861,20 @@ No custom webhooks. ANP/BANP validation is handled by the upstream CRD schema.
 
 **Run Unit Tests**:
 ```bash
-make test GINKGO_FOCUS="Admin Network Policy"
+cd go-controller
+go test ./pkg/ovn/ -ginkgo.focus="OVN ANP Operations|OVN BANP Operations"
+go test ./pkg/ovn/controller/admin_network_policy/...
 ```
 
-**Example Test**:
-```go
-var _ = Describe("OVN Admin Network Policy", func() {
-    It("should create ACLs with correct priority for ANP priority 5", func() {
-        anp := &anpapi.AdminNetworkPolicy{
-            ObjectMeta: metav1.ObjectMeta{Name: "test-anp"},
-            Spec: anpapi.AdminNetworkPolicySpec{
-                Priority: 5,
-                Subject: anpapi.AdminNetworkPolicySubject{
-                    Namespaces: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
-                },
-                Ingress: []anpapi.AdminNetworkPolicyIngressRule{{
-                    Action: anpapi.AdminNetworkPolicyRuleActionAllow,
-                    From: []anpapi.AdminNetworkPolicyIngressPeer{{
-                        Namespaces: &metav1.LabelSelector{MatchLabels: map[string]string{"tier": "frontend"}},
-                    }},
-                }},
-            },
-        }
+### E2E Tests
 
-        err := fakeOvn.controller.WatchAdminNetworkPolicy()
-        Eventually(fakeOvn.nbClient).Should(libovsdbtest.HaveData(
-            &nbdb.ACL{
-                Priority: 29500,  // 30000 - (5 * 100)
-                Action: nbdb.ACLActionAllowRelated,
-                // ...
-            },
-        ))
-    })
-})
-```
-
-### Integration Tests
-
-**E2E Test File**: `test/e2e/admin_network_policy.go`
-
-**Test Scenarios**:
-- ANP Allow action permits traffic denied by NetworkPolicy
-- ANP Deny action blocks traffic allowed by NetworkPolicy
-- ANP Pass action defers to NetworkPolicy
-- BANP acts as default deny after NetworkPolicy
-- Multiple ANPs at different priorities (precedence)
-- Named port resolution with multiple backends
-- Namespace label changes trigger policy updates
+`test/e2e/admin_network_policy.go` contains no specs. The only specs in `test/e2e/` that create AdminNetworkPolicy and BaselineAdminNetworkPolicy objects are the ACL logging specs in `test/e2e/acl_logging.go`.
 
 **Run E2E Tests**:
 ```bash
-# Local Kind cluster
-make test-e2e GINKGO_FOCUS="AdminNetworkPolicy"
-
-# OpenShift cluster
-make test-e2e-openshift GINKGO_FOCUS="AdminNetworkPolicy"
+# Local Kind cluster (from test/, created with contrib/kind.sh)
+cd test
+make control-plane WHAT="ACL Logging for AdminNetworkPolicy and BaselineAdminNetworkPolicy"
 ```
 
 ### Manual Testing
@@ -930,7 +888,7 @@ metadata:
 spec:
   priority: 50
   subject:
-    namespaceSelector:
+    namespaces:
       matchLabels:
         security: restricted
   egress:
@@ -940,51 +898,46 @@ spec:
       - 0.0.0.0/0
   - action: Allow
     to:
-    - namespaceSelector:
+    - namespaces:
         matchLabels:
           internal: "true"
 ```
 
 **Verify Port Group**:
 ```bash
-# List Port Groups
-ovn-nbctl list Port_Group | grep anp_deny-external-egress
+# Port group names are hashes, so look the port group up by external_ids.
+ovn-nbctl find Port_Group 'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy' 'external_ids:"k8s.ovn.org/name"=deny-external-egress'
 
 # Check ports in Port Group
-ovn-nbctl get Port_Group anp_deny-external-egress ports
+ovn-nbctl --columns=ports find Port_Group 'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy' 'external_ids:"k8s.ovn.org/name"=deny-external-egress'
 ```
 
 **Verify ACLs**:
 ```bash
 # List ACLs for ANP
-ovn-nbctl find ACL external_ids:owner-controller=anp_deny-external-egress
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy' 'external_ids:"k8s.ovn.org/name"=deny-external-egress'
 
-# Example output:
-# _uuid               : 12345678-1234-1234-1234-123456789abc
+# Example output for the first egress rule (abbreviated, hashes are placeholders):
 # action              : drop
 # direction           : from-lport
-# match               : "inport == @anp_deny-external-egress && ip4.dst == 0.0.0.0/0"
+# match               : "inport == @a9876543210 && ((ip4.dst == $a1234567890))"
 # priority            : 25000
-# external_ids        : {direction=Egress, "k8s.ovn.org/name"=deny-external-egress, "k8s.ovn.org/owner-controller"=ovnkube-controller, ...}
+# external_ids        : {direction=Egress, "k8s.ovn.org/name"=deny-external-egress, "k8s.ovn.org/owner-controller"=default-network-controller, ...}
 ```
 
 **Verify Address Set**:
 ```bash
 # List Address Sets for ANP
-ovn-nbctl list Address_Set | grep anp_deny-external-egress
+ovn-nbctl find Address_Set 'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy' 'external_ids:"k8s.ovn.org/name"=deny-external-egress'
 
-# Check addresses
-ovn-nbctl get Address_Set anp_deny-external-egress_egress_1 addresses
+# Check addresses of the second egress rule's address set
+ovn-nbctl --columns=addresses find Address_Set 'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy' 'external_ids:"k8s.ovn.org/name"=deny-external-egress' external_ids:direction=Egress external_ids:gress-index=1
 ```
 
 **Check Metrics**:
 ```bash
-# Query Prometheus metrics
-curl -s localhost:9108/metrics | grep admin_network_policies_rules
-
-# Example output:
-# ovnkube_controller_admin_network_policies_rules{action="Deny",direction="egress"} 2
-# ovnkube_controller_admin_network_policies_rules{action="Allow",direction="egress"} 1
+# Query Prometheus metrics on the address given with --metrics-bind-address
+curl -s <metrics-bind-address>/metrics | grep admin_network_policies
 ```
 
 ---
@@ -1011,7 +964,7 @@ ovn-nbctl get Port_Group anp_web-deny-egress ports
 kubectl get pods -A -l <subject-selector>
 
 # 4. Check ACLs on Port Group
-ovn-nbctl find ACL external_ids:owner-controller=anp_web-deny-egress
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy' 'external_ids:"k8s.ovn.org/name"=web-deny-egress'
 # Expected: ACL with action=drop
 
 # 5. Check if ACLs are attached to Port Group
@@ -1120,7 +1073,7 @@ kubectl get anp high-priority -o jsonpath='{.spec.priority}'
 # Expected: 10 (lower number = higher priority)
 
 # 2. Check ACL priority in NBDB
-ovn-nbctl find ACL external_ids:owner-controller=anp_high-priority
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy' 'external_ids:"k8s.ovn.org/name"=high-priority'
 # Expected priority: 29000 (30000 - 10*100)
 
 # 3. Check for priority collisions
@@ -1146,7 +1099,7 @@ kubectl edit anp high-priority
 kubectl patch anp conflicting-anp --type=merge -p '{"spec":{"priority":11}}'
 
 # Verify ACL priority after update
-ovn-nbctl find ACL external_ids:owner-controller=anp_high-priority
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy' 'external_ids:"k8s.ovn.org/name"=high-priority'
 ```
 
 **Prevention**:
@@ -1174,7 +1127,7 @@ kubectl get pod <peer-pod> -o jsonpath='{.spec.containers[*].ports}'
 # Expected: Port with name "http"
 
 # 3. Check ACL match in NBDB
-ovn-nbctl find ACL external_ids:owner-controller=anp_allow-http
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy' 'external_ids:"k8s.ovn.org/name"=allow-http'
 # Expected: ACL with match like "ip4.src == 10.244.0.5 && tcp && tcp.src == 8080"
 
 # 4. Check controller logs for named port resolution
@@ -1231,7 +1184,7 @@ ovn-nbctl list Port_Group | grep anp_stale-policy
 # Expected: No results
 
 # 3. Check for stale ACLs
-ovn-nbctl find ACL external_ids:owner-controller=anp_stale-policy
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy' 'external_ids:"k8s.ovn.org/name"=stale-policy'
 # Expected: No results
 
 # 4. Check controller cache (via logs)
@@ -1251,12 +1204,12 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep 
 ovn-nbctl destroy Port_Group anp_stale-policy
 
 # Manual cleanup of stale ACLs
-for acl_uuid in $(ovn-nbctl find ACL external_ids:owner-controller=anp_stale-policy | grep _uuid | awk '{print $3}'); do
+for acl_uuid in $(ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy' 'external_ids:"k8s.ovn.org/name"=stale-policy' | grep _uuid | awk '{print $3}'); do
     ovn-nbctl destroy ACL $acl_uuid
 done
 
 # Manual cleanup of stale Address_Sets
-for as_uuid in $(ovn-nbctl find Address_Set external_ids:owner-controller=anp_stale-policy | grep _uuid | awk '{print $3}'); do
+for as_uuid in $(ovn-nbctl find Address_Set 'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy' 'external_ids:"k8s.ovn.org/name"=stale-policy' | grep _uuid | awk '{print $3}'); do
     ovn-nbctl destroy Address_Set $as_uuid
 done
 
@@ -1265,7 +1218,7 @@ kubectl delete pod -n ovn-kubernetes ovnkube-node-<node>
 ```
 
 **Prevention**:
-- Monitor NBDB for orphaned objects: `ovn-nbctl find Port_Group external_ids:owner-type=AdminNetworkPolicy`
+- Monitor NBDB for orphaned objects: `ovn-nbctl find Port_Group 'external_ids:"k8s.ovn.org/owner-type"=AdminNetworkPolicy'`
 - Run repair logic periodically (already happens on controller restart)
 - Use `kubectl delete anp --wait` to ensure deletion completes
 
@@ -1321,29 +1274,29 @@ func (c *Controller) Collect(ch chan<- prometheus.Metric) {
 
 ### Common Metrics
 
-**Work Queue Metrics** (inherited from Kubernetes client-go):
+**Work Queue Metrics**: The client-go work queue metrics are registered with the `ovnkube_controller_workqueue_` prefix (`go-controller/pkg/metrics/workqueue.go`), and only when scale metrics are enabled (`--metrics-enable-scale`, helm value `global.enableMetricsScale`).
 
 | Metric | Labels | Description |
 |--------|--------|-------------|
-| `workqueue_depth` | `name="adminNetworkPolicy"` | Current number of items in ANP queue |
-| `workqueue_depth` | `name="baselineAdminNetworkPolicy"` | Current number of items in BANP queue |
-| `workqueue_depth` | `name="anpNamespaces"` | Current number of namespace events queued |
-| `workqueue_depth` | `name="anpPods"` | Current number of pod events queued |
-| `workqueue_depth` | `name="anpNodes"` | Current number of node events queued |
-| `workqueue_adds_total` | `name="adminNetworkPolicy"` | Total number of ANP events added |
-| `workqueue_retries_total` | `name="adminNetworkPolicy"` | Total number of ANP reconciliation retries |
-| `workqueue_longest_running_processor_seconds` | `name="adminNetworkPolicy"` | Longest running ANP reconciliation |
+| `ovnkube_controller_workqueue_depth` | `name="adminNetworkPolicy"` | Current number of items in ANP queue |
+| `ovnkube_controller_workqueue_depth` | `name="baselineAdminNetworkPolicy"` | Current number of items in BANP queue |
+| `ovnkube_controller_workqueue_depth` | `name="anpNamespaces"` | Current number of namespace events queued |
+| `ovnkube_controller_workqueue_depth` | `name="anpPods"` | Current number of pod events queued |
+| `ovnkube_controller_workqueue_depth` | `name="anpNodes"` | Current number of node events queued |
+| `ovnkube_controller_workqueue_adds_total` | `name="adminNetworkPolicy"` | Total number of ANP events added |
+| `ovnkube_controller_workqueue_retries_total` | `name="adminNetworkPolicy"` | Total number of ANP reconciliation retries |
+| `ovnkube_controller_workqueue_longest_running_processor_seconds` | `name="adminNetworkPolicy"` | Longest running ANP reconciliation |
 
 **Example Queries**:
 ```promql
 # ANP queue backlog
-workqueue_depth{name="adminNetworkPolicy"}
+ovnkube_controller_workqueue_depth{name="adminNetworkPolicy"}
 
 # ANP reconciliation failure rate
-rate(workqueue_retries_total{name="adminNetworkPolicy"}[5m])
+rate(ovnkube_controller_workqueue_retries_total{name="adminNetworkPolicy"}[5m])
 
 # Slow ANP reconciliations (> 5s)
-workqueue_longest_running_processor_seconds{name="adminNetworkPolicy"} > 5
+ovnkube_controller_workqueue_longest_running_processor_seconds{name="adminNetworkPolicy"} > 5
 ```
 
 ### Logs
@@ -1418,8 +1371,8 @@ kubectl annotate anp test-anp dummy=healthcheck --overwrite
 kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller --tail=10 | grep "test-anp"
 # Expected: "Processing sync for Admin Network Policy test-anp"
 
-# Check work queue depth (should be low under normal load)
-curl -s localhost:9108/metrics | grep 'workqueue_depth{name="adminNetworkPolicy"}'
+# Check work queue depth (needs --metrics-enable-scale; <node IP>:9410 in the helm deployment)
+curl -s http://<node IP>:9410/metrics | grep 'ovnkube_controller_workqueue_depth{name="adminNetworkPolicy"}'
 ```
 
 ---
@@ -2143,4 +2096,4 @@ spec:
 
 **Next Controller**: Network Policy Controller (namespace-scoped NetworkPolicy enforcement)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

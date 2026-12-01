@@ -30,7 +30,7 @@ The **EgressIP Node Controller** configures node-level infrastructure to support
 | **Container** | `ovnkube-controller` |
 | **Deployment** | DaemonSet (1 per node) |
 | **Scope** | Node-local (configures local interfaces, routes, IP rules, nftables) |
-| **Metrics Port** | 9107 (shared with node controllers) |
+| **Metrics Port** | Set with `--metrics-bind-address` (no built-in default); `<node IP>:9410` in the helm deployment (`ovnkube.sh ovnkube-controller-with-node` / `ovn-node`) |
 | **Sub-Managers** | Route Manager, IP Rule Manager, NFT Element Manager, Link Manager |
 
 ---
@@ -587,6 +587,7 @@ func (c *Controller) addIPToAnnotation(ip string) error {
 apiVersion: v1
 kind: Node
 metadata:
+  name: worker-1
   annotations:
     k8s.ovn.org/secondary-host-egress-ips: '["192.168.1.100","10.0.0.50"]'
 ```
@@ -712,15 +713,14 @@ ip addr
 **Test Scenarios**:
 1. EgressIP assignment to single pod
 2. EgressIP assignment to multiple pods
-3. EgressIP reassignment (different IP)
-4. EgressIP deletion
-5. Namespace selector changes
-6. Pod selector changes
-7. Multi-interface EgressIP
+3. EgressIP deletion
+4. Multiple namespaces
+5. Multi-interface EgressIP
 
 **Running Tests**:
 ```bash
-make test GINKGO_FOCUS="EgressIP Node Controller"
+cd go-controller
+go test ./pkg/node/controllers/egressip/...
 ```
 
 ### Manual Testing
@@ -741,7 +741,6 @@ kubectl get node worker-1 -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/seco
 # Check routing table exists
 ip route show table 1003
 # default via 192.168.1.1 dev eth1
-# 10.96.0.0/12 via 169.254.169.4 dev breth0
 # 192.168.1.0/24 dev eth1 scope link
 ```
 
@@ -775,23 +774,9 @@ conntrack -L | grep 192.168.1.100
 
 ### Prometheus Metrics
 
-**Metric Endpoint**: `http://<node-ip>:9107/metrics`
+**Metric Endpoint**: `http://<node-ip>:9410/metrics` in the helm deployment (`--metrics-bind-address`; no built-in default)
 
-**Controller Metrics**:
-```
-# Work queue depth
-workqueue_depth{name="eipeip"} 0
-workqueue_depth{name="eipnamespace"} 0
-workqueue_depth{name="eippods"} 0
-
-# Work queue processing
-workqueue_adds_total{name="eipeip"} 15
-workqueue_retries_total{name="eipeip"} 2
-
-# Sub-manager metrics
-route_manager_routes_total 42
-ip_rule_manager_rules_total 8
-```
+The controller defines no metrics of its own. Its work queues are named `eipeip`, `eipnamespace` and `eippods`; the route manager and IP rule manager export no metrics.
 
 ### Logs
 
@@ -1145,4 +1130,4 @@ type podIPConfig struct {
 - **Next**: [EgressService Node Controller](egressservice-node-controller.md)
 - **Up**: [Node-Level Controllers](../index.md#node-level-controllers-ovnkube-node)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

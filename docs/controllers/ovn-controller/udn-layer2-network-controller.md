@@ -7,14 +7,6 @@
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Manages Layer2 topology for User Defined Networks (UDN) by creating and maintaining OVN logical switches, gateway routers, load balancers, and network policies for secondary networks with Layer2 connectivity semantics.
@@ -38,7 +30,7 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 - Controller Manager: `go-controller/pkg/controllermanager/controller_manager.go` (`NewNetworkController`)
 - Shared Node Controller: `go-controller/pkg/controllers/node/node_controller.go` (`NodeController`, `NodeHandler`)
 
-**Metrics Endpoint**: `:9108/metrics`
+**Metrics Endpoint**: address given with `--metrics-bind-address` (the ovnkube binary has no default; without the flag no metrics server is started). The helm chart starts the `ovnkube-controller` container with `ovnkube.sh ovnkube-controller-with-node`, which binds `<node IP>:9410` (port from `OVN_METRICS_WORKER_PORT`, default 9410; IP from `METRICS_IP`, set by the helm value `global.metricsIp`, otherwise the node's host IP).
 
 **Feature Flags**: 
 - `--enable-multi-network` (required)
@@ -673,10 +665,11 @@ spec:
     role: Primary  # or Secondary
     subnets:
     - 10.100.0.0/16
-    excludeSubnets:  # IPs not allocated to pods
+    infrastructureSubnets:  # IPs not allocated to pods (Primary only)
     - 10.100.0.0/24   # Infrastructure
     mtu: 1400
-    ipamLifecycle: Persistent  # or Transient
+    ipam:
+      lifecycle: Persistent  # the only allowed value; omit for non-persistent IPs
 ```
 
 **Network Info Fields** (accessed via `oc.GetNetInfo()`):
@@ -838,16 +831,13 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep 
 
 ## Metrics
 
-Prometheus metrics exported on `:9108/metrics`:
+The controller shares the ovnkube-controller metrics endpoint (see [Overview](#overview)); there are no per-network LSP, load balancer or ACL counters. The UDN-related metrics are:
 
 | Metric | Type | Description |
 |--------|------|-------------|
-| `ovnkube_controller_sync_duration_seconds{service_<network-name>}` | Gauge | Time to sync services for this network |
-| `ovnkube_controller_lsp_created_total{network="<network-name>"}` | Counter | Total LSPs created |
-| `ovnkube_controller_lsp_deleted_total{network="<network-name>"}` | Counter | Total LSPs deleted |
-| `ovnkube_controller_lb_created_total{network="<network-name>"}` | Counter | Total load balancers created |
-| `ovnkube_controller_acl_created_total{network="<network-name>"}` | Counter | Total ACLs created |
-| `ovnkube_controller_retry_queue_depth{network="<network-name>",type="pod"}` | Gauge | Retry queue depth for pods |
+| `ovnkube_controller_sync_duration_seconds{resource_name="service_<network-name>"}` | Gauge | Time to sync services for this network |
+| `ovnkube_controller_udn_nbdb_programmed_duration_seconds{topology}` | Histogram | NBDB programming duration for UDN network initialization, by topology. Only with `--metrics-enable-scale`; registered on the OVN metrics server (`--ovn-metrics-bind-address`, `<node IP>:9476` in the helm deployment, `OVN_METRICS_BIND_PORT`) |
+| `ovnkube_controller_network_policy_event_latency_seconds{event}` | Histogram | NetworkPolicy add/delete latency, recorded for primary UDNs as well as the default network. Only with `--metrics-enable-scale` |
 
 ---
 
@@ -855,9 +845,9 @@ Prometheus metrics exported on `:9108/metrics`:
 
 ### Unit Tests
 
-**Test Files** (1,251+ lines of Layer2-specific tests):
+**Test Files**:
 - `go-controller/pkg/ovn/layer2_user_defined_network_controller_test.go` - Layer2 UDN controller unit tests
-- `go-controller/pkg/ovn/base_network_controller_user_defined_test.go` - Base UDN controller shared logic (247 lines)
+- `go-controller/pkg/ovn/base_network_controller_user_defined_test.go` - Base UDN controller shared logic
 - `go-controller/pkg/clustermanager/user_defined_network_unit_test.go` - UDN resource management tests
 - `go-controller/pkg/networkmanager/nad_controller_test.go` - NAD processing tests
 - `go-controller/pkg/node/user_defined_node_network_controller_test.go` - Node-level UDN tests
@@ -866,22 +856,19 @@ Prometheus metrics exported on `:9108/metrics`:
 **Test Scenarios Covered**:
 
 1. **Pod Lifecycle** (Primary & Secondary UDNs):
-   - Pod creation/deletion on Layer2 UDN
+   - Pod creation on Layer2 UDN and cleanup of the network's DB entities
    - Multi-homed pod operations (default + secondary network)
-   - Pod migration between nodes
-   - Pod restart with IP preservation (IPAMClaim integration)
 
 2. **Network Topology**:
-   - Secondary UDN (dual interfaces: eth0 + net1)
-   - Primary UDN (single interface: eth0 on UDN, no default network)
+   - Secondary UDN
+   - Primary UDN
    - Interconnect (IC) cluster scenarios
-   - Dynamic UDN allocation across nodes
+   - Dynamic UDN allocation with a remote node
 
 3. **Live Migration** (KubeVirt integration):
    - Source pod LSP enable/disable states
-   - Target pod LSP states during migration phases
-   - Migration failure handling and rollback
-   - Pod phases: `Running` → `Succeeded` during migration
+   - Target pod LSP states during migration phases (target not yet ready, ready, failed)
+   - Source LSP re-enable after a failed migration
 
 4. **Gateway Modes**:
    - Shared Gateway (SGW) mode
@@ -889,32 +876,28 @@ Prometheus metrics exported on `:9108/metrics`:
    - Per-pod SNAT enablement
 
 5. **IPAM Integration**:
-   - IPAMClaim CRD for persistent IPs across pod restarts
-   - IP allocation from cluster-wide subnet pool
-   - IP release on pod deletion
-
-**Test Coverage**: ~75% (Layer2-specific logic + base controller shared code)
+   - IPAMClaim reference in the live-migration specs
 
 **Running Unit Tests**:
 ```bash
 # Run all Layer2 UDN controller tests
 cd go-controller
-make test-go WHAT=./pkg/ovn TEST_ARGS="-ginkgo.focus='layer 2 network'"
+go test ./pkg/ovn/ -ginkgo.focus="layer 2 network"
 
 # Run specific test suites
-make test-go WHAT=./pkg/ovn TEST_ARGS="-ginkgo.focus='Multi-Homed pod'"
-make test-go WHAT=./pkg/ovn TEST_ARGS="-ginkgo.focus='Live Migration'"
+go test ./pkg/ovn/ -ginkgo.focus="Multi-Homed pod"
+go test ./pkg/ovn/ -ginkgo.focus="reconciles a new kubevirt-related pod during its live-migration phases"
 ```
 
 ### E2E Tests
 
-**Test Files** (4,878 lines across 9 network segmentation test files):
-- `test/e2e/network_segmentation.go` (2,517 lines) - Main UDN E2E test suite
-- `test/e2e/network_segmentation_services.go` (569 lines) - Service load balancing
-- `test/e2e/network_segmentation_policy.go` (454 lines) - MultiNetworkPolicy enforcement
-- `test/e2e/network_segmentation_preconfigured_layer2.go` (361 lines) - Pre-configured Layer2 networks
-- `test/e2e/network_segmentation_endpointslices_mirror.go` (308 lines) - EndpointSlice mirroring
-- `test/e2e/network_segmentation_default_network_annotation.go` (228 lines) - Default network annotations
+**Test Files**:
+- `test/e2e/network_segmentation.go` - Main UDN E2E test suite
+- `test/e2e/network_segmentation_services.go` - Services on primary UDNs
+- `test/e2e/network_segmentation_policy.go` - NetworkPolicy on primary UDNs
+- `test/e2e/network_segmentation_preconfigured_layer2.go` - Pre-configured Layer2 networks
+- `test/e2e/network_segmentation_endpointslices_mirror.go` - EndpointSlice mirroring
+- `test/e2e/network_segmentation_default_network_annotation.go` - Default network annotations
 - `test/crd-integration/network_segmentation_api_test.go` - CRD API validation (envtest based, no cluster needed)
 
 **E2E Test Scenarios Covered**:
@@ -922,69 +905,49 @@ make test-go WHAT=./pkg/ovn TEST_ARGS="-ginkgo.focus='Live Migration'"
 1. **Layer2 Primary UDN**:
    - Pod creation with primary UDN (`role: Primary`)
    - Network-status annotation validation (interface `ovn-udn1`)
-   - IP allocation from configured /16 subnet
    - Custom network configuration (custom gateway, reserved CIDRs, infrastructure CIDRs)
 
 2. **Pod-to-Pod Connectivity**:
-   - Same-node pod-to-pod communication (L2 switching)
-   - Cross-node pod-to-pod communication (Geneve tunnels)
-   - IPv4 and IPv6 dual-stack networking
-   - Default network + secondary UDN multi-homing
+   - Cross-node pod-to-pod communication
+   - Isolation from the default network and between overlapping CIDRs
 
-3. **Service Load Balancing**:
-   - ClusterIP service creation on Layer2 UDN
-   - LoadBalancer service with external IPs
-   - Service endpoint discovery via mirrored EndpointSlices
-   - Multi-port services
-   - Service-to-pod load balancing across nodes
+3. **Services**:
+   - Reachability through cluster IP, node port and load balancer
+   - Mirrored EndpointSlices for namespaces with a primary UDN
 
-4. **MultiNetworkPolicy Enforcement**:
-   - Ingress policy enforcement on Layer2 UDN
-   - Egress policy enforcement
-   - Policy with pod selectors
-   - Policy with CIDR-based rules
-   - Policy deny-by-default behavior
+4. **NetworkPolicy Enforcement**:
+   - Pods within a namespace are isolated when a deny policy is present
+   - Ingress allowed to one pod from a particular namespace
 
 5. **Multicast Support**:
    - Multicast UDP traffic between nodes on Layer2 UDN
-   - IGMP query reception and response
 
 6. **Integration with Other Features**:
-   - Live migration with KubeVirt VMs
-   - EgressIP on Layer2 UDN
-   - EgressFirewall rules
+   - KubeVirt VMs on Layer2 primary networks (`test/e2e/kubevirt.go`)
+   - EgressIP on Layer2 UDN (`test/e2e/egressip.go`)
+   - EgressFirewall rules (`test/e2e/egress_firewall.go`)
 
 7. **CRD Types** (NetworkAttachmentDefinition, UserDefinedNetwork, ClusterUserDefinedNetwork):
    - NAD-based Layer2 UDN creation
    - UserDefinedNetwork CRD-based creation
-   - ClusterUserDefinedNetwork for multi-namespace sharing
+   - ClusterUserDefinedNetwork creation
 
 **Running E2E Tests**:
 ```bash
-# Run all network segmentation E2E tests
-cd test/e2e
-make test-e2e FOCUS="Network Segmentation"
+# Run all network segmentation E2E tests (from test/, against a KinD cluster created with contrib/kind.sh).
+# "Network Segmentation" selects the suite by label; the text after it is the Ginkgo focus.
+cd test
+make control-plane WHAT="Network Segmentation"
 
 # Run Layer2-specific tests
-make test-e2e FOCUS="L2 primary UDN"
+make control-plane WHAT="Network Segmentation L2 primary UDN"
 
 # Run service tests
-make test-e2e FOCUS="network-segmentation-services"
+make control-plane WHAT="Network Segmentation : services"
 
 # Run policy tests
-make test-e2e FOCUS="network-segmentation-policy"
+make control-plane WHAT="Network Segmentation Network Policies"
 ```
-
-### Integration Tests
-
-Layer2 UDN controller is tested via integration with:
-
-- **Cluster Manager Controllers**: UDN CR creation triggers NAD generation and Layer2 controller instantiation
-- **Node Controllers**: Gateway configuration for external connectivity
-- **Service Controllers**: Load balancer synchronization with Layer2 network switches
-- **Policy Controllers**: ACL generation from MultiNetworkPolicy CRDs
-
-**Integration Coverage**: Verified through E2E tests that exercise full stack (Cluster Manager → OVN Controller → Node → OVN NBDB/SBDB)
 
 ---
 
@@ -1024,4 +987,4 @@ Layer2 UDN controller is tested via integration with:
 **Last Validated**: 2026-04-29  
 **Source Code Version**: main branch
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

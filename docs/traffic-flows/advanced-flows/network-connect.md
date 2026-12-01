@@ -1,905 +1,545 @@
-# Network Connect - UDN Interconnection
-
-> **Last Updated**: 2026-04-20
-> **Architecture Mode**: Interconnect Mode (Distributed)
-> **Purpose**: Document UDN interconnection via Network Connect
-
----
+# Network Connect - Traffic Between Connected UDNs
 
 ## Overview
 
-Network Connect enables controlled connectivity between isolated User Defined Networks (UDNs). By default, UDNs are completely isolated from each other - pods in one UDN cannot communicate with pods in another UDN. Network Connect creates explicit network paths between UDNs through OVN routing, allowing controlled multi-tenant communication.
+Primary User Defined Networks (UDNs and CUDNs) are isolated from each other:
+each network has its own logical switches and its own router, and nothing
+routes between them. A `ClusterNetworkConnect` (CNC) removes that isolation
+for a chosen set of networks.
 
-**Key Concepts**:
-- **UDN Isolation**: Default state - UDNs cannot communicate
-- **Network Connect**: CR that enables cross-UDN connectivity
-- **Multi-Cluster Connect**: Connect UDNs across multiple namespaces
-- **Routing Installation**: Routes added between UDN cluster routers
-- **Bidirectional**: Connect establishes routes in both directions
+The model is a hub, not a set of pairwise links:
 
----
+- One CNC selects **N networks** with `spec.networkSelectors`. All selected
+  networks become reachable from each other. No extra objects are needed for
+  a full mesh.
+- For each CNC, OVN-Kubernetes creates one **connect router**. Every selected
+  network's router is attached to it with a point-to-point link.
+- Routing **policies** on each network's router steer traffic for the other
+  selected networks to the connect router. **Static routes** on the connect
+  router deliver it to the destination network.
+- Connectivity is not transitive across CNCs. If one CNC selects networks A
+  and B and another selects B and C, A and C are not connected: policies are
+  only created between networks listed in the same CNC.
 
-## Default UDN Isolation
+This page follows a packet across that topology. For the API, the controllers
+and the feature guide, see:
 
-### Without Network Connect
+- [ClusterNetworkConnect API reference](../../api-reference/crds/clusternetworkconnect.md)
+- [Cluster manager network connect controller](../../controllers/cluster-manager/networkconnect-cluster.md)
+- [Zone network connect controller](../../controllers/ovn-controller/networkconnect-controller.md)
+- [Cluster Network Connect feature guide](../../features/user-defined-networks/cluster-network-connect.md)
 
-**Two isolated UDNs**:
+### Prerequisites and limits
 
-```
-Tenant A (namespace: tenant-a)
-  UDN: tenant-a-network (172.16.0.0/16)
-  Pod A: 172.16.0.5
+- The feature is enabled with the `enable-network-connect` flag and requires
+  network segmentation (`IsNetworkConnectEnabled` in
+  `go-controller/pkg/util/multi_network.go`).
+- Only primary networks are connected. Networks with the no-overlay or EVPN
+  transport are rejected by the cluster manager.
+- Selected networks must not have overlapping subnets, and must not mix
+  IPv4-only with IPv6-only networks.
+- The zone controller assumes one node per zone (the local node is the node
+  whose name equals the zone name).
 
-Tenant B (namespace: tenant-b)
-  UDN: tenant-b-network (172.17.0.0/16)
-  Pod B: 172.17.0.5
-
-Pod A → Pod B:  ❌ BLOCKED (no route)
-Pod B → Pod A:  ❌ BLOCKED (no route)
-```
-
-**Why isolated?**
-- Different logical switches: `tenant-a-network_node1` vs `tenant-b-network_node1`
-- Different cluster routers: `tenant-a-network_ovn_cluster_router` vs `tenant-b-network_ovn_cluster_router`
-- **No routes between routers**
-
-**Verification**:
-
-```bash
-# Try ping from tenant-a pod to tenant-b pod via UDN
-kubectl exec -n tenant-a pod-a -- ping -I net1 172.17.0.5
-# Result: timeout (no route to host)
-
-# Check routes in UDN cluster router
-ovn-nbctl lr-route-list tenant-a-network_ovn_cluster_router
-# No routes to 172.17.0.0/16
-```
-
----
-
-## Network Connect Custom Resource
-
-### ClusterNetworkConnect
-
-**Enables connectivity between UDNs across namespaces**:
+## The API in One Example
 
 ```yaml
 apiVersion: k8s.ovn.org/v1
 kind: ClusterNetworkConnect
 metadata:
-  name: tenant-a-to-tenant-b
+  name: tenants
 spec:
-  # Source UDN
-  fromNetwork:
-    name: tenant-a-network
-    namespace: tenant-a
-
-  # Destination UDN
-  toNetwork:
-    name: tenant-b-network
-    namespace: tenant-b
+  networkSelectors:
+  - networkSelectionType: PrimaryUserDefinedNetworks
+    primaryUserDefinedNetworkSelector:
+      namespaceSelector:
+        matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values:
+          - tenant-a
+          - tenant-b
+          - tenant-c
+  connectSubnets:
+  - cidr: 192.168.0.0/16
+    networkPrefix: 24
+  connectivity:
+  - PodNetwork
+  - ServiceNetwork
 ```
 
-**Spec Fields**:
-- **fromNetwork**: Source UDN (name + namespace)
-- **toNetwork**: Destination UDN (name + namespace)
+- `networkSelectors` selects primary UDNs by namespace
+  (`PrimaryUserDefinedNetworks`) or CUDNs by label
+  (`ClusterUserDefinedNetworks`). The three namespaces above give a full mesh
+  between three networks with a single object.
+- `connectSubnets` is the address pool for the links between the connect
+  router and the network routers. It is immutable and must not overlap the
+  pod, join, transit, service or masquerade subnets, nor the `connectSubnets`
+  of another CNC selecting the same network.
+- `connectivity` lists `PodNetwork` and/or `ServiceNetwork`.
 
-**Effect**: Creates bidirectional routes between the two UDN cluster routers.
-
-### NetworkConnect (Namespace-Scoped)
-
-**Connects UDNs within same namespace**:
+A CUDN selector uses labels on the CUDN instead of namespaces:
 
 ```yaml
 apiVersion: k8s.ovn.org/v1
-kind: NetworkConnect
-metadata:
-  name: primary-to-secondary
-  namespace: tenant-a
-spec:
-  # Source UDN (in same namespace)
-  fromNetwork: tenant-a-primary
-
-  # Destination UDN (in same namespace)
-  toNetwork: tenant-a-secondary
-```
-
-**Use Case**: Same tenant with multiple UDNs (e.g., primary and secondary networks).
-
----
-
-## Network Connect Workflow
-
-### Creation and Route Programming
-
-**Step-by-step flow**:
-
-| Step | Component | Action | Duration |
-|------|-----------|--------|----------|
-| 1 | User | Create ClusterNetworkConnect CR | - |
-| 2 | API Server | Validate CR, persist to etcd | ~50ms |
-| 3 | Zone Controller | Watch ClusterNetworkConnect, reconcile | ~100ms |
-| 4 | Zone Controller | Read source and destination UDN details | ~50ms |
-| 5 | Zone Controller | Create static route in source UDN router | ~100ms |
-| 6 | Zone Controller | Create static route in destination UDN router | ~100ms |
-| 7 | OVN Northd | Translate NBDB routes to SBDB flows | ~500ms |
-| 8 | ovn-controller | Program OVS flows on nodes | ~500ms |
-| **Total** | | **Route programming complete** | **~1.3s** |
-
-**NBDB Changes**:
-
-```bash
-# Before Network Connect
-ovn-nbctl lr-route-list tenant-a-network_ovn_cluster_router
-# No routes to tenant-b subnet
-
-# After Network Connect
-ovn-nbctl lr-route-list tenant-a-network_ovn_cluster_router
-# 172.17.0.0/16 via tenant-b-network_ovn_cluster_router (static)
-
-ovn-nbctl lr-route-list tenant-b-network_ovn_cluster_router
-# 172.16.0.0/16 via tenant-a-network_ovn_cluster_router (static)
-```
-
----
-
-## Controller Implementation
-
-### Network Connect Controllers
-
-**Locations**:
-- `go-controller/pkg/clustermanager/networkconnect/` (cluster-manager)
-- `go-controller/pkg/ovn/controller/networkconnect/` (ovnkube-controller, one per zone)
-
-The implemented API is the cluster-scoped `ClusterNetworkConnect` (CNC) CR. A CNC does not name a "from" and a "to" network: it selects a set of networks with `spec.networkSelectors`, provides `spec.connectSubnets` for the interconnect addressing, and lists the `spec.connectivity` types to enable (pod network and/or service network). The connected networks' routers are not routed to each other directly; each CNC gets its own **connect router** and every selected network's router is attached to it.
-
-**Step 1 - cluster-manager** (`syncClusterNetworkConnect` in `cluster_network_connect.go`): discovers the networks selected by the CNC (`discoverSelectedNetworks`), validates them, allocates a tunnel key for the connect router and a point-to-point subnet per network out of `connectSubnets` (`allocateSubnets`), and writes both to annotations on the CNC. It also updates the CNC status.
-
-**Step 2 - zone controller**: reacts to the annotated CNC:
-
-```go
-// go-controller/pkg/ovn/controller/networkconnect/controller.go
-
-// syncCNC synchronizes the OVN topology for a CNC.
-func (c *Controller) syncCNC(cnc *networkconnectv1.ClusterNetworkConnect) error {
-    // Get or create CNC state
-    // ...
-    allocatedSubnets, err := util.ParseNetworkConnectSubnetAnnotation(cnc)
-    // ...
-
-    // STEP1: Create the connect router for the CNC using tunnel ID from CNC annotation
-    // This is always a one time operation - Every CNC has exactly one connect router.
-    // tunnelID is set by cluster manager during CNC creation and is considered immutable
-    if cncState.tunnelID == 0 {
-        // Parse tunnel key from annotation (set by cluster manager)
-        tunnelID, err := util.ParseNetworkConnectTunnelKeyAnnotation(cnc)
-        // ...
-        if tunnelID == 0 {
-            // wait for the cluster manager to set the annotation
-            return nil
-        }
-        // Create the connect router
-        if err := c.ensureConnectRouter(cnc, tunnelID); err != nil {
-            return fmt.Errorf("failed to ensure connect router for CNC %s: %v", cnc.Name, err)
-        }
-        cncState.tunnelID = tunnelID
-    }
-
-    if err := c.syncNetworkConnections(cnc, allocatedSubnets); err != nil {
-        return fmt.Errorf("failed to sync network connections for CNC %s: %v", cnc.Name, err)
-    }
-    return nil
-}
-```
-
-`syncNetworkConnections` (`topology.go`) then builds, per connected network, one NBDB transaction containing:
-
-```go
-// in syncNetworkConnections, for each desired network
-if partialConnectivityDesired && localActive {
-    createOps, err = c.ensurePartialConnectivityACLsOps(createOps, partialConnState, networkID)
-    // ...
-}
-
-// Create/update ports connecting the connect router and network router
-// Local node: full port pair with peer; Remote nodes: connect-router port only
-createOps, err = c.ensureConnectPortsOps(createOps, cnc, netInfo, subnets, allNodes, localActive)
-// ...
-
-// Ensure routing policies on the network router (local-active networks only)
-if localActive {
-    createOps, err = c.ensureRoutingPoliciesOps(createOps, cncName, netInfo, allocatedSubnets)
-    // ...
-}
-
-// Ensure static routes on the connect router.
-createOps, err = c.ensureStaticRoutesOps(createOps, cnc, netInfo, subnets, allNodes, localActive)
-// ...
-
-if serviceConnectivityDesired {
-    createOps, err = c.ensureLoadBalancerGroupOps(createOps, serviceLBG, netInfo, localActive)
-    // ...
-}
-
-// Transact all ops (ports, policies, routes, ACLs, LBG) in a single transaction per network
-```
-
-`partialConnectivityDesired` means service connectivity without pod connectivity; `localActive` means the network is active on this zone's node.
-
-**Key Operations**:
-1. **Watch**: the zone controller reconciles CNCs, and re-reconciles them on NAD, node and service changes (`reconcileCNC`, `syncNAD`, `reconcileNode`, `reconcileService`)
-2. **Connect router**: `ensureConnectRouter` creates one logical router per CNC
-3. **Patch ports**: `ensureConnectPortsOps` connects each network's router to the connect router, using addresses from the per-network subnet in the CNC annotation (per node for Layer3 networks, a single port for Layer2 networks)
-4. **Routing policies**: `ensureRoutingPoliciesOps` adds logical router *policies* on each network's router that steer traffic destined to the other connected networks to the connect router
-5. **Static routes**: `ensureStaticRoutesOps` adds static routes on the *connect router* towards each connected network's subnets
-6. **Services**: `ensureLoadBalancerGroupOps` adds the connected networks' ClusterIP load balancers to a per-CNC load balancer group so they are reachable from the other connected networks; with service-only connectivity, ACLs on the network's switch (`ensurePartialConnectivityACLsOps`) pass traffic to service CIDRs and drop new connections to the connected networks' pod subnets
-4. **Set External IDs**: Tag routes with network-connect identifier
-
----
-
-## OVN Topology After Network Connect
-
-### Before Network Connect
-
-**Isolated UDN routers**:
-
-```
-Tenant A:
-  UDN Switch (tenant-a-network_node1)
-    ↓
-  UDN Cluster Router (tenant-a-network_ovn_cluster_router)
-    - Routes: 172.16.0.0/16 (local)
-
-Tenant B:
-  UDN Switch (tenant-b-network_node1)
-    ↓
-  UDN Cluster Router (tenant-b-network_ovn_cluster_router)
-    - Routes: 172.17.0.0/16 (local)
-
-❌ No connectivity between routers
-```
-
-### After Network Connect
-
-**Connected UDN routers**:
-
-```
-Tenant A:
-  UDN Switch (tenant-a-network_node1)
-    ↓
-  UDN Cluster Router (tenant-a-network_ovn_cluster_router)
-    - Routes: 172.16.0.0/16 (local)
-    - Routes: 172.17.0.0/16 → tenant-b-network_ovn_cluster_router ✅
-
-Tenant B:
-  UDN Switch (tenant-b-network_node1)
-    ↓
-  UDN Cluster Router (tenant-b-network_ovn_cluster_router)
-    - Routes: 172.17.0.0/16 (local)
-    - Routes: 172.16.0.0/16 → tenant-a-network_ovn_cluster_router ✅
-
-✅ Bidirectional routes installed
-```
-
----
-
-## Traffic Flow - Cross-UDN with Network Connect
-
-### Scenario: Pod A (tenant-a) → Pod B (tenant-b)
-
-**Setup**:
-- Network Connect CR created: `tenant-a-to-tenant-b`
-- Pod A: 172.16.0.5 (tenant-a-network)
-- Pod B: 172.17.0.5 (tenant-b-network)
-
-**Test**:
-
-```bash
-# Ping from Pod A to Pod B via UDN interface
-kubectl exec -n tenant-a pod-a -- ping -I net1 172.17.0.5
-# Now succeeds ✅
-```
-
-### Same-Node Cross-UDN Flow
-
-**Both pods on same node (node1)**:
-
-| Step | Where | srcIP | dstIP | Interface | Comment |
-|------|-------|-------|-------|-----------|---------|
-| 1 | Pod A netns | 172.16.0.5 | 172.17.0.5 | net1 | Send via UDN interface |
-| 2 | veth (host) | 172.16.0.5 | 172.17.0.5 | - | Packet enters OVS |
-| 3 | OVS br-int | 172.16.0.5 | 172.17.0.5 | - | Port on tenant-a UDN switch |
-| 4 | UDN Switch (tenant-a-network_node1) | 172.16.0.5 | 172.17.0.5 | - | Source UDN switch |
-| 5 | UDN Cluster Router (tenant-a-network_ovn_cluster_router) | 172.16.0.5 | 172.17.0.5 | - | **Route lookup: 172.17.0.0/16 → tenant-b router** |
-| 6 | UDN Cluster Router (tenant-b-network_ovn_cluster_router) | 172.16.0.5 | 172.17.0.5 | - | Destination UDN router |
-| 7 | UDN Switch (tenant-b-network_node1) | 172.16.0.5 | 172.17.0.5 | - | Destination UDN switch |
-| 8 | OVS br-int | 172.16.0.5 | 172.17.0.5 | - | Output to Pod B veth |
-| 9 | Pod B netns | 172.16.0.5 | 172.17.0.5 | net1 | Pod B receives |
-
-**Key Observations**:
-- **Static route used**: tenant-a router forwards to tenant-b router
-- **No SNAT**: Source IP preserved (172.16.0.5)
-- **Logical forwarding**: Router-to-router forwarding within OVN
-- **Same node**: All traffic stays on br-int, no physical network
-
-### Cross-Node Cross-UDN Flow
-
-**Pod A on node1, Pod B on node2**:
-
-| Step | Where | srcIP | dstIP | Transport | Comment |
-|------|-------|-------|-------|-----------|---------|
-| 1 | Pod A netns (node1) | 172.16.0.5 | 172.17.0.5 | net1 | Send via UDN |
-| 2 | UDN Switch (tenant-a-network_node1) | 172.16.0.5 | 172.17.0.5 | - | Source switch |
-| 3 | UDN Cluster Router (tenant-a-network_ovn_cluster_router) | 172.16.0.5 | 172.17.0.5 | - | Route to tenant-b router |
-| 4 | UDN Cluster Router (tenant-b-network_ovn_cluster_router) | 172.16.0.5 | 172.17.0.5 | - | Destination router |
-| 5 | **Transit Switch** | 172.16.0.5 | 172.17.0.5 | **Geneve tunnel** | **Cross-zone tunnel** |
-| 6 | UDN Switch (tenant-b-network_node2) | 172.16.0.5 | 172.17.0.5 | - | Destination switch (node2) |
-| 7 | Pod B netns (node2) | 172.16.0.5 | 172.17.0.5 | net1 | Pod B receives |
-
-**Key Observations**:
-- **Transit switch**: Cross-zone traffic uses Geneve tunnel
-- **Distributed routing**: Both UDN routers participate
-- **Source IP preserved**: No SNAT applied
-- **Cross-zone latency**: ~2ms for tunnel overhead
-
-### Return Traffic
-
-**Pod B → Pod A (reply)**:
-
-```
-Pod B (172.17.0.5) → Pod A (172.16.0.5)
-
-1. Pod B sends to 172.16.0.5 via net1
-2. tenant-b switch → tenant-b router
-3. Route lookup: 172.16.0.0/16 → tenant-a router
-4. tenant-a router → tenant-a switch
-5. (Transit tunnel if cross-node)
-6. Pod A receives
-```
-
-**Bidirectional**: Network Connect routes work in both directions.
-
----
-
-## NBDB State with Network Connect
-
-### Static Routes in UDN Routers
-
-**Source UDN router (tenant-a)**:
-
-```bash
-# Show routes
-ovn-nbctl lr-route-list tenant-a-network_ovn_cluster_router
-
-# Output:
-IPv4 Routes
-Route Table <main>:
-            172.16.0.0/16                100.64.0.1 src-ip
-            172.17.0.0/16                172.17.0.1 dst-ip
-                                         ↑
-                                   Route to tenant-b
-```
-
-**Destination UDN router (tenant-b)**:
-
-```bash
-# Show routes
-ovn-nbctl lr-route-list tenant-b-network_ovn_cluster_router
-
-# Output:
-IPv4 Routes
-Route Table <main>:
-            172.17.0.0/16                100.64.0.2 src-ip
-            172.16.0.0/16                172.16.0.1 dst-ip
-                                         ↑
-                                   Route to tenant-a
-```
-
-### Logical Router Static Route Objects
-
-```bash
-# List static routes with Network Connect external IDs
-ovn-nbctl find logical_router_static_route \
-  external_ids:k8s.ovn.org/network-connect!=""
-
-# Output:
-_uuid               : <route1-uuid>
-ip_prefix           : "172.17.0.0/16"
-nexthop             : "172.17.0.1"
-external_ids        : {
-    "k8s.ovn.org/network-connect"="tenant-a-to-tenant-b",
-    "k8s.ovn.org/from-network"="tenant-a/tenant-a-network",
-    "k8s.ovn.org/to-network"="tenant-b/tenant-b-network"
-}
-
-_uuid               : <route2-uuid>
-ip_prefix           : "172.16.0.0/16"
-nexthop             : "172.16.0.1"
-external_ids        : {
-    "k8s.ovn.org/network-connect"="tenant-a-to-tenant-b",
-    "k8s.ovn.org/from-network"="tenant-b/tenant-b-network",
-    "k8s.ovn.org/to-network"="tenant-a/tenant-a-network"
-}
-```
-
-**External IDs**:
-- `k8s.ovn.org/network-connect`: Network Connect CR name
-- `k8s.ovn.org/from-network`: Source UDN (namespace/name)
-- `k8s.ovn.org/to-network`: Destination UDN (namespace/name)
-
----
-
-## SBDB Flow Programming
-
-### Logical Flow for Cross-UDN Routing
-
-**Routing table flows**:
-
-```bash
-# Show routing flows for tenant-a router
-ovn-sbctl lflow-list tenant-a-network_ovn_cluster_router | grep "172.17.0.0/16"
-
-# Output (table 12: lr_in_ip_routing)
-table=12(lr_in_ip_routing), priority=49   , match=(ip4.dst == 172.17.0.0/16),
-  action=(ip.ttl--; reg0 = 172.17.0.1; reg1 = 172.17.0.1; eth.src = 0a:58:ac:11:00:01;
-  outport = "rtos-tenant-b-network_ovn_cluster_router"; flags.loopback = 1; next;)
-
-# Explanation:
-# - Match: Destination in tenant-b subnet (172.17.0.0/16)
-# - Action: Forward to tenant-b router
-# - reg0/reg1: Next hop IP (172.17.0.1 - tenant-b router IP)
-# - outport: Router port to tenant-b router
-```
-
-**Reverse flow (tenant-b → tenant-a)**:
-
-```bash
-# Show routing flows for tenant-b router
-ovn-sbctl lflow-list tenant-b-network_ovn_cluster_router | grep "172.16.0.0/16"
-
-# Output
-table=12(lr_in_ip_routing), priority=49   , match=(ip4.dst == 172.16.0.0/16),
-  action=(ip.ttl--; reg0 = 172.16.0.1; reg1 = 172.16.0.1; eth.src = 0a:58:ac:10:00:01;
-  outport = "rtos-tenant-a-network_ovn_cluster_router"; flags.loopback = 1; next;)
-```
-
-**Key Fields**:
-- **table 12**: `lr_in_ip_routing` (logical router IP routing)
-- **priority 49**: Static route priority
-- **match**: Destination subnet
-- **action**: Decrement TTL, set next hop, forward to peer router
-
----
-
-## Network Connect Deletion
-
-### Cleanup Workflow
-
-**Delete Network Connect CR**:
-
-```bash
-kubectl delete clusternetworkconnect tenant-a-to-tenant-b
-```
-
-**Controller Actions**:
-
-| Step | Component | Action | Duration |
-|------|-----------|--------|----------|
-| 1 | API Server | Delete CR from etcd | ~50ms |
-| 2 | Zone Controller | Detect deletion event | ~100ms |
-| 3 | Zone Controller | Find static routes with network-connect external ID | ~50ms |
-| 4 | Zone Controller | Delete routes from both UDN routers | ~100ms |
-| 5 | OVN Northd | Remove flows from SBDB | ~500ms |
-| 6 | ovn-controller | Remove flows from OVS | ~500ms |
-| **Total** | | **Routes removed** | **~1.3s** |
-
-**NBDB Changes**:
-
-```bash
-# After deletion
-ovn-nbctl lr-route-list tenant-a-network_ovn_cluster_router
-# Route to 172.17.0.0/16 removed ✅
-
-ovn-nbctl lr-route-list tenant-b-network_ovn_cluster_router
-# Route to 172.16.0.0/16 removed ✅
-```
-
-**Connectivity Test**:
-
-```bash
-# Try ping after deletion
-kubectl exec -n tenant-a pod-a -- ping -I net1 172.17.0.5
-# Result: timeout (no route to host) ❌
-```
-
----
-
-## Multiple Network Connects
-
-### One-to-Many Connectivity
-
-**Scenario**: Connect tenant-a to multiple tenants
-
-```yaml
-# Connect tenant-a to tenant-b
-apiVersion: k8s.ovn.org/v1
 kind: ClusterNetworkConnect
 metadata:
-  name: tenant-a-to-tenant-b
+  name: shared-services
 spec:
-  fromNetwork:
-    name: tenant-a-network
-    namespace: tenant-a
-  toNetwork:
-    name: tenant-b-network
-    namespace: tenant-b
----
-# Connect tenant-a to tenant-c
-apiVersion: k8s.ovn.org/v1
-kind: ClusterNetworkConnect
-metadata:
-  name: tenant-a-to-tenant-c
-spec:
-  fromNetwork:
-    name: tenant-a-network
-    namespace: tenant-a
-  toNetwork:
-    name: tenant-c-network
-    namespace: tenant-c
+  networkSelectors:
+  - networkSelectionType: ClusterUserDefinedNetworks
+    clusterUserDefinedNetworkSelector:
+      networkSelector:
+        matchLabels:
+          connect-group: shared-services
+  connectSubnets:
+  - cidr: 192.169.0.0/16
+    networkPrefix: 24
+  connectivity:
+  - ServiceNetwork
 ```
 
-**Result**:
-- tenant-a can reach tenant-b (172.17.0.0/16)
-- tenant-a can reach tenant-c (172.18.0.0/16)
-- tenant-b **cannot** reach tenant-c (not connected)
+## What Gets Created
 
-**Routes in tenant-a router**:
+### Cluster manager: annotations on the CNC
+
+The cluster manager (`syncClusterNetworkConnect` in
+`go-controller/pkg/clustermanager/networkconnect/cluster_network_connect.go`)
+discovers the selected networks, validates them, and writes two annotations
+on the CNC. It creates no OVN objects.
+
+| Annotation | Content |
+|------------|---------|
+| `k8s.ovn.org/connect-router-tunnel-key` | Tunnel key for the connect router. Allocated once per CNC. |
+| `k8s.ovn.org/network-connect-subnet` | JSON map from network owner key to the subnet allocated to that network out of `connectSubnets`. |
+
+The owner key is `layer3_<network-id>` or `layer2_<network-id>`, where the
+network ID is the value of `k8s.ovn.org/network-id` on the network's NAD.
+
+- A Layer3 network gets a whole `networkPrefix`-sized block, because it needs
+  one link per node.
+- A Layer2 network gets a single /31 (IPv4) or /127 (IPv6), carved from a
+  `networkPrefix`-sized block shared with other Layer2 networks.
+
+Example annotation value (illustrative addresses, for one Layer3 and one
+Layer2 network):
+
+```json
+{"layer3_3":{"ipv4":"192.168.0.0/24"},"layer2_4":{"ipv4":"192.168.1.0/31"}}
+```
+
+The cluster manager also sets the `Accepted` condition in `status.conditions`:
+reason `ResourceAllocationSucceeded` with status `True`, or
+`ResourceAllocationFailed` with status `False` and the error as the message.
+
+### Zone controller: OVN objects in each zone
+
+Each zone's network connect controller (`syncCNC` and `syncNetworkConnections`
+in `go-controller/pkg/ovn/controller/networkconnect/`) reads the annotations
+and programs its own northbound database. It waits until the tunnel key
+annotation is present.
+
+Names below use these placeholders:
+
+- `<cnc>`: the CNC name.
+- `<network>`: the network name. For a UDN this is `<namespace>_<udn-name>`;
+  for a CUDN it is `cluster_udn_<cudn-name>`.
+- `<net-prefix>`: `<network>` with `-` and `/` replaced by `.`, followed by
+  `_`. This prefix scopes the network's own switches and routers.
+- `<node>`: a node name.
+
+| Object | Name | Notes |
+|--------|------|-------|
+| Connect router | `connect_router_<cnc>` | `options:requested-tnl-key` is the annotated tunnel key, so the router has the same key in every zone. |
+| Connect router port, Layer3 | `crtor-<cnc>_<network>_<node>` | One per node where the network is active. |
+| Connect router port, Layer2 | `crtor-<cnc>_<network>` | One per network. |
+| Network router port, Layer3 | `rtocr-<network>_<node>_<cnc>` | On `<net-prefix>ovn_cluster_router`. Local node only. |
+| Network router port, Layer2 | `rtocr-<network>_<cnc>` | On `<net-prefix>transit_router`. |
+| Routing policy | priority `9001`, action `reroute` | On the network's router, one per destination network and IP family. |
+| Static route | one per destination prefix | On the connect router. |
+| Load balancer group | `cnc_svc_<cnc>` | Only with `ServiceNetwork`. |
+| ACLs and address set | priorities `500`, `475`, `450` | Only with `ServiceNetwork` and without `PodNetwork`. |
+
+Ports, policies and routes are programmed for every connected network
+regardless of the `connectivity` list. `connectivity` controls the load
+balancer group and the ACLs described under
+[Service Connectivity](#service-connectivity).
+
+**Link addressing.** Each link is a /31 (or /127). The connect router side
+takes the first address and the network router side takes the second
+(`GetP2PAddresses`).
+
+- Layer3: the pair for a node is pair number `<node-id>` inside the network's
+  block, where the node ID is the node's `k8s.ovn.org/node-id` annotation.
+  For example, with an example block of `192.168.0.0/24` and node ID 2, the
+  link is `192.168.0.4/31`: `.4` on the connect router, `.5` on the network
+  router.
+- Layer2: the pair is the allocated /31 itself.
+
+Each connect router port also gets a `requested-tnl-key` computed from the
+allocated subnet and node ID (`GetTunnelKey`), so every zone derives the same
+value without coordination.
+
+**Local and remote nodes (Layer3).** A zone only owns its own node's part of
+a Layer3 network, so the port pair is asymmetric:
+
+- For the **local node**, both `crtor-...` and `rtocr-...` are created and
+  set as each other's `peer`.
+- For a **remote node**, only the `crtor-...` port is created, without a
+  peer, with `options:requested-chassis` set to that node's chassis ID (the
+  `k8s.ovn.org/node-chassis-id` annotation). This makes it a remote port in
+  the southbound database, which is what carries traffic to the other zone.
+
+**Layer2.** The network's transit router and switch are distributed, so a
+single peered port pair is created in each zone where the network is active.
+No remote ports are used for Layer2.
+
+**External IDs.** All of these objects are owned by controller
+`ovnkube-network-connect-controller`:
+
+| Object | `external_ids` |
+|--------|----------------|
+| Connect router | `k8s.ovn.org/name=<cnc>`, `k8s.ovn.org/owner-controller`, `k8s.ovn.org/owner-type=ClusterNetworkConnect` |
+| Router ports | the above plus `network-id`, `node-id` (`0` for Layer2), `router-name` |
+| Routing policies | the above plus `source-network-id`, `destination-network-id`, `ip-family` (`v4` or `v6`), `router-name` |
+| Static routes | the above plus `network-id`, `node-id` (`0` for Layer2), `ip-family` |
+| ACLs | the above plus `type` (`pass-service`, `drop-pod`, `pass-same-network-<network-id>`) |
+
+### Topology
+
+Two Layer3 networks `<A>` and `<B>` connected by one CNC, as seen from the
+zone of `<node1>`. `<node2>` is in another zone.
+
+```mermaid
+graph TB
+    podA["Pod A (ovn-udn1)"] --- swA["switch <A-prefix><node1>"]
+    swA ---|"rtos-<A-prefix><node1>"| lrA["<A-prefix>ovn_cluster_router"]
+    lrA ---|"rtocr-<A>_<node1>_<cnc> / crtor-<cnc>_<A>_<node1>"| cr["connect_router_<cnc>"]
+    cr ---|"crtor-<cnc>_<B>_<node1> / rtocr-<B>_<node1>_<cnc>"| lrB["<B-prefix>ovn_cluster_router"]
+    lrB ---|"rtos-<B-prefix><node1>"| swB["switch <B-prefix><node1>"]
+    swB --- podB["Pod B (ovn-udn1)"]
+    cr -.->|"crtor-<cnc>_<B>_<node2> (remote port, requested-chassis)"| n2["zone of <node2>"]
+```
+
+## Packet Walk: Same Node
+
+Pod A is on network `<A>`, Pod B on network `<B>`, both Layer3, both on
+`<node1>`. The CNC includes `PodNetwork`.
+
+| Step | Where | What happens |
+|------|-------|--------------|
+| 1 | Pod A | Sends to Pod B's IP through its primary UDN interface `ovn-udn1`. Pod B is off-subnet, so the packet goes to the network's gateway. |
+| 2 | Switch `<A-prefix><node1>` | Forwards to the router port. |
+| 3 | `<A-prefix>ovn_cluster_router` | Policy at priority `9001` matches `inport == "rtos-<A-prefix><node1>" && ip4.dst == <B pod subnet>` and reroutes to the connect router's address on the A/`<node1>` link. |
+| 4 | `rtocr-<A>_<node1>_<cnc>` to `crtor-<cnc>_<A>_<node1>` | The packet crosses the peered link into `connect_router_<cnc>`. |
+| 5 | `connect_router_<cnc>` | Static route for `<node1>`'s host subnet of network B, next hop the network-router address on the B/`<node1>` link. |
+| 6 | `crtor-<cnc>_<B>_<node1>` to `rtocr-<B>_<node1>_<cnc>` | The packet crosses into `<B-prefix>ovn_cluster_router`. |
+| 7 | `<B-prefix>ovn_cluster_router` | Normal network B routing delivers to switch `<B-prefix><node1>`. |
+| 8 | Pod B | Receives the packet on `ovn-udn1`. |
+
+Notes:
+
+- The CNC objects add no NAT. Policies and static routes only reroute, so Pod
+  B sees Pod A's address.
+- The reply takes the mirror path: B's policy matches
+  `inport == "rtos-<B-prefix><node1>"` with A's pod subnet as destination,
+  and the connect router has a route for `<node1>`'s host subnet of A.
+- The policy match on `inport` restricts steering to traffic coming from the
+  local node's pods of the source network.
+
+**Layer2 networks.** The same walk applies with these substitutions:
+
+- The network router is `<net-prefix>transit_router` and the switch is
+  `<net-prefix>ovn_layer2_switch`.
+- The policy `inport` is `trtos-<net-prefix>ovn_layer2_switch`.
+- The connect router has one route for the network's whole pod subnet rather
+  than one per node.
+
+## Packet Walk: Across Nodes
+
+Pod A is on `<node1>`, Pod B on `<node2>`, each node being its own zone.
+
+**Layer3 destination.** Steps 1 to 4 are the same as above; all of them
+happen in `<node1>`'s zone.
+
+| Step | Where | What happens |
+|------|-------|--------------|
+| 5 | `connect_router_<cnc>` in `<node1>`'s zone | Static route for **`<node2>`'s** host subnet of network B, next hop the network-router address on the B/`<node2>` link. |
+| 6 | `crtor-<cnc>_<B>_<node2>` in `<node1>`'s zone | This is the remote port bound to `<node2>`'s chassis. The packet leaves `<node1>` over the overlay tunnel. |
+| 7 | `connect_router_<cnc>` in `<node2>`'s zone | The same port exists here as a local port peered with `rtocr-<B>_<node2>_<cnc>`. The packet crosses into `<B-prefix>ovn_cluster_router`. |
+| 8 | Switch `<B-prefix><node2>`, Pod B | Normal network B delivery. |
+
+The connect router is what makes this work across zones: it has the same
+datapath tunnel key everywhere (from the CNC annotation), and each port has
+the same deterministic tunnel key in every zone. This is why the connect
+router needs a route for every node's host subnet, and why node changes
+trigger a resync in every zone.
+
+The reply is routed independently in `<node2>`'s zone: B's policy there
+reroutes to the connect router, which has a route for `<node1>`'s host subnet
+of A through the remote port `crtor-<cnc>_<A>_<node1>`.
+
+**Layer2 destination.** No remote connect router port is involved. The
+connect router in the source zone has one route for B's whole pod subnet
+through `crtor-<cnc>_<B>`, which is peered with `rtocr-<B>_<cnc>` on the
+local instance of `<B-prefix>transit_router`. From there the packet is
+handled by network B's own Layer2 datapath, which reaches the remote pod as
+described in [UDN Layer2 traffic](udn-layer2-traffic.md).
+
+For this reason the source zone must have network B active locally for a
+Layer2 destination: with dynamic UDN allocation, a Layer2 network that is not
+active on the local node has its ports and route removed in that zone.
+
+## Service Connectivity
+
+`ServiceNetwork` makes ClusterIP services of each connected network reachable
+from the other connected networks. NodePort and LoadBalancer services are
+outside the scope of this setting.
+
+What is programmed (`ensureLoadBalancerGroupOps`):
+
+- A load balancer group `cnc_svc_<cnc>` is created.
+- Each connected network's ClusterIP load balancers are added to it. These
+  are the load balancers with `k8s.ovn.org/kind=Service`, the network's name
+  in `k8s.ovn.org/network`, and a name ending in `_cluster`.
+- The group is attached to each connected network's switch in zones where the
+  network is active locally (the node switch for Layer3, the Layer2 switch
+  for Layer2).
+
+Packet walk for Pod A calling a ClusterIP of a service in network B:
+
+1. Pod A sends to the ClusterIP.
+2. On Pod A's own switch, the load balancer from `cnc_svc_<cnc>` translates
+   the destination to one of B's backend pod IPs.
+3. The packet now has a destination in B's pod subnet and follows the pod
+   path above: policy on A's router, connect router, B's router, backend pod.
+
+### Service-only connectivity
+
+With `ServiceNetwork` but without `PodNetwork`, the routing is still in place
+(service traffic needs it after translation), so direct pod-to-pod traffic is
+blocked with ACLs on each connected network's switch. All three are
+`from-lport` ACLs in tier `0`:
+
+| Priority | `type` | Action | Match |
+|----------|--------|--------|-------|
+| `500` | `pass-service` | `pass` | Destination in any cluster service CIDR. |
+| `475` | `pass-same-network-<network-id>` | `pass` | Destination in the switch's own network pod subnets. |
+| `450` | `drop-pod` | `drop` | Destination in the address set holding all connected networks' pod subnets, and `ct.new`. |
+
+The `ct.new` term limits the drop to new connections, so packets already
+translated by the service load balancer are not dropped once their
+destination has become a backend pod IP.
+
+The ACLs for a network are written in the same transaction as its ports,
+policies and routes, so a network is not briefly open to pod traffic when it
+is first connected.
+
+## Lifecycle Events
+
+| Event | Cluster manager | Zone controller |
+|-------|-----------------|-----------------|
+| CNC created | Allocates the tunnel key and per-network subnets, writes both annotations, sets `Accepted`. | Creates `connect_router_<cnc>`, then ports, policies, routes (and the load balancer group and ACLs if applicable), one transaction per network. |
+| Network starts matching | Allocates a subnet and updates the subnet annotation. | Adds the new network's objects, and adds policies towards it on the routers of the networks already connected. |
+| Network stops matching or is deleted | Releases its subnet and updates the annotation. | Deletes that network's ports, its static routes, every policy with it as source or destination, its load balancers from the group, and its ACLs. |
+| `connectivity` changed | No allocation change. | Adds or removes the load balancer group and the service-only ACLs. |
+| Node added | Nothing. | All CNCs are requeued. New remote port and host-subnet route in every other zone; full local pair in the node's own zone. |
+| Node deleted | Nothing. | Ports and routes whose `node-id` no longer matches any node are deleted from the connect router. |
+| Network becomes active or inactive on a node (dynamic UDN) | Nothing. | That node's ports and routes for the network are created or deleted. |
+| Service created, or its protocol set changed | Nothing. | CNCs with `ServiceNetwork` that connect the service's network are requeued so the new load balancer joins the group. |
+| CNC deleted | Releases the tunnel key. | Removes the load balancer group, ACLs and address set, the ports and policies on network routers, then the connect router. |
+| Zone controller restart | Nothing. | `repairStaleCNCs` removes OVN objects of CNCs that no longer exist before workers start. |
+
+Service deletion needs no handling: the group holds weak references, so the
+database drops a deleted load balancer from it.
+
+## Verification
+
+Replace `<ovnkube-node-pod>` with the `ovnkube-node` pod of the node under
+test. Each zone has its own databases, so check the zone of the source pod
+first.
+
+### CNC status and annotations
 
 ```bash
-ovn-nbctl lr-route-list tenant-a-network_ovn_cluster_router
+kubectl get clusternetworkconnect tenants \
+  -o jsonpath='{.status.conditions[?(@.type=="Accepted")]}'
 
-IPv4 Routes
-Route Table <main>:
-            172.16.0.0/16                100.64.0.1 src-ip
-            172.17.0.0/16                172.17.0.1 dst-ip  # to tenant-b
-            172.18.0.0/16                172.18.0.1 dst-ip  # to tenant-c
+kubectl get clusternetworkconnect tenants \
+  -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/network-connect-subnet}'
+
+kubectl get clusternetworkconnect tenants \
+  -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/connect-router-tunnel-key}'
 ```
 
-### Mesh Connectivity
-
-**Scenario**: Full mesh between three tenants
-
-```yaml
-# tenant-a ↔ tenant-b
-apiVersion: k8s.ovn.org/v1
-kind: ClusterNetworkConnect
-metadata:
-  name: tenant-a-to-tenant-b
-spec:
-  fromNetwork: {name: tenant-a-network, namespace: tenant-a}
-  toNetwork: {name: tenant-b-network, namespace: tenant-b}
----
-# tenant-b ↔ tenant-c
-apiVersion: k8s.ovn.org/v1
-kind: ClusterNetworkConnect
-metadata:
-  name: tenant-b-to-tenant-c
-spec:
-  fromNetwork: {name: tenant-b-network, namespace: tenant-b}
-  toNetwork: {name: tenant-c-network, namespace: tenant-c}
----
-# tenant-c ↔ tenant-a
-apiVersion: k8s.ovn.org/v1
-kind: ClusterNetworkConnect
-metadata:
-  name: tenant-c-to-tenant-a
-spec:
-  fromNetwork: {name: tenant-c-network, namespace: tenant-c}
-  toNetwork: {name: tenant-a-network, namespace: tenant-a}
-```
-
-**Result**: All tenants can reach each other (full mesh).
-
----
-
-## Network Policies with Network Connect
-
-### NetworkPolicy on UDN Interface
-
-**NetworkPolicy applies to UDN pods**:
-
-```yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: tenant-a-allow-tenant-b
-  namespace: tenant-a
-spec:
-  podSelector:
-    matchLabels:
-      app: backend
-  policyTypes:
-  - Ingress
-  ingress:
-  - from:
-    - ipBlock:
-        cidr: 172.17.0.0/16  # tenant-b subnet
-    ports:
-    - protocol: TCP
-      port: 8080
-```
-
-**Effect**: Even with Network Connect, NetworkPolicy controls access on UDN interface.
-
-**ACL Programming**:
+The network IDs used in owner keys and external IDs come from the NAD:
 
 ```bash
-# Check ACLs on tenant-a switch
-ovn-nbctl find ACL match="ip4.src == 172.17.0.0/16"
-
-# ACL allows traffic from tenant-b subnet to tenant-a pods
-_uuid               : <acl-uuid>
-action              : allow-related
-direction           : to-lport
-match               : "inport == @tenant-a_backend && ip4.src == 172.17.0.0/16 && tcp.dst == 8080"
-priority            : 1001
+kubectl get net-attach-def -n tenant-a \
+  -o jsonpath='{.items[*].metadata.annotations.k8s\.ovn\.org/network-id}'
 ```
 
----
-
-## Verification Commands
-
-### Check Network Connect Status
+### Connect router, ports and routes
 
 ```bash
-# List ClusterNetworkConnects
-kubectl get clusternetworkconnect
+# The connect router and its ports
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
+  ovn-nbctl show connect_router_tenants
 
-# Show details
-kubectl get clusternetworkconnect tenant-a-to-tenant-b -o yaml
+# Static routes: one per node host subnet (Layer3) or per pod subnet (Layer2)
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
+  ovn-nbctl lr-route-list connect_router_tenants
 
-# Check status
-kubectl get clusternetworkconnect tenant-a-to-tenant-b -o jsonpath='{.status}'
+# Every router port owned by the CNC, on any router
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
+  ovn-nbctl --columns=name,networks,peer,options,external_ids \
+  find Logical_Router_Port 'external_ids:"k8s.ovn.org/name"=tenants'
 ```
 
-### Check Routes Between UDNs
+Expect a `peer` on the local node's ports and `requested-chassis` in
+`options` on other nodes' ports.
+
+### Policies on the network routers
 
 ```bash
-# Check routes in source UDN router
-ovn-nbctl lr-route-list tenant-a-network_ovn_cluster_router
+# Layer3 network
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
+  ovn-nbctl lr-policy-list <net-prefix>ovn_cluster_router
 
-# Check routes in destination UDN router
-ovn-nbctl lr-route-list tenant-b-network_ovn_cluster_router
+# Layer2 network
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
+  ovn-nbctl lr-policy-list <net-prefix>transit_router
 
-# Find routes with network-connect tag
-ovn-nbctl find logical_router_static_route \
-  external_ids:k8s.ovn.org/network-connect=tenant-a-to-tenant-b
+# All policies of the CNC
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
+  ovn-nbctl --columns=priority,match,action,nexthops,external_ids \
+  find Logical_Router_Policy 'external_ids:"k8s.ovn.org/name"=tenants'
 ```
 
-### Test Cross-UDN Connectivity
+Expect one `9001` policy per other connected network and IP family.
+
+### Remote ports
 
 ```bash
-# Ping from tenant-a pod to tenant-b pod via UDN
-kubectl exec -n tenant-a pod-a -- ping -I net1 172.17.0.5
-
-# Curl from tenant-a to tenant-b service
-kubectl exec -n tenant-a pod-a -- curl --interface net1 http://172.17.0.6:8080
-
-# Trace route
-kubectl exec -n tenant-a pod-a -- traceroute -i net1 172.17.0.5
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c sb-ovsdb -- \
+  ovn-sbctl --columns=logical_port,type,chassis,tunnel_key \
+  find Port_Binding logical_port=crtor-tenants_<network>_<node>
 ```
 
-### Check SBDB Flows
+### Services and ACLs
 
 ```bash
-# Check routing flows for cross-UDN traffic
-ovn-sbctl lflow-list tenant-a-network_ovn_cluster_router | grep "172.17.0.0/16"
+# Load balancer group and the switches that use it
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
+  ovn-nbctl find Load_Balancer_Group name=cnc_svc_tenants
 
-# Check tunnel usage (cross-node)
-ovn-sbctl show | grep -A5 "Chassis"
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
+  ovn-nbctl --columns=name,load_balancer_group find Logical_Switch
+
+# Service-only ACLs
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- \
+  ovn-nbctl --columns=priority,direction,action,match,external_ids \
+  find ACL 'external_ids:"k8s.ovn.org/owner-type"=ClusterNetworkConnect'
 ```
 
----
-
-## Common Issues
-
-### Issue 1: Network Connect Created but No Connectivity
-
-**Symptom**: Ping fails between UDN pods despite Network Connect
-
-**Possible Causes**:
-1. Routes not installed in UDN routers
-2. Incorrect subnet in Network Connect
-3. NetworkPolicy blocking traffic
-4. Using wrong interface (eth0 instead of net1)
-
-**Debug**:
+### Datapath test
 
 ```bash
-# Check routes exist
-ovn-nbctl lr-route-list tenant-a-network_ovn_cluster_router | grep <destination-subnet>
+# Pod B's address on its primary UDN is in its pod-networks annotation
+kubectl get pod -n tenant-b pod-b \
+  -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/pod-networks}'
 
-# Check Network Connect status
-kubectl get clusternetworkconnect <name> -o yaml
-
-# Check NetworkPolicy
-kubectl get networkpolicy -n <namespace>
-
-# Verify interface used
-kubectl exec -n <namespace> <pod> -- ip route get <dest-ip>
+kubectl exec -n tenant-a pod-a -- ip route get <pod-b-ip>
+kubectl exec -n tenant-a pod-a -- ping -c 3 <pod-b-ip>
 ```
 
-**Fix**:
-- Verify Network Connect spec has correct namespace/name for UDNs
-- Check NetworkPolicy allows cross-UDN CIDR
-- Use `-I net1` flag to force UDN interface
+`ip route get` should show the route leaving through `ovn-udn1`.
 
-### Issue 2: Routes Not Installed in Router
+## Troubleshooting
 
-**Symptom**: `ovn-nbctl lr-route-list` shows no cross-UDN routes
+### `Accepted` is `False`
 
-**Possible Causes**:
-1. UDN doesn't exist
-2. Network Connect controller not running
-3. NBDB connection issue
+The condition message carries the cluster manager's error. Messages produced
+by validation include:
 
-**Debug**:
+- `cluster subnets overlap with cluster network connect subnets`
+- `selected networks overlap with cluster network connect subnets`
+- `can not connect selected networks: selected networks have overlapping subnets`
+- `IP family conflict: ...`
+- `connectSubnets overlap detected between CNC <cnc> and CNC <other> ...`
+- `network <network> has transport type <transport> that is not supported for networkConnect`
+- `failed to allocate Layer3 subnet for network <network>` (the pool in
+  `connectSubnets` is exhausted)
 
 ```bash
-# Check UDN exists
-kubectl get userdefinednetwork -n tenant-a tenant-a-network
-
-# Check zone controller logs
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-node | grep NetworkConnect
-
-# Check NBDB connection
-ovn-nbctl show | grep tenant-a-network_ovn_cluster_router
+kubectl logs -n ovn-kubernetes deploy/ovnkube-control-plane \
+  -c ovnkube-cluster-manager | grep "CNC tenants"
 ```
 
-**Fix**: Recreate UDN if missing, restart zone controller if needed.
+### Annotations present, no connect router
 
-### Issue 3: Cross-Node Traffic Not Working
-
-**Symptom**: Same-node cross-UDN works, cross-node fails
-
-**Possible Causes**:
-1. Transit switch not configured
-2. Geneve tunnel broken
-3. Node connectivity issue
-
-**Debug**:
+The zone controller logs at verbosity 4
+`CNC <cnc> does not have tunnel key annotation yet, waiting for cluster manager`
+until the annotation appears. If the annotation is there, look for errors
+from the sync:
 
 ```bash
-# Check transit switch
-ovn-nbctl show | grep transit
-
-# Check tunnel
-ovs-vsctl show | grep genev_sys
-
-# Test node-to-node connectivity
-ping <other-node-ip>
+kubectl logs -n ovn-kubernetes <ovnkube-node-pod> -c ovnkube-controller \
+  | grep "CNC tenants"
 ```
 
-**Fix**: Verify Geneve tunnel setup, check node firewall rules.
+A successful sync logs
+`CNC <cnc>: executed <n> create operations for network <network>`.
 
----
+### A network is missing from the connect router
 
-## Best Practices
+- `network router <router> for network <network> does not exist yet`: the
+  network's own topology is not created in this zone yet. The CNC is retried.
+- The network is not in the subnet annotation: it is not selected. Check the
+  selector, that the network is a primary network, and for CUDN selectors
+  that the labels are on the CUDN.
+- With dynamic UDN allocation the network is only wired on nodes where it is
+  active. A Layer3 node without pods of that network has no port and no
+  route for it.
 
-### 1. Explicit Connectivity
+### Same node works, cross node does not
 
-```yaml
-# ✅ Good: Explicit Network Connect for required communication
-apiVersion: k8s.ovn.org/v1
-kind: ClusterNetworkConnect
-metadata:
-  name: frontend-to-backend
-spec:
-  fromNetwork:
-    name: frontend-network
-    namespace: frontend
-  toNetwork:
-    name: backend-network
-    namespace: backend
-```
+- In the source zone, check that the route for the destination node's host
+  subnet exists on `connect_router_<cnc>`. It is created only once the
+  destination node has its host subnet for that network.
+- Check the remote port for the destination node. It needs the destination
+  node's `k8s.ovn.org/node-id` and `k8s.ovn.org/node-chassis-id` annotations.
+- In the destination zone, check that the port pair for its own node is
+  peered and that the policies for the reply direction exist.
 
-**Why**: Only connect UDNs that need to communicate, maintain isolation otherwise.
+### Service reachable, pod IP not (or the reverse)
 
-### 2. Use NetworkPolicy with Network Connect
+- Pod IPs blocked while services work is the expected result of
+  `connectivity: [ServiceNetwork]` alone. Look for the `drop-pod` ACL.
+- ClusterIP not reachable: check that `ServiceNetwork` is listed, that
+  `cnc_svc_<cnc>` contains the service's load balancers and that it is
+  attached to the **client's** switch. The controller reports
+  `found <n> ClusterIP LBs but expected <m>` and retries while the services
+  controller is still creating them.
 
-```yaml
-# ✅ Good: Network Connect + NetworkPolicy for defense-in-depth
----
-# Enable connectivity
-apiVersion: k8s.ovn.org/v1
-kind: ClusterNetworkConnect
-metadata:
-  name: tenant-a-to-tenant-b
-spec:
-  fromNetwork: {name: tenant-a-network, namespace: tenant-a}
-  toNetwork: {name: tenant-b-network, namespace: tenant-b}
----
-# Control access with NetworkPolicy
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-tenant-b-on-port-8080
-  namespace: tenant-a
-spec:
-  podSelector:
-    matchLabels:
-      app: api
-  ingress:
-  - from:
-    - ipBlock:
-        cidr: 172.17.0.0/16  # tenant-b subnet
-    ports:
-    - protocol: TCP
-      port: 8080
-```
+### NetworkPolicy
 
-**Why**: Network Connect enables routing, NetworkPolicy controls access.
+The CNC objects do not change NetworkPolicy evaluation. A policy in the
+destination namespace that does not allow the source network's pod subnet
+still drops the traffic at the destination pod.
 
-### 3. Document Network Connect Topology
+## References
 
-```yaml
-# ✅ Good: Add annotations documenting connectivity
-apiVersion: k8s.ovn.org/v1
-kind: ClusterNetworkConnect
-metadata:
-  name: tenant-a-to-tenant-b
-  annotations:
-    purpose: "Allow frontend (tenant-a) to reach backend API (tenant-b)"
-    ports: "TCP 8080 (backend API)"
-spec:
-  fromNetwork: {name: tenant-a-network, namespace: tenant-a}
-  toNetwork: {name: tenant-b-network, namespace: tenant-b}
-```
+- [ClusterNetworkConnect API reference](../../api-reference/crds/clusternetworkconnect.md)
+- [Cluster manager network connect controller](../../controllers/cluster-manager/networkconnect-cluster.md)
+- [Zone network connect controller](../../controllers/ovn-controller/networkconnect-controller.md)
+- [Cluster Network Connect feature guide](../../features/user-defined-networks/cluster-network-connect.md)
+- [OKEP-5224: Connecting UserDefinedNetworks](../../okeps/okep-5224-connecting-udns/okep-5224-connecting-udns.md)
+- [UDN traffic flows](udn-traffic.md), [Layer3](udn-layer3-traffic.md), [Layer2](udn-layer2-traffic.md)
+- Source: `go-controller/pkg/ovn/controller/networkconnect/topology.go`,
+  `go-controller/pkg/ovn/controller/networkconnect/controller.go`,
+  `go-controller/pkg/ovn/controller/networkconnect/repair.go`,
+  `go-controller/pkg/util/network_connect.go`
+- End-to-end tests: `test/e2e/cluster_network_connect.go`
 
-**Why**: Makes it clear why connectivity is needed.
-
-### 4. Avoid Full Mesh
-
-```yaml
-# ❌ Bad: Full mesh between many tenants
-# Creates N*(N-1)/2 Network Connect CRs for N tenants
-
-# ✅ Good: Hub-and-spoke topology
-# - shared-services-network: Central hub
-# - tenant-a-network → shared-services-network
-# - tenant-b-network → shared-services-network
-# - tenant-c-network → shared-services-network
-```
-
-**Why**: Full mesh scales poorly, hub-and-spoke is more maintainable.
-
----
-
-## Performance Metrics
-
-| Metric | Value | Notes |
-|--------|-------|-------|
-| **Network Connect creation** | ~1.3s | Route programming in both routers |
-| **Cross-UDN latency (same-node)** | ~200µs | Router-to-router forwarding |
-| **Cross-UDN latency (cross-node)** | ~2ms | Transit tunnel overhead |
-| **Route lookup** | ~20µs | OVN routing table |
-| **Network Connect deletion** | ~1.3s | Route cleanup |
-
----
-
-## See Also
-
-- [UDN Traffic Flow](udn-traffic.md) - UDN creation and isolation
-- [ClusterUserDefinedNetwork](../../api-reference/userdefinednetwork-api-spec.md) - Cluster-scoped UDNs
-- [NetworkPolicy](../../controllers/ovn-controller/networkpolicy-controller.md) - Network policy enforcement
-- [Default Network Controller](../../controllers/ovn-controller/default-network-controller.md) - Default network routing
-
----
-
-## Document Control
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-04-20 | Documentation Team | Initial Network Connect traffic flow (Phase 4, Week 20) |
-
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

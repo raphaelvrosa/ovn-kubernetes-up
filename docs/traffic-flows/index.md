@@ -1,26 +1,17 @@
 # OVN-Kubernetes Traffic Flows
 
-> **Last Updated**: 2026-06-30
-> **Architecture Mode**: Interconnect Mode (Distributed)
-> **Status**: Phase 7R - Complete (Updated with comprehensive pod traffic flows)
-> **Purpose**: Comprehensive packet flow documentation for OVN-Kubernetes
+This section walks packets and control-plane events through OVN-Kubernetes
+in the default interconnect deployment: every node is its own OVN zone with
+a local NBDB, SBDB, `ovn-northd` and `ovn-controller`, and zones are joined
+by a transit switch over Geneve.
 
----
+The upstream design pages are the authoritative references and the pages in
+this section link to them rather than repeat them:
 
-## Overview
-
-This section documents packet-level traffic flows through OVN-Kubernetes networking, showing how packets traverse the OVN logical topology and how controllers program network state.
-
-**Key Concepts**:
-- **Logical Topology**: OVN's virtualized network components (switches, routers, ports)
-- **Packet Flows**: Step-by-step packet transformation as it moves through the network
-- **Controller Actions**: How controllers respond to K8s API events and program NBDB/SBDB
-- **OVN State**: NBDB and SBDB configuration at each step
-
-**Architecture**:
-- **Interconnect Mode** (default): Distributed zone per node
-- **Multi-Node**: Traffic flows across zones via transit switch
-- **Zone Isolation**: Each node has local NBDB/SBDB
+- [Traffic Flows](../design/traffic-flows.md) – a diagram per flow
+- [Topology](../design/topology.md) – the logical topology
+- [Pod Creation Workflow](../design/pod-creation-workflow.md)
+- [Gateway Modes](../design/gateway-modes.md)
 
 ---
 
@@ -28,341 +19,133 @@ This section documents packet-level traffic flows through OVN-Kubernetes network
 
 ### 1. Pod Lifecycle Flows
 
-Pod creation, network attachment, IPAM, and deletion workflows.
-
 | Flow | Description | Documentation |
 |------|-------------|---------------|
-| **Pod Creation** | CNI ADD → IPAM → LSP creation → OVS port binding | [Pod Creation](pod-lifecycle/pod-creation.md) |
-| **Network Attachment** | veth pair creation, netns setup, OVS integration | [Network Attachment](pod-lifecycle/network-attachment.md) |
-| **IPAM Allocation** | IP/MAC allocation from subnet, annotation updates | [IPAM Flow](pod-lifecycle/ipam-flow.md) |
-| **Pod Deletion** | CNI DEL → LSP cleanup → IP release | [Pod Deletion](pod-lifecycle/pod-deletion.md) |
-
-**Week 17**: Pod lifecycle flows ✅
-
----
+| **Pod Creation** | IP allocation and pod annotation → logical switch port → CNI ADD → port binding | [Pod Creation](pod-lifecycle/pod-creation.md) |
+| **Network Attachment** | veth pair, pod netns configuration, OVS port, wait for `ovn-installed` | [Network Attachment](pod-lifecycle/network-attachment.md) |
+| **IPAM** | Node subnet allocation, pod IP/MAC allocation, annotations | [IPAM Flow](pod-lifecycle/ipam-flow.md) |
+| **Pod Deletion** | CNI DEL, logical switch port removal, IP release | [Pod Deletion](pod-lifecycle/pod-deletion.md) |
 
 ### 2. Pod Traffic Flows
 
-Pod-to-pod, pod-to-external, and pod-to-host traffic patterns.
-
 | Flow | Description | Documentation |
 |------|-------------|---------------|
-| **Pod to Pod (Same Node)** | East-west via node switch | [Pod Traffic Flows](pod-traffic/index.md#1-pod-to-pod-same-node) |
-| **Pod to Pod (Cross-Node)** | East-west via transit switch (Interconnect Mode) | [Pod Traffic Flows](pod-traffic/index.md#2-pod-to-pod-cross-node) |
-| **Pod to Host** | Pod → ovn-k8s-mp0 → host | [Pod Traffic Flows](pod-traffic/index.md#3-pod-to-host) |
-| **Pod to External** | Pod → cluster router → SNAT → external | [Pod Traffic Flows](pod-traffic/index.md#4-pod-to-external) |
-| **Host to Pod** | Host → ovn-k8s-mp0 → pod | [Pod Traffic Flows](pod-traffic/index.md#5-host-to-pod) |
-
-> **Note**: All pod traffic flows are documented comprehensively in the [Pod Traffic Flows](pod-traffic/index.md) document with step-by-step packet transformations, OVN topology diagrams, and troubleshooting guides.
-
-**Reference**: [MicroShift Traffic Flows](ovn_kubernetes_traffic_flows.md) (historical single-node reference)
-
----
+| **Pod to Pod (Same Node)** | L2 delivery on the node switch | [Pod Traffic Flows](pod-traffic/index.md#1-pod-to-pod-same-node) |
+| **Pod to Pod (Cross-Node)** | Node switch → `ovn_cluster_router` → `transit_switch` (Geneve) → remote zone | [Pod Traffic Flows](pod-traffic/index.md#2-pod-to-pod-cross-node) |
+| **Pod to Host** | Router policy reroutes to the management port `ovn-k8s-mp0` | [Pod Traffic Flows](pod-traffic/index.md#3-pod-to-host) |
+| **Pod to External** | Shared gateway: `join` → `GR_<node>` SNAT → gateway bridge. Local gateway: management port → host masquerade | [Pod Traffic Flows](pod-traffic/index.md#4-pod-to-external) |
+| **Host to Pod** | Host → `ovn-k8s-mp0` (SNAT to management port IP) → node switch | [Pod Traffic Flows](pod-traffic/index.md#5-host-to-pod) |
 
 ### 3. Service & Load Balancing Flows
 
-Service creation, EndpointSlice sync, and load balancer programming.
-
-| Flow | Description | Documentation |
-|------|-------------|---------------|
-| **Service Creation** | Service → controller → Load_Balancer NBDB | [Service Creation](service-loadbalancing/service-creation.md) |
-| **EndpointSlice Sync** | EP updates → LB VIP updates | [Endpoint Sync](service-loadbalancing/endpoint-sync.md) |
-| **ClusterIP Traffic** | Pod → LB DNAT → backend pod | [ClusterIP Flow](service-loadbalancing/clusterip-flow.md) |
-| **NodePort Traffic** | External → NodePort → LB DNAT → pod | [NodePort Flow](service-loadbalancing/nodeport-flow.md) |
-| **LoadBalancer Traffic** | External → ExternalIP → LB → pod | [LoadBalancer Flow](service-loadbalancing/loadbalancer-flow.md) |
-
-**Week 18**: Service load balancing flows 📋
-
----
+| Flow | Documentation |
+|------|---------------|
+| **Service Creation** | [Service Creation](service-loadbalancing/service-creation.md) |
+| **EndpointSlice Sync** | [Endpoint Sync](service-loadbalancing/endpoint-sync.md) |
+| **ClusterIP Traffic** | [ClusterIP Flow](service-loadbalancing/clusterip-flow.md) |
+| **NodePort Traffic** | [NodePort Flow](service-loadbalancing/nodeport-flow.md) |
+| **LoadBalancer Traffic** | [LoadBalancer Flow](service-loadbalancing/loadbalancer-flow.md) |
 
 ### 4. Egress Traffic Flows
 
-EgressIP, EgressFirewall, EgressService, and EgressQoS traffic handling.
+| Flow | Documentation |
+|------|---------------|
+| **EgressIP Allocation** | [EgressIP Allocation](egress-traffic/egressip-allocation.md) |
+| **EgressIP Traffic** | [EgressIP Traffic](egress-traffic/egressip-traffic.md) |
+| **EgressFirewall** | [EgressFirewall](egress-traffic/egressfirewall.md) |
+| **EgressService** | [EgressService](egress-traffic/egressservice.md) |
+| **EgressQoS** | [EgressQoS](egress-traffic/egressqos.md) |
 
-| Flow | Description | Documentation |
-|------|-------------|---------------|
-| **EgressIP Allocation** | Cluster manager → zone controller → SNAT | [EgressIP Allocation](egress-traffic/egressip-allocation.md) |
-| **EgressIP Traffic** | Pod → cluster router → SNAT (EgressIP) → external | [Egress Traffic Flows](egress-traffic/index.md) |
-| **EgressFirewall** | ACL evaluation → allow/deny → egress | [Egress Traffic Flows](egress-traffic/index.md) |
-| **EgressService** | Service → designated node → SNAT → external | [Egress Traffic Flows](egress-traffic/index.md) |
-| **EgressQoS** | DSCP marking on egress traffic | [Egress Traffic Flows](egress-traffic/index.md) |
+Overview: [Egress Traffic Flows](egress-traffic/index.md).
 
-> **Note**: Comprehensive egress traffic flows documented in [Egress Traffic Flows](egress-traffic/index.md).
+### 5. Policy and Advanced Flows
 
-**Week 19**: Egress traffic flows 📋
+| Flow | Documentation |
+|------|---------------|
+| **AdminNetworkPolicy** | [AdminNetworkPolicy](advanced-flows/adminnetworkpolicy.md) |
+| **User Defined Networks** | [UDN Traffic](advanced-flows/udn-traffic.md), [Layer2](advanced-flows/udn-layer2-traffic.md), [Layer3](advanced-flows/udn-layer3-traffic.md), [Localnet](advanced-flows/udn-localnet-traffic.md) |
+| **Network Connect** | [Network Connect](advanced-flows/network-connect.md) |
+| **BGP Route Advertisement** | [BGP Routes](advanced-flows/bgp-routes.md) |
 
----
-
-### 5. Policy Enforcement Flows
-
-NetworkPolicy, AdminNetworkPolicy, and Multi-Network Policy ACL generation.
-
-| Flow | Description | Documentation |
-|------|-------------|---------------|
-| **NetworkPolicy Creation** | Policy → controller → ACL NBDB | [Advanced Flows](advanced-flows/index.md) |
-| **AdminNetworkPolicy** | ANP → priority-based ACLs | [AdminNetworkPolicy](advanced-flows/adminnetworkpolicy.md) |
-| **ACL Evaluation** | Packet → ACL match → allow/deny | [Advanced Flows](advanced-flows/index.md) |
-| **Multi-Network Policy** | UDN-specific policies | [Advanced Flows](advanced-flows/index.md) |
-
-**Week 20**: Advanced flows 📋
-
----
-
-### 6. Advanced Features
-
-User-Defined Networks, Network Connectivity, and BGP route advertisements.
-
-| Flow | Description | Documentation |
-|------|-------------|---------------|
-| **UDN Creation** | UDN → NAD → secondary network topology | [UDN Traffic](advanced-flows/udn-traffic.md) |
-| **UDN Traffic (General)** | Pod on UDN → secondary topology → pod | [UDN Traffic](advanced-flows/udn-traffic.md) |
-| **Layer2 UDN Traffic** | Cluster-wide switch, flat L2 network, same broadcast domain | [Layer2 UDN](advanced-flows/udn-layer2-traffic.md) ✅ |
-| **Layer3 UDN Traffic** | Per-node switches, cluster router, routed inter-node traffic | [Layer3 UDN](advanced-flows/udn-layer3-traffic.md) ✅ |
-| **Localnet UDN Traffic** | Direct physical network access, no overlay, VLAN tagging | [Localnet UDN](advanced-flows/udn-localnet-traffic.md) ✅ |
-| **Network Connect** | Inter-UDN routing via ClusterNetworkConnect | [Network Connect](advanced-flows/network-connect.md) |
-| **BGP Route Advertisement** | Cluster manager → FRR → BGP peers | [BGP Routes](advanced-flows/bgp-routes.md) |
-
-**Week 20**: Advanced flows ✅ (Updated 2026-05-05)
+Overview: [Advanced Flows](advanced-flows/index.md).
 
 ---
 
 ## OVN Topology Reference
 
-### Interconnect Mode Architecture
+Per zone (node), default network. Object names come from
+`go-controller/pkg/types/const.go`.
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│ Cluster Manager (ovnkube-cluster-manager)                           │
-│ - Subnet allocation                                                 │
-│ - Zone coordination                                                 │
-│ - EgressIP assignment                                               │
-└─────────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│ Zone Controller (ovnkube-controller, per-node)                      │
-│ - NBDB/SBDB (local, standalone)                                    │
-│ - Network topology                                                  │
-│ - Service LB programming                                            │
-│ - Policy enforcement                                                │
-└─────────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-              ┌──────────────────────────────┐
-              │ OVN Logical Topology         │
-              │ (per zone)                   │
-              ├──────────────────────────────┤
-              │ ext_node1 (external switch)  │
-              │       │                      │
-              │   GR_node1 (gateway router)  │
-              │       │                      │
-              │   join (join switch)         │
-              │       │                      │
-              │   ovn_cluster_router         │
-              │       │                      │
-              │   node1 (node switch)        │
-              │   ├── pod1                   │
-              │   └── pod2                   │
-              └──────────────────────────────┘
-                              │
-                              ▼
-              ┌──────────────────────────────┐
-              │ Transit Switch               │
-              │ (interconnects zones)        │
-              │ - Cross-zone traffic         │
-              │ - GENEVE tunnels            │
-              └──────────────────────────────┘
+```text
+        gateway bridge (breth0 / br-ex) ── NIC
+                    │
+              ext_<node>            external switch
+                    │
+              GR_<node>             gateway router (north-south, SNAT/DNAT)
+                    │
+                  join              join switch
+                    │
+           ovn_cluster_router ───── transit_switch ── Geneve ── other zones
+                    │
+                 <node>             node switch
+             ┌──────┼─────────┐
+   <namespace>_<pod>   ...   k8s-<node>  (management port, host ovn-k8s-mp0)
 ```
 
-**Components**:
-- **ext_node** - External switch connected to br-ex
-- **GR_node** - Gateway router for north-south traffic
-- **join** - Join switch connecting gateway router to cluster router
-- **ovn_cluster_router** - Distributed router for pod routing
-- **node_switch** - Node-level switch for pods
-- **Transit Switch** - Zone interconnection (Interconnect Mode only)
+| Object | Role |
+|--------|------|
+| `<node>` | Node switch: pod ports and the management port; service load balancers are attached here |
+| `ovn_cluster_router` | Routes between the node switch, `join` and `transit_switch`; one instance per zone |
+| `join` | Connects `ovn_cluster_router` to `GR_<node>` |
+| `GR_<node>` | Gateway router for north-south traffic |
+| `ext_<node>` | Connects `GR_<node>` to the gateway bridge |
+| `transit_switch` | Connects the `ovn_cluster_router` instances of all zones |
+
+See [Topology](../design/topology.md) for the full description.
 
 ---
 
-## Reading Traffic Flows
+## Reading the Flow Tables
 
-### Flow Table Format
+Packet walks are written as step tables: `where` is the logical or host
+component the packet is in, `src`/`dst` are the addresses at that point, and
+the comment names the route, policy, NAT or load balancer that decides the
+next hop. Addresses are examples.
 
-Traffic flows are documented using step-by-step tables:
+## Inspecting OVN State
 
-| step | where | srcIP:port | dstIP:port | comment |
-|:-----|:------|:-----------|:-----------|:--------|
-| 1 | ovn node switch | 10.128.0.2 | 10.128.0.3 | Pod default route to cluster router |
-| 2 | ovn cluster router | 10.128.0.2 | 10.128.0.3 | Route to destination pod |
-| 3 | ovn node switch | 10.128.0.2 | 10.128.0.3 | Forward to destination pod |
-
-**Columns**:
-- **step**: Sequential step number
-- **where**: OVN component or physical component
-- **srcIP:port**: Source IP and port
-- **dstIP:port**: Destination IP and port
-- **comment**: Transformation or action at this step
-
-### OVN Command Reference
-
-Common commands used to inspect OVN state:
+The databases are local to each node. Use the `ovnkube-node` pod on the node
+of interest (`kubectl get pods -n ovn-kubernetes -o wide`):
 
 ```bash
-# List logical switches
-ovn-nbctl ls-list
+# Northbound: logical topology, routes, policies, NAT, load balancers
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- ovn-nbctl show
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- ovn-nbctl lr-route-list ovn_cluster_router
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- ovn-nbctl lr-policy-list ovn_cluster_router
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- ovn-nbctl lr-nat-list GR_<node>
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c nb-ovsdb -- ovn-nbctl ls-lb-list <node>
 
-# List logical routers
-ovn-nbctl lr-list
+# Southbound: port bindings, logical flows, ovn-trace
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c sb-ovsdb -- ovn-sbctl show
 
-# Show logical switch ports
-ovn-nbctl lsp-list <switch-name>
+# OVS: bridges, ports, OpenFlow
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c ovn-controller -- ovs-vsctl show
+kubectl exec -n ovn-kubernetes <ovnkube-node-pod> -c ovn-controller -- ovs-ofctl dump-flows br-int
 
-# Show load balancers on switch
-ovn-nbctl ls-lb-list <switch-name>
-
-# Show router policies
-ovn-nbctl lr-policy-list <router-name>
-
-# Show router routes
-ovn-nbctl lr-route-list <router-name>
-
-# Show logical topology
-ovn-nbctl show
-
-# List load balancers
-ovn-nbctl lb-list
-
-# Show load balancer details
-ovn-nbctl list load_balancer <uuid>
+# Logs
+kubectl logs -n ovn-kubernetes <ovnkube-node-pod> -c ovnkube-controller
+kubectl logs -n ovn-kubernetes <ovnkube-node-pod> -c ovn-controller
 ```
 
-**Accessing OVN Commands**:
-
-In Interconnect Mode, NBDB is local to each node:
-
-```bash
-# Get ovnkube-node pod on target node
-kubectl get pods -n ovn-kubernetes -o wide | grep node1
-
-# Exec into northd container
-kubectl exec -it -n ovn-kubernetes ovnkube-node-<id> -c northd -- bash
-
-# Run ovn-nbctl commands
-ovn-nbctl show
-```
-
----
-
-## Network Namespaces
-
-### Pod Network Setup
-
-Each pod has:
-- **netns**: Network namespace (unique to pod)
-- **veth pair**: Virtual ethernet pair
-  - Host side: connected to br-int OVS bridge
-  - Pod side: eth0 in pod namespace
-- **OVS port**: OVS port on br-int with external_ids
-
-**Example**:
-
-```bash
-# List pod network namespaces
-ip netns list
-
-# Show veth pairs
-ip link show type veth
-
-# Show OVS ports
-ovs-vsctl show
-```
-
-### Management Port (ovn-k8s-mp0)
-
-Host-to-pod and pod-to-host traffic uses the management port:
-
-```bash
-# Show management port
-ip addr show ovn-k8s-mp0
-
-# Example:
-# ovn-k8s-mp0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500
-#         inet 10.128.0.2  netmask 255.255.255.0
-```
-
----
-
-## Debugging Tools
-
-### OVS Flow Inspection
-
-```bash
-# Dump br-int flows
-ovs-ofctl dump-flows br-int
-
-# Dump br-ex flows
-ovs-appctl bridge/dump-flows br-ex
-
-# Show OVS bridge
-ovs-vsctl show
-```
-
-### OVN Trace
-
-Simulate packet through OVN logical topology:
-
-```bash
-# Trace pod-to-pod packet
-ovn-trace --detailed <switch-name> 'inport=="pod1" && eth.src==<mac> && ip4.src==10.128.0.2 && ip4.dst==10.128.0.3'
-
-# Trace service traffic
-ovn-trace --detailed <switch-name> 'inport=="pod1" && eth.src==<mac> && ip4.src==10.128.0.2 && ip4.dst==10.96.0.1'
-```
-
-### tcpdump on Interfaces
-
-```bash
-# Capture on veth pair (host side)
-tcpdump -i <veth-host> -nn
-
-# Capture on ovn-k8s-mp0
-tcpdump -i ovn-k8s-mp0 -nn
-
-# Capture on br-int (OVS mirror)
-ovs-vsctl -- --id=@m create mirror name=mirror1 \
-  -- add bridge br-int mirrors @m \
-  -- --id=@eth0 get port eth0 \
-  -- set mirror mirror1 select-dst-port=@eth0 output-port=@eth0
-```
-
----
+On the node itself: `ip addr show ovn-k8s-mp0`, `nft list table inet
+ovn-kubernetes`, and `tcpdump` on the pod's host interface (named after the
+first 15 characters of the sandbox ID), on `ovn-k8s-mp0`, or on the uplink
+with `udp port 6081` for Geneve.
 
 ## See Also
 
-### Related Documentation
+- [Controller Documentation](../controllers/index.md)
+- [OVN Northbound schema](https://www.ovn.org/support/dist-docs/ovn-nb.5.html)
+- [OVN Southbound schema](https://www.ovn.org/support/dist-docs/ovn-sb.5.html)
 
-- [Architecture Overview](../architecture/index.md) - OVN-Kubernetes architecture
-- [Controller Documentation](../controllers/index.md) - Controller implementation details
-- [NBDB Schema Reference](https://www.ovn.org/support/dist-docs/ovn-nb.5.html) - OVN Northbound database schema
-- [SBDB Schema Reference](https://www.ovn.org/support/dist-docs/ovn-sb.5.html) - OVN Southbound database schema
-
-### External Resources
-
-- [OVN Architecture](https://docs.ovn.org/en/latest/intro/index.html)
-- [OVS Documentation](https://www.openvswitch.org/support/dist-docs/)
-- [Kubernetes Networking](https://kubernetes.io/docs/concepts/services-networking/)
-
----
-
-## Document Control
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-04-17 | Documentation Team | Initial traffic flows index (Phase 4, Week 17) |
-
----
-
-**Phase 4 Progress**: Week 17 of 20 (5%)
-**Next**: Pod creation workflow and network attachment flows
-
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

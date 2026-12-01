@@ -7,14 +7,6 @@
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Mirrors default EndpointSlices into user-defined network (UDN) EndpointSlices with pod IPs from the primary UDN network, enabling service discovery across network boundaries for namespaces using primary UDNs.
@@ -31,7 +23,7 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 - Primary: `go-controller/pkg/clustermanager/endpointslicemirror/endpointslice_mirror_controller.go` (455 lines)
 - Tests: `go-controller/pkg/clustermanager/endpointslicemirror/endpointslice_mirror_controller_test.go`
 
-**Metrics Endpoint**: `:9109/metrics`
+**Metrics Endpoint**: address given with `--metrics-bind-address` (no built-in default); `<node IP>:9411` when started by `ovnkube.sh ovn-cluster-manager` (helm deployment; the port is fixed in the script)
 
 ---
 
@@ -562,25 +554,7 @@ c.queue = workqueue.NewTypedRateLimitingQueueWithConfig(
 
 ## Metrics
 
-All metrics exposed on `:9109/metrics`:
-
-### Common Controller Metrics
-
-```promql
-# Reconciliation latency
-histogram_quantile(0.99, rate(controller_reconcile_duration_seconds_bucket{controller="endpointslice-mirror-controller"}[5m]))
-
-# Reconciliation error rate
-rate(controller_reconcile_errors_total{controller="endpointslice-mirror-controller"}[5m]))
-
-# Work queue depth
-controller_queue_depth{controller="endpointslice-mirror-controller"}
-
-# Work queue retries
-rate(controller_queue_retries_total{controller="endpointslice-mirror-controller"}[5m]))
-```
-
-**No controller-specific metrics** - relies on standard controller metrics.
+The controller defines no metrics of its own. The cluster manager registers the client-go work queue metrics with the `ovnkube_clustermanager_workqueue_` prefix (`go-controller/pkg/metrics/workqueue.go`), labelled with the queue `name`, and only when scale metrics are enabled (`--metrics-enable-scale`).
 
 ---
 
@@ -1225,11 +1199,12 @@ func isManagedByDefault(endpointSlice *v1.EndpointSlice) bool {
 ### Unit Tests
 
 ```bash
+# Run from go-controller/
 # Run all EndpointSlice mirror controller tests
-make test GINKGO_FOCUS="EndpointSlice Mirror Controller"
+go test ./pkg/clustermanager/endpointslicemirror/ -ginkgo.focus="Cluster manager EndpointSlice mirror controller"
 
 # Run specific test
-make test GINKGO_FOCUS="should create mirrored EndpointSlice"
+go test ./pkg/clustermanager/endpointslicemirror/ -ginkgo.focus="should create mirrored EndpointSlices for long endpointslice and network names"
 ```
 
 **Test Coverage**:
@@ -1238,36 +1213,33 @@ make test GINKGO_FOCUS="should create mirrored EndpointSlice"
 - Skip mirroring for secondary UDN namespace
 - Update mirrored EndpointSlice when default changes
 - Delete mirrored EndpointSlice when default deleted
-- Delete mirrored EndpointSlice for FQDN AddressType
-- Handle multiple mirrored EndpointSlices (corruption recovery)
+- Startup repair: delete stale mirrored EndpointSlices and create missing ones
 - Resolve pod IPs from primary UDN annotation
-- Handle host-networked pods
 
 ### E2E Tests
 
 ```bash
-# Run E2E tests for EndpointSlice mirroring
-make test-e2e GINKGO_FOCUS="EndpointSlice Mirror"
-
-# Run E2E tests for service discovery with primary UDN
-make test-e2e GINKGO_FOCUS="Primary UDN Service Discovery"
+# Run E2E tests for EndpointSlice mirroring (from test/, against a KIND cluster)
+make control-plane WHAT="Network Segmentation EndpointSlices mirroring"
 ```
 
 **Test Scenarios**:
-- Create service in primary UDN namespace → verify mirrored EndpointSlice created
-- Scale service → verify mirrored EndpointSlice updated
+- Create service in primary UDN namespace → verify mirrored EndpointSlice created with the pods' primary network IPs
 - Delete service → verify mirrored EndpointSlice deleted
-- Switch namespace from default to primary UDN → verify mirrored EndpointSlice created
-- Switch namespace from primary UDN to default → verify mirrored EndpointSlice deleted
-- Service connectivity from pod to service in same primary UDN namespace
 
 ### Manual Testing
 
 **Create Primary UDN and Service**:
 ```bash
-# Create namespace with UDN label
-kubectl create namespace tenant-ns
-kubectl label namespace tenant-ns k8s.ovn.org/udn-mode=Userspace
+# Create namespace with the primary UDN label (it can only be set at namespace creation)
+cat <<EOF | kubectl apply -f -
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-ns
+  labels:
+    k8s.ovn.org/primary-user-defined-network: ""
+EOF
 
 # Create primary UDN
 cat <<EOF | kubectl apply -f -
@@ -1281,7 +1253,7 @@ spec:
   layer3:
     role: Primary
     subnets:
-    - "10.200.0.0/16"
+    - cidr: "10.200.0.0/16"
 EOF
 
 # Create service and pods
@@ -1292,16 +1264,14 @@ kubectl expose deployment web -n tenant-ns --port=80
 kubectl get endpointslice -n tenant-ns
 # Should see: web-xxxxx (default)
 
-# Wait for pods to restart and get UDN IPs
-kubectl delete pods -n tenant-ns --all
+# Wait for pods to be ready
 kubectl wait --for=condition=ready pod -n tenant-ns --all
 
 # Verify mirrored EndpointSlice created
-kubectl get endpointslice -n tenant-ns
-# Should see: tenant-network-web-xxxxx (mirrored)
+kubectl get endpointslice -n tenant-ns -l endpointslice.kubernetes.io/managed-by=endpointslice-mirror-controller.k8s.ovn.org
 
 # Check mirrored EndpointSlice has UDN IPs
-kubectl get endpointslice -n tenant-ns -o yaml | grep -A10 "managed-by: endpointslice-mirror-controller"
+kubectl get endpointslice -n tenant-ns -l endpointslice.kubernetes.io/managed-by=endpointslice-mirror-controller.k8s.ovn.org -o yaml
 ```
 
 **Test Service Discovery**:
@@ -1313,21 +1283,6 @@ kubectl run client -n tenant-ns --image=busybox --command -- sleep 3600
 kubectl exec -n tenant-ns client -- wget -O- http://web
 
 # Should succeed and show nginx welcome page
-```
-
-**Test Namespace Transition**:
-```bash
-# Remove UDN from namespace
-kubectl delete udn tenant-network -n tenant-ns
-kubectl label namespace tenant-ns k8s.ovn.org/udn-mode-
-
-# Restart pods to get default network IPs
-kubectl delete pods -n tenant-ns --all
-kubectl wait --for=condition=ready pod -n tenant-ns --all
-
-# Verify mirrored EndpointSlice deleted
-kubectl get endpointslice -n tenant-ns
-# Should only see: web-xxxxx (default), NO mirrored EndpointSlice
 ```
 
 ---
@@ -1360,4 +1315,4 @@ kubectl get endpointslice -n tenant-ns
 
 **Next**: [DNS Name Resolver Controller](dnsnameresolver-cluster.md) (Week 5-6)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

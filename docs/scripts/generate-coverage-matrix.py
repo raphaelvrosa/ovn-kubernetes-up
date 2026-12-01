@@ -18,6 +18,7 @@ import argparse
 import os
 import re
 import json
+import yaml
 from pathlib import Path
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -29,6 +30,9 @@ class Controller:
     name: str
     tier: str  # cluster, zone, node
     package_path: str
+    sources: List[str] = field(default_factory=list)
+    e2e_features: List[str] = field(default_factory=list)
+    extra_tests: List[str] = field(default_factory=list)
     unit_tests: List[str] = field(default_factory=list)
     has_ovsdb_harness: bool = False
     e2e_tests: List[str] = field(default_factory=list)
@@ -53,174 +57,46 @@ class CoverageMatrixGenerator:
         self.controllers: List[Controller] = []
         self.stats = CoverageStats()
 
-        # Controller definitions (from Phase 2 documentation)
+        # Controller definitions (from the controller registry)
         self.controller_defs = self._load_controller_definitions()
 
+    # Go packages that hold several controllers; only test files named after
+    # the controller's own source files count there.
+    SHARED_PACKAGES = (
+        "go-controller/pkg/ovn",
+        "go-controller/pkg/node",
+        "go-controller/pkg/clustermanager",
+        "go-controller/pkg/networkmanager",
+    )
+
     def _load_controller_definitions(self) -> List[Dict]:
-        """Load controller definitions from known structure"""
-        return [
-            # Tier 1: Cluster Manager (9 controllers)
-            {
-                "name": "Default Network Cluster",
-                "tier": "cluster",
-                "package": "go-controller/pkg/clustermanager",
-                "file_pattern": "network_cluster_controller.go"
-            },
-            {
-                "name": "Zone Cluster",
-                "tier": "cluster",
-                "package": "go-controller/pkg/clustermanager",
-                "file_pattern": "zone_cluster_controller.go"
-            },
-            {
-                "name": "EgressIP Cluster",
-                "tier": "cluster",
-                "package": "go-controller/pkg/clustermanager",
-                "file_pattern": "egressip_controller.go"
-            },
-            {
-                "name": "EgressService Cluster",
-                "tier": "cluster",
-                "package": "go-controller/pkg/clustermanager/egressservice",
-                "file_pattern": "egressservice_cluster.go"
-            },
-            {
-                "name": "User Defined Network",
-                "tier": "cluster",
-                "package": "go-controller/pkg/clustermanager/userdefinednetwork",
-                "file_pattern": "controller.go"
-            },
-            {
-                "name": "EndpointSlice Mirror",
-                "tier": "cluster",
-                "package": "go-controller/pkg/clustermanager/endpointslicemirror",
-                "file_pattern": "endpointslice_mirror_controller.go"
-            },
-            {
-                "name": "DNS Name Resolver",
-                "tier": "cluster",
-                "package": "go-controller/pkg/clustermanager/dnsnameresolver",
-                "file_pattern": "controller.go"
-            },
-            {
-                "name": "Network Connect Cluster",
-                "tier": "cluster",
-                "package": "go-controller/pkg/clustermanager/networkconnect",
-                "file_pattern": "controller.go"
-            },
-            {
-                "name": "Route Advertisements",
-                "tier": "cluster",
-                "package": "go-controller/pkg/clustermanager/routeadvertisements",
-                "file_pattern": "controller.go"
-            },
+        """Load controller definitions from docs/controllers/controllers.yaml"""
+        registry = yaml.safe_load(
+            (self.repo_root / "docs/controllers/controllers.yaml").read_text(encoding="utf-8"))
+        definitions = []
+        for entry in registry["controllers"]:
+            sources = [entry["source"]] + [extra["source"] for extra in entry.get("also", [])]
+            definitions.append({
+                "name": entry["name"],
+                "tier": entry["tier"],
+                "package": str(Path(entry["source"]).parent),
+                "sources": sources,
+                "e2e_features": entry.get("e2e_features", []),
+                "tests": entry.get("tests", []),
+            })
+        return definitions
 
-            # Tier 2: Zone Controllers (12 controllers)
-            {
-                "name": "Default Network Zone",
-                "tier": "zone",
-                "package": "go-controller/pkg/ovn/controller/services",
-                "file_pattern": "controller.go"
-            },
-            {
-                "name": "Services",
-                "tier": "zone",
-                "package": "go-controller/pkg/ovn/controller/services",
-                "file_pattern": "controller.go"
-            },
-            {
-                "name": "EgressIP Zone",
-                "tier": "zone",
-                "package": "go-controller/pkg/ovn/controller/egressip",
-                "file_pattern": "egressip.go"
-            },
-            {
-                "name": "EgressFirewall",
-                "tier": "zone",
-                "package": "go-controller/pkg/ovn/controller/egressfirewall",
-                "file_pattern": "egressfirewall.go"
-            },
-            {
-                "name": "EgressQoS",
-                "tier": "zone",
-                "package": "go-controller/pkg/ovn/controller/egressqos",
-                "file_pattern": "egressqos.go"
-            },
-            {
-                "name": "EgressService Zone",
-                "tier": "zone",
-                "package": "go-controller/pkg/ovn/controller/egressservice",
-                "file_pattern": "controller.go"
-            },
-            {
-                "name": "Network Policy",
-                "tier": "zone",
-                "package": "go-controller/pkg/ovn/controller/networkpolicy",
-                "file_pattern": "networkpolicy.go"
-            },
-            {
-                "name": "Admin Network Policy",
-                "tier": "zone",
-                "package": "go-controller/pkg/ovn/controller/admin_network_policy",
-                "file_pattern": "admin_network_policy.go"
-            },
-            {
-                "name": "Baseline Admin Network Policy",
-                "tier": "zone",
-                "package": "go-controller/pkg/ovn/controller/admin_network_policy",
-                "file_pattern": "baseline_admin_network_policy.go"
-            },
-            {
-                "name": "Multi-Network Policy",
-                "tier": "zone",
-                "package": "go-controller/pkg/ovn/controller/multinetworkpolicy",
-                "file_pattern": "multinetworkpolicy.go"
-            },
-            {
-                "name": "User Defined Network Zone",
-                "tier": "zone",
-                "package": "go-controller/pkg/ovn/controller/userdefinednetwork",
-                "file_pattern": "controller.go"
-            },
-            {
-                "name": "Network Connect Zone",
-                "tier": "zone",
-                "package": "go-controller/pkg/ovn/controller/networkconnect",
-                "file_pattern": "controller.go"
-            },
-
-            # Tier 3: Node Controllers (5 controllers)
-            {
-                "name": "CNI Server",
-                "tier": "node",
-                "package": "go-controller/pkg/cni",
-                "file_pattern": "cni.go"
-            },
-            {
-                "name": "Gateway Manager",
-                "tier": "node",
-                "package": "go-controller/pkg/node",
-                "file_pattern": "gateway_*.go"
-            },
-            {
-                "name": "Node Manager",
-                "tier": "node",
-                "package": "go-controller/pkg/node",
-                "file_pattern": "node.go"
-            },
-            {
-                "name": "APB Route Node",
-                "tier": "node",
-                "package": "go-controller/pkg/node",
-                "file_pattern": "apbroute_controller.go"
-            },
-            {
-                "name": "EgressIP Node",
-                "tier": "node",
-                "package": "go-controller/pkg/node",
-                "file_pattern": "egressip*.go"
-            },
-        ]
+    def _test_files(self, controller: Controller) -> List[Path]:
+        """Return the unit test files that belong to a controller"""
+        extra = [self.repo_root / test for test in controller.extra_tests]
+        package_path = self.repo_root / controller.package_path
+        if not package_path.exists():
+            return extra
+        test_files = sorted(package_path.glob("*_test.go"))
+        if controller.package_path in self.SHARED_PACKAGES:
+            stems = {Path(source).stem for source in controller.sources}
+            test_files = [t for t in test_files if any(t.name.startswith(stem) for stem in stems)]
+        return sorted(set(test_files) | {t for t in extra if t.exists()})
 
     def analyze_coverage(self):
         """Analyze test coverage for all controllers"""
@@ -230,7 +106,10 @@ class CoverageMatrixGenerator:
             controller = Controller(
                 name=ctrl_def["name"],
                 tier=ctrl_def["tier"],
-                package_path=ctrl_def["package"]
+                package_path=ctrl_def["package"],
+                sources=ctrl_def["sources"],
+                e2e_features=ctrl_def["e2e_features"],
+                extra_tests=ctrl_def["tests"]
             )
 
             # Find test files
@@ -251,13 +130,7 @@ class CoverageMatrixGenerator:
 
     def _find_unit_tests(self, controller: Controller):
         """Find unit test files for controller"""
-        package_path = self.repo_root / controller.package_path
-
-        if not package_path.exists():
-            return
-
-        # Find all *_test.go files
-        test_files = list(package_path.glob("*_test.go"))
+        test_files = self._test_files(controller)
         controller.test_file_count = len(test_files)
 
         for test_file in test_files:
@@ -265,12 +138,7 @@ class CoverageMatrixGenerator:
 
     def _check_ovsdb_harness(self, controller: Controller):
         """Check if controller tests use OVSDB harness"""
-        package_path = self.repo_root / controller.package_path
-
-        if not package_path.exists():
-            return
-
-        test_files = list(package_path.glob("*_test.go"))
+        test_files = self._test_files(controller)
 
         for test_file in test_files:
             try:
@@ -302,28 +170,10 @@ class CoverageMatrixGenerator:
             with open(catalog_path, 'r', encoding='utf-8') as f:
                 catalog = json.load(f)
 
-            # Map controller names to E2E features
-            feature_mapping = {
-                "EgressIP": ["EgressIP Cluster", "EgressIP Zone", "EgressIP Node"],
-                "EgressFirewall": ["EgressFirewall"],
-                "EgressQoS": ["EgressQoS"],
-                "EgressService": ["EgressService Cluster", "EgressService Zone"],
-                "Service": ["Services"],
-                "NetworkPolicy": ["Network Policy"],
-                "AdminNetworkPolicy": ["Admin Network Policy", "Baseline Admin Network Policy"],
-                "MultiNetworkPolicy": ["Multi-Network Policy"],
-                "UserDefinedNetwork": ["User Defined Network", "User Defined Network Zone"],
-                "NetworkConnect": ["Network Connect Cluster", "Network Connect Zone"],
-                "RouteAdvertisements": ["Route Advertisements"],
-            }
-
-            # Find matching E2E tests
-            for feature, controllers in feature_mapping.items():
-                if controller.name in controllers:
-                    if feature in catalog.get("features", {}):
-                        suites = catalog["features"][feature]
-                        for suite in suites:
-                            controller.e2e_tests.append(suite["name"])
+            # The registry names the e2e feature labels that exercise each controller
+            for feature in controller.e2e_features:
+                for suite in catalog.get("features", {}).get(feature, []):
+                    controller.e2e_tests.append(suite["name"])
 
         except Exception as e:
             print(f"Warning: Could not load E2E catalog: {e}")
@@ -354,8 +204,7 @@ class CoverageMatrixGenerator:
 
         md.append("# Test Coverage Matrix\n")
         md.append(f"> **Generated**: {self._current_date()}\n")
-        md.append("> **Controllers Analyzed**: 26\n")
-        md.append("> **Auto-generated**: Regenerate with `python3 scripts/generate-coverage-matrix.py`\n")
+        md.append("> **Auto-generated**: Regenerate with `python3 docs/scripts/generate-coverage-matrix.py`\n")
         md.append("")
         md.append("---\n")
 
@@ -376,9 +225,10 @@ class CoverageMatrixGenerator:
         md.append("---\n")
 
         # Matrix by tier
-        for tier_name, tier_label in [("cluster", "Tier 1: Cluster Manager"),
+        for tier_name, tier_label in [("cluster-manager", "Tier 1: Cluster Manager"),
                                         ("zone", "Tier 2: Zone Controllers"),
-                                        ("node", "Tier 3: Node Controllers")]:
+                                        ("node", "Tier 3: Node Controllers"),
+                                        ("network-manager", "Network Manager")]:
             md.append(f"## {tier_label}\n")
             md.append("")
             md.append("| Controller | Unit Tests | Integration | E2E Tests | Coverage |")
@@ -415,9 +265,9 @@ class CoverageMatrixGenerator:
         # Legend
         md.append("## Legend\n")
         md.append("")
-        md.append("- **Unit Tests**: `*_test.go` files in controller package")
+        md.append("- **Unit Tests**: `*_test.go` files in the controller's package; in packages shared by several controllers, only files named after the controller's source files")
         md.append("- **Integration**: Tests using OVSDB harness (libovsdbtest)")
-        md.append("- **E2E Tests**: End-to-end tests in `test/e2e/` directory")
+        md.append("- **E2E Tests**: suites in `test/e2e/` that carry a feature label mapped to the controller in `docs/controllers/controllers.yaml`")
         md.append("- **Coverage**: Percentage of test types present (Unit + Integration + E2E) / 3\n")
         md.append("")
 
@@ -444,7 +294,7 @@ class CoverageMatrixGenerator:
         md.append("")
         md.append("| Version | Date | Generator | Changes |")
         md.append("|---------|------|-----------|---------|")
-        md.append(f"| 1.0 | {self._current_date()} | generate-coverage-matrix.py | Initial coverage matrix (Week 16) |\n")
+        md.append(f"| - | {self._current_date()} | generate-coverage-matrix.py | Generated |\n")
 
         # Write file
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -514,7 +364,7 @@ class CoverageMatrixGenerator:
             for controller in sorted(no_integration, key=lambda c: c.name):
                 md.append(f"- **{controller.name}** ({controller.tier})")
                 md.append(f"  - Package: `{controller.package_path}`")
-                if controller.tier in ["cluster", "zone"]:
+                if controller.tier == "zone":
                     md.append(f"  - Recommendation: Add OVSDB harness tests for NBDB/SBDB interactions\n")
                 else:
                     md.append(f"  - Note: Node controllers may not need OVSDB harness tests\n")
@@ -550,7 +400,7 @@ class CoverageMatrixGenerator:
         md.append("Controllers that interact with NBDB/SBDB should have integration tests:\n")
         md.append("")
         for controller in sorted(no_integration, key=lambda c: c.name):
-            if controller.tier in ["cluster", "zone"]:
+            if controller.tier == "zone":
                 md.append(f"- [ ] **{controller.name}**: Add OVSDB harness tests")
         md.append("")
 
@@ -623,7 +473,7 @@ class CoverageMatrixGenerator:
         md.append("")
         md.append("| Version | Date | Generator | Changes |")
         md.append("|---------|------|-----------|---------|")
-        md.append(f"| 1.0 | {self._current_date()} | generate-coverage-matrix.py | Initial gap analysis (Week 16) |\n")
+        md.append(f"| - | {self._current_date()} | generate-coverage-matrix.py | Generated |\n")
 
         # Write file
         output_path.parent.mkdir(parents=True, exist_ok=True)

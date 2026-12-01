@@ -1,0 +1,91 @@
+# ABOUT: Maps every feature in the AGENTS.md feature table and every CRD kind to the pages that document it.
+# ABOUT: docs/scripts/check-feature-coverage.py fails when a feature or kind has no existing page.
+#
+# Paths are relative to docs/. The first page listed is the main one.
+
+features:
+  Pod Networking:
+    - architecture/features/pod-networking.md
+    - traffic-flows/pod-lifecycle/pod-creation.md
+    - controllers/ovn-controller/default-network-controller.md
+  IPAM:
+    - traffic-flows/pod-lifecycle/ipam-flow.md
+    - controllers/cluster-manager/default-network-cluster.md
+  Services:
+    - controllers/ovn-controller/services-controller.md
+    - traffic-flows/service-loadbalancing/index.md
+  Endpoint Slices:
+    - traffic-flows/service-loadbalancing/endpoint-sync.md
+    - controllers/cluster-manager/endpointslicemirror-cluster.md
+  NetworkPolicy:
+    - features/network-security-controls/network-policy.md
+    - controllers/ovn-controller/networkpolicy-controller.md
+  AdminNetworkPolicy:
+    - features/network-security-controls/admin-network-policy.md
+    - controllers/ovn-controller/adminnetworkpolicy-controller.md
+  EgressIP:
+    - features/cluster-egress-controls/egress-ip.md
+    - controllers/cluster-manager/egressip-cluster.md
+    - controllers/ovn-controller/egressip-zone-controller.md
+  EgressFirewall:
+    - features/network-security-controls/egress-firewall.md
+    - controllers/ovn-controller/egressfirewall-controller.md
+  EgressService:
+    - features/cluster-egress-controls/egress-service.md
+    - controllers/cluster-manager/egressservice-cluster.md
+  EgressQoS:
+    - features/cluster-egress-controls/egress-qos.md
+    - controllers/ovn-controller/egressqos-controller.md
+  Multi-Egress Gateway:
+    - controllers/ovn-controller/apbroute-external-controller.md
+    - controllers/ovn-controller/apbroute-master-controller.md
+    - controllers/node/apbroute-node-controller.md
+  User Defined Networks:
+    - features/user-defined-networks/user-defined-networks.md
+    - controllers/cluster-manager/userdefinednetwork-cluster.md
+  Cluster Network Connect:
+    - features/user-defined-networks/cluster-network-connect.md
+    - controllers/cluster-manager/networkconnect-cluster.md
+    - controllers/ovn-controller/networkconnect-controller.md
+  Multi-Homing:
+    - features/multiple-networks/multi-homing.md
+  DPU/SmartNIC Offload:
+    - features/hardware-offload/dpu-support.md
+    - controllers/node/dpu-node-controller.md
+  Multicast:
+    - features/multicast.md
+  NetworkQoS:
+    - features/network-qos/overview.md
+    - controllers/ovn-controller/networkqos-controller.md
+  BGP:
+    - features/bgp-integration/route-advertisements.md
+    - controllers/cluster-manager/routeadvertisements-cluster.md
+    - controllers/cluster-manager/managedbgp-cluster.md
+    - controllers/ovn-controller/routeimport-controller.md
+  EVPN:
+    - features/bgp-integration/evpn.md
+    - controllers/cluster-manager/vtep-cluster.md
+    - controllers/node/evpn-node-controller.md
+  No-Overlay:
+    - features/bgp-integration/no-overlay.md
+    - controllers/cluster-manager/nooverlay-cluster.md
+  KubeVirt:
+    - features/live-migration.md
+  Hybrid Overlay:
+    - features/hybrid-overlay.md
+    - controllers/node/hybrid-overlay-node-controller.md
+
+crds:
+  AdminPolicyBasedExternalRoute: [api-reference/crds/adminpolicybasedexternalroute.md]
+  ClusterNetworkConnect: [api-reference/crds/clusternetworkconnect.md]
+  ClusterUserDefinedNetwork: [api-reference/crds/clusteruserdefinednetwork.md]
+  EgressFirewall: [api-reference/crds/egressfirewall.md]
+  EgressIP: [api-reference/crds/egressip.md]
+  EgressQoS: [api-reference/crds/egressqos.md]
+  EgressService: [api-reference/crds/egressservice.md]
+  NetworkQoS: [api-reference/crds/networkqos.md]
+  RouteAdvertisements: [api-reference/crds/routeadvertisements.md]
+  Uplink: [api-reference/crds/uplink.md]
+  UplinkState: [api-reference/crds/uplinkstate.md]
+  UserDefinedNetwork: [api-reference/crds/userdefinednetwork.md]
+  VTEP: [api-reference/crds/vtep.md]

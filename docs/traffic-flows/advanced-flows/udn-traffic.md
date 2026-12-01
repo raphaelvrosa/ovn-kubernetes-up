@@ -1,28 +1,41 @@
 # User Defined Network Traffic Flow
 
-> **Last Updated**: 2026-05-05
-> **Architecture Mode**: Interconnect Mode (Distributed)
-> **Purpose**: Document UDN traffic flow and network isolation
-> **See Also**: [Layer2 UDN](./udn-layer2-traffic.md) | [Layer3 UDN](./udn-layer3-traffic.md) | [Localnet UDN](./udn-localnet-traffic.md)
+This page describes what a User Defined Network (UDN) looks like in OVN and on the node, and how
+the per-topology pages fit together:
+
+- [Layer3 UDN traffic](./udn-layer3-traffic.md): one switch per node behind a cluster router
+- [Layer2 UDN traffic](./udn-layer2-traffic.md): one switch for the whole network
+- [Localnet UDN traffic](./udn-localnet-traffic.md): one switch bridged to a physical network
+
+The user-facing behaviour is documented in
+[User Defined Networks](../../features/user-defined-networks/user-defined-networks.md), which is the
+reference for anything not covered here.
 
 ---
 
-## Overview
+## Roles
 
-User Defined Networks (UDN) allow creating secondary networks for tenant isolation, custom routing, and multi-tenancy. Each UDN has its own subnet, routing table, and network policies, providing complete network isolation from the default cluster network and other UDNs.
+A UDN is created with a `UserDefinedNetwork` (namespace-scoped) or a `ClusterUserDefinedNetwork`
+(cluster-scoped, selects namespaces). Its role decides which traffic it carries:
 
-**Key Concepts**:
-- **Secondary Network**: Additional network beyond default cluster network
-- **Network Isolation**: UDNs isolated from each other (no cross-UDN traffic by default)
-- **Per-UDN Subnets**: Each UDN has dedicated subnet (e.g., 172.16.0.0/16)
-- **Per-UDN Topology**: Dedicated OVN logical switches and routers per UDN
-- **Namespace-Scoped**: UDN applies to entire namespace
+| | Primary | Secondary |
+|---|---------|-----------|
+| Attached to | Every pod created in the namespace | Pods that list it in `k8s.v1.cni.cncf.io/networks` |
+| Pod interface | `ovn-udn1`, carries the default route | `net1`, `net2`, ... (named by multus) |
+| Topologies | Layer3, Layer2 | Layer3, Layer2, Localnet |
+| Egress to outside the cluster | Yes, through a per-node gateway router | No (Localnet reaches the physical network directly) |
+| Services, NetworkPolicy, EgressIP | Yes | No. MultiNetworkPolicy applies instead |
 
----
+A namespace can only host a primary UDN if it carries the label
+`k8s.ovn.org/primary-user-defined-network` from the moment it is created. The role is immutable.
+Localnet is only available through `ClusterUserDefinedNetwork`.
 
-## UserDefinedNetwork Custom Resource
+A pod on a primary UDN keeps `eth0` on the cluster default network, but only for kubelet health
+checks: its default network attachment has role `infrastructure-locked` and ACLs drop everything
+else. See
+[KubeletHealthChecks for UDN pods](../../features/user-defined-networks/user-defined-networks.md#kubelethealthchecks-for-udn-pods).
 
-**Example UserDefinedNetwork CR**:
+**Example** (used throughout this page):
 
 ```yaml
 apiVersion: k8s.ovn.org/v1
@@ -31,593 +44,226 @@ metadata:
   name: tenant-a-network
   namespace: tenant-a
 spec:
-  # Topology mode
   topology: Layer3
-
-  # Primary network (pods get primary + UDN interfaces)
   layer3:
     role: Primary
     subnets:
-    - 172.16.0.0/16  # UDN subnet
-
-    # MTU for UDN
+    - cidr: 172.16.0.0/16
     mtu: 1400
-
-    # IP family
-    ipv4Mode: true
-    ipv6Mode: false
 ```
 
-**Spec Fields**:
-- **topology**: Layer3 or Layer2
-- **role**: Primary (pods get both default + UDN) or Secondary (UDN only)
-- **subnets**: IP subnets for UDN
-- **mtu**: MTU for UDN interfaces
-- **ipv4Mode/ipv6Mode**: IP family support
-
-**Topology Modes**:
-- **Layer3**: Routed network (most common, supports network policies) - [Traffic Flow Details](./udn-layer3-traffic.md)
-- **Layer2**: Switched network (flat L2 domain, no routing) - [Traffic Flow Details](./udn-layer2-traffic.md)
-- **Localnet**: Direct physical network connectivity (provider networks) - [Traffic Flow Details](./udn-localnet-traffic.md)
+Field reference: [UserDefinedNetwork](../../api-reference/crds/userdefinednetwork.md),
+[ClusterUserDefinedNetwork](../../api-reference/crds/clusteruserdefinednetwork.md).
 
 ---
 
-## UDN Network Topology
+## How OVN objects are named
 
-**With UDN, each namespace gets additional network**:
+The cluster manager turns each UDN into NetworkAttachmentDefinitions, and every
+`ovnkube-controller` builds the OVN topology for the network in its own zone. Objects are found by
+the network name, not by the UDN name:
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│ Namespace: tenant-a                                             │
-│                                                                 │
-│  ┌──────────────┐                                               │
-│  │ Pod          │                                               │
-│  │ tenant-a-pod │                                               │
-│  │              │                                               │
-│  │ Interfaces:  │                                               │
-│  │ - eth0:      │                                               │
-│  │   10.128.0.10│ ◄──── Default cluster network                 │
-│  │               │       (cluster subnet: 10.128.0.0/14)        │
-│  │ - net1:      │                                               │
-│  │   172.16.0.5 │ ◄──── UDN (tenant-a-network)                  │
-│  └──────┬───────┘       (UDN subnet: 172.16.0.0/16)             │
-│         │                                                       │
-│         │ eth0 → Default Network                                │
-│         │        ├─ Node Switch (node1)                         │
-│         │        ├─ Cluster Router (ovn_cluster_router)         │
-│         │        └─ Gateway Router (GR_node1)                   │
-│         │                                                       │
-│         │ net1 → UDN Network                                    │
-│         │        ├─ UDN Switch (tenant-a-network_node1)         │
-│         │        ├─ UDN Router (tenant-a-network_ovn_cluster_router) │
-│         │        └─ UDN Gateway Router (tenant-a-network_GR_node1)   │
-│         │                                                       │
-└─────────┴───────────────────────────────────────────────────────┘
+| Source | Network name | Function |
+|--------|--------------|----------|
+| `UserDefinedNetwork` `<namespace>/<name>` | `<namespace>_<name>` | `GenerateUDNNetworkName` |
+| `ClusterUserDefinedNetwork` `<name>` | `cluster_udn_<name>` | `GenerateCUDNNetworkName` |
 
-ISOLATION:
-- Default network (10.128.0.0/14) ≠ UDN (172.16.0.0/16)
-- tenant-a UDN ≠ tenant-b UDN (separate topologies)
-- Cross-UDN traffic requires Network Connect (see network-connect.md)
-```
+Every OVN object of the network is prefixed with the network name in which `-` and `/` are replaced
+by `.`, followed by `_` (`GetUserDefinedNetworkPrefix` in `go-controller/pkg/util/multi_network.go`).
+For the example, the network name is `tenant-a_tenant-a-network` and the prefix is
+`tenant.a_tenant.a.network_`.
 
----
+| Object | Name | Present in |
+|--------|------|-----------|
+| Node switch | `<prefix><node>` | Layer3 |
+| Network switch | `<prefix>ovn_layer2_switch` | Layer2 |
+| Network switch | `<prefix>ovn_localnet_switch` | Localnet |
+| Localnet port | `<prefix>ovn_localnet_port` | Localnet |
+| Cluster router | `<prefix>ovn_cluster_router` | Layer3 |
+| Transit router | `<prefix>transit_router` | Layer2, primary only |
+| Transit switch | `<prefix>transit_switch` | Layer3 |
+| Join switch | `<prefix>join` | Layer3, primary only |
+| Gateway router | `GR_<prefix><node>` | Primary only |
+| External switch | `ext_<prefix><node>` | Primary only |
+| Pod port | `<nad prefix><pod namespace>_<pod name>` | All |
 
-## OVN Topology for UDN
+The pod port uses the NAD key `<nad namespace>/<nad name>` for its prefix instead of the network
+name, so for the example it is `tenant.a.tenant.a.network_tenant-a_pod-a`
+(`GetUserDefinedNetworkLogicalPortName`).
 
-### Default Network (Cluster Network)
+Switches and routers of a UDN carry these external IDs (`GenerateExternalIDsForSwitchOrRouter`):
 
-**Existing topology**:
-```
-Node Switch (node1) → Cluster Router (ovn_cluster_router) → Gateway Router (GR_node1)
-```
+| Key | Value |
+|-----|-------|
+| `k8s.ovn.org/network` | Network name |
+| `k8s.ovn.org/role` | `primary` or `secondary` |
+| `k8s.ovn.org/topology` | `layer3`, `layer2` or `localnet` |
 
-### UDN Network (tenant-a-network)
-
-**Additional topology per UDN**:
-```
-UDN Switch (tenant-a-network_node1)
-  ↓
-UDN Cluster Router (tenant-a-network_ovn_cluster_router)
-  ↓
-UDN Gateway Router (tenant-a-network_GR_node1)
-  ↓
-(Optional) External switch for UDN egress
-```
-
-**NBDB Objects**:
-
-```bash
-# Default network
-Logical_Switch: node1
-Logical_Router: ovn_cluster_router
-Logical_Router: GR_node1
-
-# UDN (tenant-a-network)
-Logical_Switch: tenant-a-network_node1
-Logical_Router: tenant-a-network_ovn_cluster_router
-Logical_Router: tenant-a-network_GR_node1
-```
+Pod ports carry `pod=true`, `namespace=<pod namespace>`, `k8s.ovn.org/network`, `k8s.ovn.org/nad`
+(the NAD key) and `k8s.ovn.org/topology`.
 
 ---
 
-## Pod with UDN - Dual Interfaces
+## Pod interfaces
 
-### CNI ADD for UDN Pod
-
-**When pod is created in namespace with UDN**:
-
-```bash
-# Pod gets two interfaces:
-# 1. eth0: Default cluster network
-# 2. net1: UDN network
-```
-
-**CNI server creates both**:
-
-```go
-// go-controller/pkg/cni/cni.go
-func (pr *PodRequest) cmdAdd() (*Response, error) {
-    // 1. Create eth0 on default network
-    defaultResult := pr.addDefaultInterface()
-
-    // 2. Check if namespace has UDN
-    udn := pr.getUserDefinedNetwork()
-    if udn != nil {
-        // Create net1 on UDN
-        udnResult := pr.addUDNInterface(udn)
-    }
-
-    return result, nil
-}
-```
-
-**Pod netns after creation**:
+For a pod in a namespace with a primary UDN, the CNI server sets up `eth0` on the default network
+first and then adds a second interface named `ovn-udn1` for the primary UDN (`primaryUDNIfName` in
+`go-controller/pkg/cni/cniserver.go`). Secondary attachments are separate CNI ADD calls made by
+multus, with the interface names multus chooses (`net1` by default).
 
 ```bash
-# In pod netns
-ip addr
-
-1: lo: <LOOPBACK,UP,LOWER_UP>
-    inet 127.0.0.1/8
-
-2: eth0@if10: <BROADCAST,MULTICAST,UP,LOWER_UP>
-    inet 10.128.0.10/24 brd 10.128.0.255 scope global eth0
-    # Default cluster network
-
-3: net1@if11: <BROADCAST,MULTICAST,UP,LOWER_UP>
-    inet 172.16.0.5/16 brd 172.16.255.255 scope global net1
-    # UDN (tenant-a-network)
-
-# Routes
-ip route
-
-default via 10.128.0.1 dev eth0       # Default via cluster network
-10.128.0.0/24 dev eth0 scope link     # Cluster network
-172.16.0.0/16 dev net1 scope link     # UDN network
-```
-
----
-
-## Traffic Flow - Within UDN
-
-### Scenario: Pod-to-Pod within Same UDN
-
-**Two pods in tenant-a namespace, both on tenant-a-network UDN**:
-
-```bash
-# Pod A (172.16.0.5) → Pod B (172.16.0.6) via net1
-kubectl exec -n tenant-a pod-a -- ping -I net1 172.16.0.6
-```
-
-**Packet Flow Table**:
-
-| Step | Where | srcIP | dstIP | Interface | Comment |
-|------|-------|-------|-------|-----------|---------|
-| 1 | Pod A netns | 172.16.0.5 | 172.16.0.6 | net1 | Pod sends via UDN interface |
-| 2 | veth (host) | 172.16.0.5 | 172.16.0.6 | - | Packet enters OVS |
-| 3 | OVS br-int | 172.16.0.5 | 172.16.0.6 | - | Port on UDN switch |
-| 4 | UDN Switch (tenant-a-network_node1) | 172.16.0.5 | 172.16.0.6 | - | **UDN switch, NOT default** |
-| 5 | UDN Switch (routing) | 172.16.0.5 | 172.16.0.6 | - | Same switch, local delivery |
-| 6 | OVS br-int | 172.16.0.5 | 172.16.0.6 | - | Output to Pod B veth |
-| 7 | Pod B netns | 172.16.0.5 | 172.16.0.6 | net1 | Pod B receives |
-
-**Key Observations**:
-- **UDN switch used**: tenant-a-network_node1 (NOT default node1 switch)
-- **Isolation**: Traffic stays within UDN, never touches default network
-- **No routing**: Same switch, direct L2 forwarding
-
----
-
-## Traffic Flow - UDN to External
-
-### Scenario: Pod Egress via UDN
-
-**Pod accesses external destination via UDN**:
-
-```bash
-# Pod A sends to external via net1
-kubectl exec -n tenant-a pod-a -- curl --interface net1 http://203.0.113.50
-```
-
-**Packet Flow Table**:
-
-| Step | Where | srcIP | dstIP | Comment |
-|------|-------|-------|-------|---------|
-| 1 | Pod A netns | 172.16.0.5 | 203.0.113.50 | Send via net1 |
-| 2 | UDN Switch (tenant-a-network_node1) | 172.16.0.5 | 203.0.113.50 | UDN switch |
-| 3 | UDN Cluster Router | 172.16.0.5 | 203.0.113.50 | Route to UDN GR |
-| 4 | UDN Gateway Router | 172.16.0.5 | 203.0.113.50 | **SNAT** |
-| 5 | UDN Gateway Router (post-SNAT) | **<node-ip>** | 203.0.113.50 | Source changed |
-| 6 | External switch | <node-ip> | 203.0.113.50 | Exit node |
-| 7 | External | <node-ip> | 203.0.113.50 | Destination receives |
-
-**Key Observations**:
-- **Separate gateway router**: UDN has own GR (tenant-a-network_GR_node1)
-- **SNAT**: UDN traffic SNATted to node IP (or UDN-specific EgressIP if configured)
-- **Isolation**: UDN egress separate from default network egress
-
----
-
-## Default Network vs UDN Traffic
-
-### Routing Decision
-
-**Pod with dual interfaces routes based on destination**:
-
-```bash
-# In pod netns
-ip route
-
-default via 10.128.0.1 dev eth0             # Default route → cluster network
-10.128.0.0/14 dev eth0 scope link           # Cluster pods → eth0
-172.16.0.0/16 dev net1 scope link           # UDN pods → net1
-```
-
-**Example routing**:
-- **10.128.0.20** (cluster pod) → Route via **eth0** (default network)
-- **172.16.0.6** (UDN pod) → Route via **net1** (UDN network)
-- **203.0.113.50** (external) → Route via **eth0** (default route)
-
-**To force UDN egress**:
-
-```bash
-# Add specific route for external CIDR via UDN
-ip route add 203.0.113.0/24 via 172.16.0.1 dev net1
-
-# Or use --interface flag
-curl --interface net1 http://203.0.113.50
-```
-
----
-
-## Network Isolation
-
-### Cross-UDN Isolation
-
-**By default, UDNs are isolated from each other**:
-
-```
-Tenant A (UDN: tenant-a-network, subnet: 172.16.0.0/16)
-  Pod A: 172.16.0.5
-
-Tenant B (UDN: tenant-b-network, subnet: 172.17.0.0/16)
-  Pod B: 172.17.0.5
-
-Pod A → Pod B:  BLOCKED (no route between UDNs)
-```
-
-**Why isolated?**
-- Different logical switches (tenant-a-network_node1 vs tenant-b-network_node1)
-- Different cluster routers (tenant-a-network_ovn_cluster_router vs tenant-b-network_ovn_cluster_router)
-- No routes between UDN routers
-
-**To enable cross-UDN traffic**: Use Network Connect (see [network-connect.md](network-connect.md)).
-
-### UDN to Default Network Isolation
-
-**UDN pods CANNOT reach default network pods via UDN interface**:
-
-```
-Pod A (UDN: 172.16.0.5, Default: 10.128.0.10)
-Pod B (Default only: 10.128.0.20)
-
-Pod A (via net1) → Pod B:  BLOCKED (UDN switch has no route to default)
-Pod A (via eth0) → Pod B:  ALLOWED (both on default network)
-```
-
-**Workaround**: Pod A can reach Pod B via eth0 (default interface).
-
----
-
-## NBDB State for UDN
-
-### UDN Logical Switch
-
-```bash
-# Show UDN switch
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl list logical_switch | grep -A10 tenant-a-network
-
-_uuid               : <udn-switch-uuid>
-name                : "tenant-a-network_node1"
-ports               : [<pod-lsp-uuid1>, <pod-lsp-uuid2>]
-external_ids        : {
-    "k8s.ovn.org/udn"="tenant-a/tenant-a-network"
-}
-other_config        : {
-    subnet="172.16.0.0/16"
-}
-```
-
-### UDN Logical Switch Ports
-
-```bash
-# Show LSP for UDN pod
-kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl list logical_switch_port | grep -A15 "tenant-a_pod-a"
-
-_uuid               : <lsp-uuid>
-name                : "tenant-a_pod-a_net1"  # UDN interface
-addresses           : ["0a:58:ac:10:00:05 172.16.0.5"]
-external_ids        : {
-    "k8s.ovn.org/pod-name"="pod-a",
-    "k8s.ovn.org/namespace"="tenant-a",
-    "k8s.ovn.org/udn"="tenant-a-network",
-    "k8s.ovn.org/udn-interface"="net1"
-}
-port_security       : ["0a:58:ac:10:00:05 172.16.0.5"]
-```
-
-### UDN Logical Routers
-
-```bash
-# UDN cluster router
-ovn-nbctl list logical_router | grep -A10 tenant-a-network_ovn_cluster_router
-
-name: "tenant-a-network_ovn_cluster_router"
-ports: [<router-ports>]
-static_routes: [<routes>]
-external_ids: {
-    "k8s.ovn.org/udn"="tenant-a/tenant-a-network"
-}
-
-# UDN gateway router
-ovn-nbctl list logical_router | grep -A10 tenant-a-network_GR_node1
-
-name: "tenant-a-network_GR_node1"
-nat: [<nat-rules>]
-static_routes: [<routes>]
-```
-
----
-
-## OVS Port for UDN Interface
-
-### Multiple veth Pairs per Pod
-
-**Pod with UDN has two veth pairs**:
-
-```bash
-# On host
-ip link show type veth
-
-10: veth1a2b3c4d@if9: ...   # eth0 (default network)
-11: veth5e6f7g8h@if10: ...  # net1 (UDN network)
-```
-
-### OVS Ports with UDN External IDs
-
-```bash
-# Show OVS port for UDN interface
-ovs-vsctl list interface veth5e6f7g8h
-
-_uuid               : <interface-uuid>
-external_ids        : {
-    "iface-id"="tenant-a_pod-a_net1",
-    "k8s.ovn.org/udn"="tenant-a-network"
-}
-```
-
-**iface-id links to UDN LSP**: `tenant-a_pod-a_net1`
-
----
-
-## Verification Commands
-
-### Check UserDefinedNetwork
-
-```bash
-# List UDNs in namespace
-kubectl get userdefinednetwork -n tenant-a
-
-# Show UDN details
-kubectl get userdefinednetwork -n tenant-a tenant-a-network -o yaml
-
-# Check subnet
-kubectl get userdefinednetwork -n tenant-a tenant-a-network -o jsonpath='{.spec.layer3.subnets}'
-```
-
-### Check Pod Interfaces
-
-```bash
-# Get pod IPs
-kubectl get pod -n tenant-a pod-a -o wide
-
-# Exec into pod and check interfaces
 kubectl exec -n tenant-a pod-a -- ip addr
+# eth0      10.244.1.10/24   default network, kubelet health checks only
+# ovn-udn1  172.16.1.5/24    primary UDN, node subnet of the pod's node
 
-# Check routes
 kubectl exec -n tenant-a pod-a -- ip route
+# default via 172.16.1.1 dev ovn-udn1
+# 172.16.0.0/16 via 172.16.1.1 dev ovn-udn1     # UDN cluster subnet
+# 10.96.0.0/16 via 172.16.1.1 dev ovn-udn1      # service CIDR
+# 100.65.0.0/16 via 172.16.1.1 dev ovn-udn1     # UDN join subnet
+# 10.244.0.0/16 via 10.244.1.1 dev eth0         # default network cluster subnet
 ```
 
-### Check UDN Logical Switch
+The addresses are examples. `kubectl get pod -o wide` and `pod.status.podIPs` show the default
+network IP; the UDN addresses are in the `k8s.ovn.org/pod-networks` and
+`k8s.v1.cni.cncf.io/network-status` annotations.
+
+Each interface is a veth pair whose host end is a port on `br-int`. The OVS `Interface` of a UDN
+attachment has `external_ids:iface-id` equal to the pod port name, plus `k8s.ovn.org/network` and
+`k8s.ovn.org/nad`:
 
 ```bash
-# Show UDN switch
-ovn-nbctl list logical_switch | grep tenant-a-network
-
-# Show LSPs on UDN switch
-ovn-nbctl ls-list | grep tenant-a-network
-```
-
-### Test UDN Connectivity
-
-```bash
-# Ping another pod in same UDN via net1
-kubectl exec -n tenant-a pod-a -- ping -I net1 172.16.0.6
-
-# Test cross-UDN (should fail)
-kubectl exec -n tenant-a pod-a -- ping -I net1 172.17.0.5
-# Timeout (no route)
+ovs-vsctl --columns=name,external_ids find Interface \
+  external_ids:iface-id=tenant.a.tenant.a.network_tenant-a_pod-a
 ```
 
 ---
 
-## Common Issues
+## Traffic paths
 
-### Issue 1: Pod Has No net1 Interface
+| Traffic | Layer3 | Layer2 | Localnet |
+|---------|--------|--------|----------|
+| Same node | Node switch | Network switch | Network switch |
+| Other node | Cluster router, transit switch, Geneve | Network switch, Geneve | Physical network |
+| Outside the cluster | Primary only: join switch, gateway router | Primary only: transit router, gateway router | Physical network, no NAT |
 
-**Symptom**: Pod only has eth0, no net1
+The packet walks are on the topology pages.
 
-**Possible Causes**:
-1. Namespace doesn't have UDN
-2. UDN not applied to pod
-3. CNI server error
+### Egress from a primary UDN
 
-**Debug**:
+Each node has a gateway router per primary UDN, attached through its own patch port to the same
+external bridge as the default network (or to the bridge of an
+[Uplink](../../features/user-defined-networks/uplinks.md)). Because two UDNs may use the same pod
+subnet, pod traffic is not sent to the host with its own source address:
 
-```bash
-# Check UDN exists in namespace
-kubectl get userdefinednetwork -n <namespace>
+- Every network gets two masquerade IPs derived from its network ID, taken from the masquerade
+  subnet (`AllocateV4MasqueradeIPs` in `go-controller/pkg/generator/udn/masquerade_ips.go`). With
+  the default `169.254.0.0/17`, network ID 1 gets `169.254.0.11` for the gateway router and
+  `169.254.0.12` for the management port.
+- **Shared gateway mode**: the gateway router SNATs pod traffic to the gateway router masquerade IP.
+  A flow on the external bridge then SNATs that masquerade IP to the node IP in conntrack and
+  sends the packet out of the physical port.
+- **Local gateway mode**: pod traffic leaves OVN through the network's management port. The
+  cluster router (Layer3) or transit router (Layer2) SNATs it to the management port masquerade
+  IP, and the host masquerades it in the `ovn-kube-udn-masq` chain of the nftables table
+  `inet ovn-kubernetes`.
 
-# Check pod events
-kubectl describe pod -n <namespace> <pod>
+Networks advertised with BGP, and networks using the no-overlay or EVPN transports, change these
+SNAT rules; see [BGP integration](../../features/bgp-integration/route-advertisements.md).
 
-# Check CNI server logs
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c cni-server | grep UDN
-```
+### Node plumbing of a primary UDN
 
-**Fix**: Create UDN in namespace, recreate pod.
+`ovnkube-node` creates the following for each primary UDN (`UserDefinedNetworkGateway` in
+`go-controller/pkg/node/gateway_udn.go`). Secondary networks get none of it.
 
-### Issue 2: UDN Pod Can't Reach Other UDN Pods
-
-**Symptom**: Ping fails between UDN pods
-
-**Possible Causes**:
-1. Using wrong interface (eth0 instead of net1)
-2. UDN switch not created
-3. Port security blocking
-
-**Debug**:
-
-```bash
-# Check interface used
-kubectl exec -n <namespace> <pod> -- ip route get <dest-ip>
-
-# Check UDN switch exists
-ovn-nbctl ls-list | grep <udn-name>
-
-# Check LSP port security
-ovn-nbctl list logical_switch_port | grep <pod-name>
-```
-
-**Fix**: Use `-I net1` flag, verify UDN switch exists.
-
-### Issue 3: UDN Egress Not Working
-
-**Symptom**: Pod can't reach external destinations via net1
-
-**Possible Causes**:
-1. No default route via UDN
-2. UDN gateway router not configured
-3. SNAT not applied
-
-**Debug**:
-
-```bash
-# Check routes in pod
-kubectl exec -n <namespace> <pod> -- ip route
-
-# Check UDN gateway router
-ovn-nbctl list logical_router | grep <udn-name>_GR
-
-# Check NAT rules
-ovn-nbctl lr-nat-list <udn-name>_GR_<node>
-```
-
-**Fix**: Add route via UDN, verify UDN GR exists.
+| Item | Name |
+|------|------|
+| Management port | `ovn-k8s-mp<network ID>` |
+| VRF | The CUDN name when it fits in an interface name, otherwise `mp<network ID>-udn-vrf` |
+| VRF routes | In the table of the VRF; the management port is enslaved to the VRF |
+| IP rules | Steer traffic for the network into the VRF table |
+| OpenFlow | Per-network flows on the external bridge, keyed by the network's patch port |
 
 ---
 
-## Best Practices
+## Isolation
 
-### 1. Use Non-Overlapping Subnets
+- **Between UDNs**: each network has its own switches and routers, and no router connects two
+  networks. Pod subnets may overlap. To route between primary UDNs, use a
+  [ClusterNetworkConnect](network-connect.md).
+- **Primary UDN and default network**: the UDN topology has no route to the default network, and
+  ACLs on the pod's default network port drop everything except kubelet probes (and ports opened
+  with the `k8s.ovn.org/open-default-ports` annotation). nftables rules in the `udn-isolation`
+  chain stop host processes other than kubelet from reaching the pod's default network IP.
+- **Services**: a ClusterIP is only reachable from the network of the namespace the Service is in.
+  NodePorts, LoadBalancer IPs and external IPs are reachable across networks.
 
-```yaml
-# ✅ Good: UDN subnets don't overlap with default or other UDNs
-spec:
-  layer3:
-    subnets:
-    - 172.16.0.0/16  # tenant-a
+---
 
-# ❌ Bad: Overlaps with default cluster network
-spec:
-  layer3:
-    subnets:
-    - 10.128.0.0/16  # Conflicts with default
+## Inspecting a UDN
+
+`ovn-nbctl` runs in the `nb-ovsdb` container of the `ovnkube-node` pod of the node being inspected;
+each zone only holds its own node's part of the topology.
+
+```bash
+POD=$(kubectl get pod -n ovn-kubernetes -l name=ovnkube-node \
+  --field-selector spec.nodeName=<node> -o name)
+
+# Switches and routers of the network
+kubectl exec -n ovn-kubernetes $POD -c nb-ovsdb -- ovn-nbctl --columns=name,external_ids \
+  find Logical_Switch external_ids:k8s.ovn.org/network=tenant-a_tenant-a-network
+kubectl exec -n ovn-kubernetes $POD -c nb-ovsdb -- ovn-nbctl --columns=name,external_ids \
+  find Logical_Router external_ids:k8s.ovn.org/network=tenant-a_tenant-a-network
+
+# Pod port
+kubectl exec -n ovn-kubernetes $POD -c nb-ovsdb -- ovn-nbctl \
+  list Logical_Switch_Port tenant.a.tenant.a.network_tenant-a_pod-a
+
+# NAT on the node's gateway router of the network
+kubectl exec -n ovn-kubernetes $POD -c nb-ovsdb -- ovn-nbctl \
+  lr-nat-list GR_tenant.a_tenant.a.network_<node>
 ```
 
-### 2. Use Descriptive UDN Names
+```bash
+# UDN and the NAD created from it
+kubectl get userdefinednetwork -n tenant-a tenant-a-network -o yaml
+kubectl get net-attach-def -n tenant-a
 
-```yaml
-# ✅ Good: Clear naming convention
-metadata:
-  name: tenant-a-isolated-network
-  namespace: tenant-a
-```
-
-### 3. Document Interface Usage
-
-```yaml
-# ✅ Good: Document which interface for what purpose
-# In pod annotation or documentation:
-# - eth0: Default cluster network (service mesh, monitoring)
-# - net1: UDN (tenant-specific applications)
+# UDN addresses of a pod
+kubectl get pod -n tenant-a pod-a \
+  -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/pod-networks}'
 ```
 
 ---
 
-## Topology-Specific Traffic Flows
+## Troubleshooting
 
-For detailed traffic flow documentation specific to each topology, see:
+**Pod has no `ovn-udn1`.** The namespace was created without the
+`k8s.ovn.org/primary-user-defined-network` label, or the pod was created before the UDN was ready.
+Check the UDN status conditions and the pod events, then the CNI server log, which is part of
+`ovnkube-controller`:
 
-- **[Layer2 UDN Traffic Flow](./udn-layer2-traffic.md)** - Cluster-wide switch, flat network, same broadcast domain
-- **[Layer3 UDN Traffic Flow](./udn-layer3-traffic.md)** - Per-node switches, cluster router, routed inter-node traffic
-- **[Localnet UDN Traffic Flow](./udn-localnet-traffic.md)** - Direct physical network access, no overlay, VLAN support
+```bash
+kubectl logs -n ovn-kubernetes <ovnkube-node-pod> -c ovnkube-controller | grep <pod-name>
+```
 
-## See Also
+**Pod cannot reach another pod of the same UDN.** Use the peer's UDN address, not the address in
+`pod.status.podIPs`. Check that both pod ports exist on the network's switch in the zone of each
+node.
 
-### Controllers
-- [Layer2 UDN Network Controller](../../controllers/ovn-controller/udn-layer2-network-controller.md)
+**Pod on a primary UDN cannot reach outside the cluster.** Check that the gateway router
+`GR_<prefix><node>` exists and has a SNAT to the network's masquerade IP, and that the management
+port `ovn-k8s-mp<network ID>` and the VRF exist on the node.
+
+---
+
+## See also
+
 - [Layer3 UDN Network Controller](../../controllers/ovn-controller/udn-layer3-network-controller.md)
+- [Layer2 UDN Network Controller](../../controllers/ovn-controller/udn-layer2-network-controller.md)
 - [Localnet UDN Network Controller](../../controllers/ovn-controller/udn-localnet-network-controller.md)
 - [UDN Enabled Services Controller](../../controllers/ovn-controller/udnenabledsvc-controller.md)
+- [Network Connect](network-connect.md)
+- [Multi-homing](../../features/multiple-networks/multi-homing.md) for secondary networks defined with NADs
 
-### Features
-- [Network Connect](network-connect.md) - UDN interconnection
-- [Default Network Controller](../../controllers/ovn-controller/default-network-controller.md) - Comparison with default network
-
-### API Reference
-- [ClusterUserDefinedNetwork](../../api-reference/userdefinednetwork-api-spec.md) - Cluster-scoped UDNs
-- [NetworkAttachmentDefinition](https://github.com/k8snetworkplumbingwg/multus-cni/blob/master/docs/how-to-use.md) - NAD specification
-
----
-
-## Document Control
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-04-20 | Documentation Team | Initial UDN traffic flow (Phase 4, Week 20) |
-| 1.1 | 2026-05-05 | Documentation Team | Added topology-specific traffic flow links |
-
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

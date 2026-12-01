@@ -1000,10 +1000,10 @@ normalizes the name with `util.LowerCaseFQDN` before looking up its address set.
 ```bash
 cd go-controller
 go test ./pkg/ovn/controller/egressfirewall/...
-make check GINKGO_FOCUS="OVN EgressFirewall Operations"
+PKGS=./pkg/ovn hack/test-go.sh focus "OVN EgressFirewall Operations"
 ```
 
-### Integration Tests
+### E2E Tests
 
 **E2E Test File**: `test/e2e/egress_firewall.go` (label `feature.EgressFirewall`)
 
@@ -1873,4 +1873,4 @@ spec:
 
 **Next Controller**: Network QoS Controller (DSCP marking and bandwidth shaping)
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->

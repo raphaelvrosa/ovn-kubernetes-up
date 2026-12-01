@@ -7,14 +7,6 @@
 
 ---
 
-## ⚠️ Architecture Note
-
-This controller documentation is for **Interconnect Mode ONLY** (default, distributed architecture).
-
-Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode behavior.
-
----
-
 ## Overview
 
 **Purpose**: Manages cluster-wide resource allocation for the default network, including subnet allocation for nodes, IP/MAC allocation for pods, and tunnel ID assignment.
@@ -33,9 +25,7 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 - Pod Allocator: [`go-controller/pkg/clustermanager/pod/allocator.go`](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/pod/allocator.go)
 - Tests: [`go-controller/pkg/clustermanager/network_cluster_controller_test.go`](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/network_cluster_controller_test.go)
 
-**Metrics Endpoint**: `:9109/metrics` (if metrics server enabled)
-
-> **Note**: Metrics require the controller to be started with `--metrics-bind-address=:9109`. Default deployments may not expose metrics. Verify with `kubectl port-forward -n ovn-kubernetes deployment/ovnkube-control-plane 9109:9109`.
+**Metrics Endpoint**: address given with `--metrics-bind-address` (the ovnkube binary has no default; without the flag no metrics server is started). The image entrypoint `ovnkube.sh ovn-cluster-manager`, used by the helm chart, binds `<node IP>:9411` (the port is fixed in the script; the IP comes from `METRICS_IP`, set by the helm value `global.metricsIp`, otherwise the node's host IP). The pod is host-networked, so query `http://<node IP>:9411/metrics`.
 
 ---
 
@@ -318,8 +308,6 @@ This controller does not use environment variables directly. Configuration is vi
 
 **Location**: [`go-controller/pkg/clustermanager/network_cluster_controller_test.go`](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/network_cluster_controller_test.go)
 
-**Coverage**: ~75% (allocator logic, error paths)
-
 **Key Test Scenarios**:
 
 1. **Node Subnet Allocation**
@@ -340,32 +328,20 @@ This controller does not use environment variables directly. Configuration is vi
 
 **Controller-level tests** (`go-controller/pkg/clustermanager/network_cluster_controller_test.go`, `network_cluster_controller_node_test.go`) are plain Go tests, for example `TestReconcileNodeCleansUpOnNoHostSubnetTransition` and `TestShouldReconcileNodeWhenNetworkSpecificSubnetChanges`.
 
-### Integration Tests
-
-**OVSDB Harness Usage**: No (cluster-manager does not access OVN databases)
-
-**Test Files**: N/A (integration tests focus on zone controllers that interact with NBDB)
-
 ### E2E Tests
 
 **Test Files**: `test/e2e/node_subnet.go`, `test/e2e/ipam_claim.go`
 
-**Scenarios Covered**:
-- Node addition triggers subnet allocation
-- Pod creation on Layer2 network gets IP allocation
-- StatefulSet with persistent IPs maintains IPs across restarts
-- Node deletion releases subnet and tunnel ID
-
 **Running Tests**:
 ```bash
-# Run all cluster controller tests
-make test GINKGO_FOCUS="Network Cluster Controller"
+# Run the controller-level tests (from go-controller/)
+go test ./pkg/clustermanager/ -run 'TestHandleNetworkRefChange|TestReconcileNode|TestShouldReconcileNode'
 
-# Run specific test
-make test GINKGO_FOCUS="Node Subnet Allocation"
+# Run the node subnet allocation tests (from go-controller/)
+go test ./pkg/clustermanager/node/ -run TestController_allocateNodeSubnets
 
-# Run E2E tests for IPAM
-make test-e2e GINKGO_FOCUS="IPAM"
+# Run E2E tests for node subnet claims (from test/, against a KIND cluster)
+make control-plane WHAT="Node subnet claims"
 ```
 
 ---
@@ -527,9 +503,8 @@ kubectl logs -n ovn-kubernetes -l name=ovnkube-control-plane -c ovnkube-cluster-
 # Check cluster subnet configuration
 kubectl get configmap -n ovn-kubernetes ovn-config -o yaml | grep -E "net_cidr|svc_cidr"
 
-# Check current subnet usage (via metrics)
-kubectl port-forward -n ovn-kubernetes deployment/ovnkube-control-plane 9109:9109
-curl localhost:9109/metrics | grep ovnkube_clustermanager_subnet_usage
+# Check current subnet usage (via metrics; <node IP> is the node hosting ovnkube-control-plane)
+curl -s http://<node IP>:9411/metrics | grep -E 'ovnkube_clustermanager_(num|allocated)_v[46]_host_subnets'
 ```
 
 **Root Causes**:
@@ -563,8 +538,7 @@ curl localhost:9109/metrics | grep ovnkube_clustermanager_subnet_usage
 - Plan cluster CIDR size for expected node count:
   - `/16` cluster CIDR + `/24` host subnets = 256 nodes max
   - `/16` cluster CIDR + `/26` host subnets = 1024 nodes max
-- Monitor subnet usage metrics: `ovnkube_clustermanager_subnet_usage`
-- Set alerts for subnet usage > 80%
+- Monitor subnet usage: `ovnkube_clustermanager_allocated_v4_host_subnets` against `ovnkube_clustermanager_num_v4_host_subnets` (and the `v6` equivalents)
 
 ---
 
@@ -596,18 +570,12 @@ kubectl get userdefinednetwork <network-name> -o yaml
 3. Pod annotation write failure (API server timeout/error)
 
 **Resolution**:
-1. **Increase network subnet size**:
-   ```yaml
-   apiVersion: k8s.ovn.org/v1
-   kind: UserDefinedNetwork
-   metadata:
-     name: my-network
-   spec:
-     topology: Layer2
-     layer2:
-       subnets:
-         - cidr: 192.168.1.0/23  # Changed from /24 (256 IPs to 512 IPs)
-   ```
+1. **Free addresses or move to a larger network**: a Layer2 network's subnet cannot be
+   enlarged in place. The `layer2` section of a UserDefinedNetwork is immutable (CEL rule
+   "Layer2 is immutable"), so an update that changes `subnets` is rejected. Delete unused
+   pods and IPAMClaims to release addresses, or create a new network with a larger subnet
+   and move the workloads to it. (For Layer3 networks, `subnets` is immutable for the
+   `Secondary` role; a `Primary` network may add subnets but not remove or change existing ones.)
 
 2. **Delete unused IPAMClaims**:
    ```bash
@@ -697,9 +665,10 @@ kubectl get lease -n ovn-kubernetes ovn-kubernetes-cluster-manager -o jsonpath='
 # Check cluster-manager logs (last 100 lines)
 kubectl logs -n ovn-kubernetes -l name=ovnkube-control-plane -c ovnkube-cluster-manager --tail=100
 
-# Check cluster-manager metrics
-kubectl port-forward -n ovn-kubernetes deployment/ovnkube-control-plane 9109:9109
-curl localhost:9109/metrics | grep -E "ovnkube_clustermanager"
+# Check cluster-manager metrics. `ovnkube.sh ovn-cluster-manager` binds --metrics-bind-address to
+# <node IP>:9411 (the pod is host-networked; METRICS_IP / helm global.metricsIp overrides the IP)
+kubectl get pods -n ovn-kubernetes -l name=ovnkube-control-plane -o wide   # note the NODE IP
+curl -s http://<node IP>:9411/metrics | grep ovnkube_clustermanager
 ```
 
 **Check Resource State**:
@@ -720,8 +689,7 @@ kubectl get events -n ovn-kubernetes --field-selector reason=NetworkAllocationFa
 **Check Allocator State**:
 ```bash
 # Subnet usage (via metrics)
-kubectl port-forward -n ovn-kubernetes deployment/ovnkube-control-plane 9109:9109
-curl localhost:9109/metrics | grep ovnkube_clustermanager_subnet
+curl -s http://<node IP>:9411/metrics | grep -E 'ovnkube_clustermanager_(num|allocated)_v[46]_host_subnets'
 
 # Tunnel ID allocation (check node annotations)
 kubectl get nodes -o json | jq -r '.items[].metadata.annotations."k8s.ovn.org/node-id"' | sort -n
@@ -732,8 +700,7 @@ kubectl get nodes -o json | jq -r '.items[].metadata.annotations."k8s.ovn.org/no
 **Check Metrics**:
 ```bash
 # Get prometheus metrics
-kubectl port-forward -n ovn-kubernetes deployment/ovnkube-control-plane 9109:9109
-curl localhost:9109/metrics | grep -E "ovnkube_clustermanager_(subnet|allocation|reconcile)"
+curl -s http://<node IP>:9411/metrics | grep -E 'ovnkube_clustermanager_(num|allocated)_v[46]_host_subnets|ovnkube_resource_retry_failures_total'
 ```
 
 ---
@@ -742,24 +709,24 @@ curl localhost:9109/metrics | grep -E "ovnkube_clustermanager_(subnet|allocation
 
 ### Prometheus Metrics
 
+Defined in `go-controller/pkg/metrics/cluster_manager.go` and registered once leader election is won:
+
 | Metric | Type | Description |
 |--------|------|-------------|
-| `ovnkube_clustermanager_subnet_count{network="default"}` | Gauge | Total subnets available in cluster pool (IPv4 and IPv6) |
-| `ovnkube_clustermanager_subnet_usage{network="default"}` | Gauge | Number of subnets currently allocated to nodes |
-| `ovnkube_clustermanager_allocator_errors_total{allocator="node"}` | Counter | Total allocation errors for node allocator |
-| `ovnkube_clustermanager_allocator_errors_total{allocator="pod"}` | Counter | Total allocation errors for pod allocator |
-| `ovnkube_clustermanager_dynamic_udn_node_count{network="<udn-name>"}` | Gauge | Number of nodes with active UDN allocation (dynamic UDN feature) |
+| `ovnkube_clustermanager_num_v4_host_subnets{network_name}` | Gauge | Total number of v4 host subnets possible per network |
+| `ovnkube_clustermanager_num_v6_host_subnets{network_name}` | Gauge | Total number of v6 host subnets possible per network |
+| `ovnkube_clustermanager_allocated_v4_host_subnets{network_name}` | Gauge | Number of v4 host subnets currently allocated per network |
+| `ovnkube_clustermanager_allocated_v6_host_subnets{network_name}` | Gauge | Number of v6 host subnets currently allocated per network |
+| `ovnkube_clustermanager_udn_nodes_rendered{network_name}` | Gauge | Number of nodes on which a UDN/CUDN is currently rendered (only with dynamic UDN allocation enabled) |
+| `ovnkube_resource_retry_failures_total` | Counter | Times processing a Kubernetes resource reached the maximum retry limit |
 
 **Example Queries**:
 ```promql
-# Subnet utilization percentage
-(ovnkube_clustermanager_subnet_usage{network="default"} / ovnkube_clustermanager_subnet_count{network="default"}) * 100
+# IPv4 subnet utilization percentage of the default network
+(ovnkube_clustermanager_allocated_v4_host_subnets{network_name="default"} / ovnkube_clustermanager_num_v4_host_subnets{network_name="default"}) * 100
 
-# Allocation error rate (errors per second)
-rate(ovnkube_clustermanager_allocator_errors_total[5m])
-
-# Nodes with subnet allocations
-count(kube_node_annotations{annotation_k8s_ovn_org_node_subnets!=""})
+# Resources that exhausted their retries
+rate(ovnkube_resource_retry_failures_total[5m])
 ```
 
 ### Logs
@@ -1162,8 +1129,7 @@ Node events are not handled here; they arrive through `ReconcileNode`.
 
 ### External Documentation
 - [Kubernetes Controllers](https://kubernetes.io/docs/concepts/architecture/controller/) - Controller pattern
-- [OVN-Kubernetes Architecture](https://github.com/ovn-org/ovn-kubernetes/../architecture/index.md) - Interconnect Mode design
-- [Subnet Allocator Design](https://github.com/ovn-org/ovn-kubernetes/../design/subnet_allocator.md)
+- [OVN-Kubernetes Architecture](../../architecture/index.md) - Interconnect Mode design
 
 ### Source Code
 - [Default Network Cluster Controller Implementation](https://github.com/ovn-org/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/network_cluster_controller.go)
@@ -1182,4 +1148,4 @@ Node events are not handled here; they arrive through `ReconcileNode`.
 
 **Feedback**: [Open an issue](https://github.com/ovn-org/ovn-kubernetes/issues/new?labels=documentation&template=documentation-feedback.md) for documentation feedback
 
-<!-- code-validated: d1130b92a 2026-12-01 -->
+<!-- code-validated: d1130b92a 2026-12-02 -->
