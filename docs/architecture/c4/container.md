@@ -167,15 +167,14 @@ graph TB
 
 **Key Responsibilities**:
 - Allocate pod subnets to each node
-- Allocate join subnet IPs to each node
-- Allocate transit subnet IPs to each node
-- Assign Node IDs and Tunnel IDs
+- Assign node IDs and transit switch port IPs to each node
+- Assign network IDs and tunnel keys for user-defined networks
 - Consolidate zone statuses across all nodes (e.g., EgressFirewall, EgressQoS)
 - Manage cluster-wide resources (EgressIP, UserDefinedNetworks)
 
 **Controllers**:
-1. Default Network Cluster Controller - IP/MAC allocation
-2. Zone Cluster Controller - Node ID assignment
+1. Default Network Cluster Controller - Node subnet allocation
+2. Node Allocation Controller - Node ID and transit switch port IP assignment
 3. EgressIP Cluster Controller - EgressIP node allocation
 4. EgressService Cluster Controller - EgressService coordination
 5. EndpointSlice Mirror Controller - UDN endpoint mirroring
@@ -816,3 +815,5 @@ Zones are interconnected using **OVN-managed GENEVE tunnels**.
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-16 | Documentation Team | Initial C2 Container - Interconnect Mode |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

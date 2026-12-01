@@ -471,3 +471,5 @@ spec:
 **Approved by**: OVN-Kubernetes Core Team
 **Approval Date**: 2024 (original decision), 2026-04-16 (formally documented)
 **Status**: **ACCEPTED** and **ENFORCED**
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

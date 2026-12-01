@@ -9,14 +9,14 @@
 
 ## Overview
 
-The **EgressIP Node Controller** configures node-level infrastructure to support EgressIP functionality for secondary host network interfaces. It assigns EgressIP addresses to physical interfaces, configures routing tables, creates IP routing rules, and sets up iptables SNAT rules to ensure selected pods egress traffic appears to originate from the assigned EgressIP address.
+The **EgressIP Node Controller** configures node-level infrastructure to support EgressIP functionality for secondary host network interfaces. It assigns EgressIP addresses to physical interfaces, configures routing tables, creates IP routing rules, and programs nftables SNAT map elements to ensure selected pods egress traffic appears to originate from the assigned EgressIP address.
 
 ### Purpose
 
 - **IP Address Assignment**: Add EgressIP addresses to secondary network interfaces
 - **Routing Configuration**: Create per-interface routing tables with routes to external networks
 - **IP Routing Rules**: Direct pod traffic to correct routing table based on source IP
-- **SNAT Configuration**: Configure iptables rules to SNAT pod traffic to EgressIP address
+- **SNAT Configuration**: Add nftables map elements (table `inet ovn-kubernetes`, chain `egress-ip-snat`) to SNAT pod traffic to EgressIP address
 - **Node Annotation**: Track assigned EgressIPs in node annotations for monitoring
 - **Multi-NIC Support**: Support EgressIP on multiple network interfaces simultaneously
 
@@ -29,9 +29,9 @@ The **EgressIP Node Controller** configures node-level infrastructure to support
 | **Pod** | `ovnkube-node` |
 | **Container** | `ovnkube-controller` |
 | **Deployment** | DaemonSet (1 per node) |
-| **Scope** | Node-local (configures local interfaces, routes, iptables) |
+| **Scope** | Node-local (configures local interfaces, routes, IP rules, nftables) |
 | **Metrics Port** | 9107 (shared with node controllers) |
-| **Sub-Managers** | Route Manager, IP Rule Manager, IPTables Manager, Link Manager |
+| **Sub-Managers** | Route Manager, IP Rule Manager, NFT Element Manager, Link Manager |
 
 ---
 
@@ -60,7 +60,7 @@ graph TB
         LINK_MGR[Link Manager<br/>IP addresses]
         ROUTE_MGR[Route Manager<br/>routing tables]
         RULE_MGR[IP Rule Manager<br/>policy routing]
-        IPT_MGR[IPTables Manager<br/>SNAT rules]
+        IPT_MGR[NFT Element Manager<br/>SNAT map elements]
     end
 
     subgraph "Node Infrastructure"
@@ -69,7 +69,7 @@ graph TB
         RT1[Routing Table 1001<br/>eth1 routes]
         RT2[Routing Table 1002<br/>eth2 routes]
         RULES[IP Rules<br/>priority 6000]
-        IPT[IPTables NAT<br/>OVN-KUBE-EGRESS-IP-MULTI-NIC]
+        IPT[nftables chain egress-ip-snat<br/>maps egress-ip-snat-v4/v6]
     end
 
     EIP -->|Watch| EIP_Q
@@ -115,7 +115,7 @@ sequenceDiagram
     participant LINK as Link Manager
     participant ROUTE as Route Manager
     participant RULE as IP Rule Manager
-    participant IPT as IPTables Manager
+    participant IPT as NFT Element Manager
     participant LINUX as Linux Kernel
 
     Note over API,LINUX: EgressIP Assignment
@@ -123,7 +123,7 @@ sequenceDiagram
     CTRL->>CTRL: Find matching namespaces (namespace selector)
     CTRL->>CTRL: Find matching pods (pod selector + namespace)
     CTRL->>CTRL: Find link for 192.168.1.100 (same subnet)
-    CTRL->>CTRL: Generate configuration (addr, routes, rules, iptables)
+    CTRL->>CTRL: Generate configuration (addr, routes, rules, SNAT map elements)
 
     Note over CTRL,LINUX: Apply Configuration
     CTRL->>LINK: AddAddress(192.168.1.100, eth1)
@@ -136,16 +136,16 @@ sequenceDiagram
     CTRL->>RULE: Add IP rules (priority 6000)
     RULE->>LINUX: ip rule add from 10.244.1.5 table 1001 priority 6000
 
-    CTRL->>IPT: Add SNAT rule
-    IPT->>LINUX: iptables -t nat -A OVN-KUBE-EGRESS-IP-MULTI-NIC \<br/>-s 10.244.1.5 -o eth1 -j SNAT --to-source 192.168.1.100
+    CTRL->>IPT: Add SNAT map element
+    IPT->>LINUX: nft add element inet ovn-kubernetes egress-ip-snat-v4 \<br/>{ 10.244.1.5 . eth1 : 192.168.1.100 }
 
-    CTRL->>API: Update node annotation (k8s.ovn.org/node-egress-assignable-ips)
+    CTRL->>API: Update node annotation (k8s.ovn.org/secondary-host-egress-ips)
 
     Note over API,LINUX: Pod Traffic Flow
     LINUX->>LINUX: Pod 10.244.1.5 sends packet to 8.8.8.8
     LINUX->>LINUX: IP rule match: from 10.244.1.5 → table 1001
     LINUX->>LINUX: Route lookup in table 1001 → via eth1
-    LINUX->>LINUX: IPTables SNAT: 10.244.1.5 → 192.168.1.100
+    LINUX->>LINUX: nftables SNAT: 10.244.1.5 → 192.168.1.100
     LINUX->>LINUX: Packet egresses eth1 with src=192.168.1.100
 ```
 
@@ -159,11 +159,13 @@ sequenceDiagram
 1. STARTUP
    ├─ Wait for informer sync (EgressIP, Namespace, Pod)
    ├─ Start sub-managers
-   │  ├─ IPTables Manager (owns NAT chain OVN-KUBE-EGRESS-IP-MULTI-NIC)
+   │  ├─ NFT Element Manager (SNAT map elements)
    │  └─ IP Rule Manager (owns priority 6000)
-   ├─ Create iptables jump rule (POSTROUTING → OVN-KUBE-EGRESS-IP-MULTI-NIC)
-   ├─ Create iptables mark save/restore rules (LGW mode only)
-   ├─ Create IP rule for node IP fwmark (LGW mode only)
+   ├─ initNFTables: create chain egress-ip-snat and maps egress-ip-snat-v4/v6,
+   │  connmark chain egress-ip-connmark (LGW mode only),
+   │  and chain egress-ip-sec-filter (drops pod traffic not yet SNATed)
+   ├─ Create IP rule for node IP fwmark, priority 4999 (LGW mode only)
+   ├─ Migrate address labels to the node annotation
    ├─ Repair node (cleanup stale configuration)
    └─ Start workers (3 queues: EgressIP, Namespace, Pod)
 
@@ -180,14 +182,14 @@ sequenceDiagram
    │  ├─ Filter pods (exclude host-networked, completed, not scheduled)
    │  ├─ Filter pods (UDN pods not supported)
    │  └─ Generate configuration
-   │     ├─ Pod-specific: IP rules, iptables SNAT (per pod IP)
+   │     ├─ Pod-specific: IP rules, nftables SNAT map element (per pod IP)
    │     └─ EgressIP-specific: IP address, routes
    ├─ Compare with existing state (cache)
    └─ Update node configuration
-      ├─ Delete stale pod configs (IP rules, iptables)
+      ├─ Delete stale pod configs (IP rules, SNAT map elements)
       ├─ Delete stale EgressIP address (if IP changed or deleted)
       ├─ Delete stale routes (if no other EgressIP on same link)
-      ├─ Add new pod configs (IP rules, iptables)
+      ├─ Add new pod configs (IP rules, SNAT map elements)
       ├─ Add EgressIP address to link
       ├─ Add routes to routing table
       └─ Update node annotation
@@ -213,8 +215,8 @@ stateDiagram-v2
     [*] --> Initializing: Controller Start
 
     Initializing --> StartingManagers: Sub-managers created
-    StartingManagers --> ConfiguringIPTables: Managers started
-    ConfiguringIPTables --> ConfiguringIPRules: Jump rule added
+    StartingManagers --> ConfiguringNFTables: Managers started
+    ConfiguringNFTables --> ConfiguringIPRules: Chains and maps created
     ConfiguringIPRules --> Repairing: IP rule for node IP added
     Repairing --> Running: Stale config cleaned up
 
@@ -235,7 +237,7 @@ stateDiagram-v2
     DeletingRoutes --> ApplyingNew: Stale routes removed
 
     ApplyingNew --> AddingPodConfigs: Apply new pod configs
-    AddingPodConfigs --> AddingAddress: IP rules + iptables added
+    AddingPodConfigs --> AddingAddress: IP rules + SNAT map elements added
     AddingAddress --> AddingRoutes: EgressIP IP added to link
     AddingRoutes --> UpdatingAnnotation: Routes added to table
     UpdatingAnnotation --> UpdatingCache: Node annotation updated
@@ -280,46 +282,35 @@ stateDiagram-v2
 
 **Purpose**: Add EgressIP address to network interface.
 
-**Link Selection**:
+**Link Selection** (longest-prefix-match over the addresses of all local links):
 ```go
-func findLinkOnSameNetworkAsIP(egressIP net.IP, v4, v6 bool) (bool, netlink.Link, error) {
-    links, err := util.GetNetLinkOps().LinkList()
-
-    for _, link := range links {
-        // Skip OVN management interfaces
-        if strings.HasPrefix(link.Attrs().Name, types.K8sMgmtIntfNamePrefix) {
-            continue
-        }
-
-        // Get interface addresses
-        addresses, err := util.GetFilteredInterfaceAddrs(link, v4, v6)
-
-        // Check if egressIP is on same subnet as any interface address
-        for _, addr := range addresses {
-            if addr.Contains(egressIP) {
-                return true, link, nil
-            }
-        }
+func findLinkOnSameNetworkAsIP(ip net.IP, v4, v6 bool) (bool, netlink.Link, error) {
+    found, link, err := findLinkOnSameNetworkAsIPUsingLPM(ip, v4, v6)
+    if err != nil {
+        return false, nil, fmt.Errorf("failed to find network to host IP %s: %v", ip.String(), err)
     }
+    return found, link, nil
 
-    return false, nil, nil
 }
 ```
 
-**Address Addition**:
+**Address Addition** (end of `updateEIP`, after stale pod configs, address and routes were removed):
 ```go
-func (c *Controller) updateEIP(existing *state, update *config) error {
-    if update != nil && update.eIPConfig != nil && update.eIPConfig.addr != nil {
-        // Add EgressIP address to link
-        if err := c.linkManager.AddAddress(*update.eIPConfig.addr); err != nil {
-            return fmt.Errorf("failed to add address to link: %v", err)
-        }
-
-        // Update node annotation
-        if err := c.addIPToAnnotation(update.eIPConfig.addr.IP.String()); err != nil {
-            return fmt.Errorf("failed to add egress IP to annotation: %v", err)
+if update != nil && update.eIPConfig != nil && update.eIPConfig.addr != nil && len(update.eIPConfig.routes) > 0 {
+    // ... c.applyPodConfig() for every selected pod ...
+    if err := c.addIPToAnnotation(update.eIPConfig.addr.IP.String()); err != nil {
+        return fmt.Errorf("failed to add egress IP address to annotation: %v", err)
+    }
+    if err := c.linkManager.AddAddress(*update.eIPConfig.addr); err != nil {
+        return fmt.Errorf("failed to add address to link: %v", err)
+    }
+    existing.eIPConfig.addr = update.eIPConfig.addr
+    for _, routeToAdd := range update.eIPConfig.routes {
+        if err := c.routeManager.Add(routeToAdd); err != nil {
+            return err
         }
     }
+    existing.eIPConfig.routes = update.eIPConfig.routes
 }
 ```
 
@@ -338,42 +329,44 @@ ip addr show eth1
 
 **Purpose**: Create per-interface routing tables for EgressIP traffic.
 
-**Routing Table ID Calculation**:
+**Routing Table ID Calculation** (`go-controller/pkg/util/net.go`):
 ```go
-// Formula: (linkIndex % 1000) + 1000
-func util.CalculateRouteTableID(linkIndex int) int {
-    return (linkIndex % 1000) + 1000
+func CalculateRouteTableID(ifIndex int) int {
+    return ifIndex + config.OvnKubeNode.RoutingTableIDStart
 }
 
+// config.OvnKubeNode.RoutingTableIDStart defaults to 1000
+// (--ovnkube-node-routing-table-id-start).
 // Example:
-// eth1 linkIndex = 3 → routeTableID = 1003
-// eth2 linkIndex = 4 → routeTableID = 1004
+// eth1 ifIndex = 3 → routeTableID = 1003
+// eth2 ifIndex = 4 → routeTableID = 1004
 ```
 
 **Route Generation**:
 ```go
 func generateRoutesForLink(link netlink.Link, isV6 bool) ([]netlink.Route, error) {
-    routeTable := 254  // main table
-
-    // Check if link is VRF slave
+    routeTable := 254 // main table number
+    // check if device is a slave to a VRF device and if so, use VRF devices associated routing table to lookup routes instead of main table
     if isVRFSlaveDevice(link) {
-        vrfLink, _ := util.GetNetLinkOps().LinkByIndex(link.Attrs().MasterIndex)
-        vrf := vrfLink.(*netlink.Vrf)
+        vrfLink, err := util.GetNetLinkOps().LinkByIndex(link.Attrs().MasterIndex)
+        if err != nil {
+            return nil, fmt.Errorf("failed to get VRF link from interface index %d: %w", link.Attrs().MasterIndex, err)
+        }
+        vrf, ok := vrfLink.(*netlink.Vrf)
+        if !ok {
+            actualType := reflect.TypeOf(vrfLink)
+            return nil, fmt.Errorf("expected link %s to be type VRF, instead received type %s", vrfLink.Attrs().Name, actualType)
+        }
         routeTable = int(vrf.Table)
     }
-
-    // Get routes from main/VRF table for this link
-    linkRoutes, err := util.GetNetLinkOps().RouteListFiltered(ipFamily, filterRoute, filterMask)
-
-    // Ensure at least one default route
+    filterRoute, filterMask := filterRouteByLinkTable(link.Attrs().Index, routeTable)
+    linkRoutes, err := util.GetNetLinkOps().RouteListFiltered(util.GetIPFamily(isV6), filterRoute, filterMask)
+    if err != nil {
+        return nil, fmt.Errorf("failed to get routes for link %s: %v", link.Attrs().Name, err)
+    }
     linkRoutes = ensureAtLeastOneDefaultRoute(linkRoutes, link.Attrs().Index, isV6)
-
-    // Overwrite table ID to per-interface table
     overwriteRoutesTableID(linkRoutes, util.CalculateRouteTableID(link.Attrs().Index))
-
-    // Clear src from routes (will be set by SNAT)
     clearSrcFromRoutes(linkRoutes)
-
     return linkRoutes, nil
 }
 ```
@@ -409,11 +402,18 @@ for _, routeToAdd := range update.eIPConfig.routes {
 
 **Rule Generation**:
 ```go
-func generateIPRule(podIP net.IP, isPodIPv6 bool, linkIndex int) netlink.Rule {
-    return netlink.Rule{
-        Src:      &net.IPNet{IP: podIP, Mask: util.GetIPFullMask(podIP)},  // /32 or /128
-        Table:    util.CalculateRouteTableID(linkIndex),
-        Priority: rulePriority,  // 6000
+func generateIPRule(srcIP net.IP, isIPv6 bool, ifIndex int) iprulemanager.IPRule {
+    family := netlink.FAMILY_V4
+    if isIPv6 {
+        family = netlink.FAMILY_V6
+    }
+    addr, _ := netip.AddrFromSlice(srcIP)
+    addr = addr.Unmap()
+    return iprulemanager.IPRule{
+        Table:    util.CalculateRouteTableID(ifIndex),
+        Priority: rulePriority,
+        Family:   family,
+        Src:      netip.PrefixFrom(addr, addr.BitLen()),
     }
 }
 ```
@@ -431,72 +431,109 @@ ip rule list
 **Local Gateway Mode** (special handling):
 
 ```go
-// Priority 5999: Skip EgressIP rules if dst is node IP (marked with fwmark 1008)
-func getNodeIPFwMarkIPRule(ipFamily int) netlink.Rule {
-    return netlink.Rule{
-        Mark:     1008,      // Packet marked by iptables
-        Table:    254,       // main table
-        Priority: 5999,      // Higher priority than EgressIP rules
+// Priority 4999 (ruleFwMarkPriority): bypass EgressService (5000) and EgressIP (6000)
+// rules for traffic to node IPs, marked with fwmark 1008 (types.EgressIPConnmarkMark)
+func getNodeIPFwMarkIPRule(ipFamily int) iprulemanager.IPRule {
+    return iprulemanager.IPRule{
+        Priority: ruleFwMarkPriority,
+        Mark:     types.EgressIPConnmarkMark,
+        Table:    254, // main
         Family:   ipFamily,
     }
 }
 ```
 
-**Why Priority 5999?**:
+**Why Priority 4999?**:
 - In Local Gateway Mode, return traffic from cluster nodes has fwmark 1008
 - Must use main routing table (not EgressIP table) to avoid RP filter failures
-- Higher priority (5999) evaluated before EgressIP rules (6000)
+- Priority 4999 is evaluated before the EgressService (5000) and EgressIP (6000) rules
+- A rule left at the former priority 5999 by an older version is removed on startup (`cleanupLegacyNodeIPFwMarkRules`)
 
 ---
 
-### 4. IPTables SNAT Rules
+### 4. nftables SNAT
 
 **Purpose**: SNAT pod traffic to EgressIP address.
 
-**IPTables Chain Setup**:
+**Chain and Map Setup** (`initNFTables` in `nftables.go`, table `inet ovn-kubernetes`):
 ```go
-// Chain name
-const chainName = "OVN-KUBE-EGRESS-IP-MULTI-NIC"
+tx.Add(&knftables.Chain{
+    Name:     types.EgressIPNFTablesChainName, // "egress-ip-snat"
+    Type:     knftables.PtrTo(knftables.NATType),
+    Hook:     knftables.PtrTo(knftables.PostroutingHook),
+    Priority: knftables.PtrTo(knftables.SNATPriority),
+})
+tx.Flush(&knftables.Chain{Name: types.EgressIPNFTablesChainName})
 
-// Create jump rule from POSTROUTING
-iptJumpRule := iptables.RuleArg{Args: []string{"-j", chainName}}
-c.iptablesManager.EnsureRule(utiliptables.TableNAT, utiliptables.ChainPostrouting, proto, iptJumpRule)
+if c.v4 {
+    tx.Add(&knftables.Map{
+        Name: types.EgressIPNFTablesMapV4, // "egress-ip-snat-v4"
+        Type: "ipv4_addr . ifname : ipv4_addr",
+    })
+    tx.Add(&knftables.Rule{
+        Chain: types.EgressIPNFTablesChainName,
+        Rule:  knftables.Concat("snat to", "ip saddr . meta oifname map", "@", types.EgressIPNFTablesMapV4),
+    })
+}
+// ... same for IPv6 with types.EgressIPNFTablesMapV6 ("egress-ip-snat-v6") ...
 ```
 
-**SNAT Rule Generation**:
+**SNAT Element per Pod IP** (`generatePodConfig` fills the key and value, `applyPodConfig` programs it):
 ```go
-func generateIPTablesSNATRuleArg(podIP net.IP, isPodIPv6 bool, linkName, egressIP string) iptables.RuleArg {
-    return iptables.RuleArg{
-        Args: []string{
-            "-s", podIP.String(),           // Source: pod IP
-            "-o", linkName,                  // Output interface: eth1
-            "-j", "SNAT",
-            "--to-source", egressIP,         // SNAT to: 192.168.1.100
-        },
+func generatePodConfig(podIPs []net.IP, link netlink.Link, eIP net.IP, isEIPV6 bool) *podIPConfigList {
+    newPodIPConfigs := newPodIPConfigList()
+    for _, podIP := range podIPs {
+        isPodIPv6 := utilnet.IsIPv6(podIP)
+        if isPodIPv6 != isEIPV6 {
+            continue
+        }
+        ipConfig := newPodIPConfig()
+        ipConfig.snatKey = podIP.String()
+        ipConfig.snatValue = eIP.String()
+        ipConfig.ifName = link.Attrs().Name
+        ipConfig.ipRule = generateIPRule(podIP, isPodIPv6, link.Attrs().Index)
+        ipConfig.v6 = isPodIPv6
+        newPodIPConfigs.elems = append(newPodIPConfigs.elems, ipConfig)
     }
+    return newPodIPConfigs
+}
+
+// in applyPodConfig, after the IP rule was added:
+if err := c.nftElementManager.Add(&knftables.Element{
+    Map:   mapName, // egress-ip-snat-v4 or egress-ip-snat-v6
+    Key:   []string{newPodIPConfig.snatKey, newPodIPConfig.ifName},
+    Value: []string{newPodIPConfig.snatValue},
+}); err != nil {
+    // ...
 }
 ```
 
-**Example IPTables Rules**:
+**Example nftables State**:
 ```bash
-iptables -t nat -L OVN-KUBE-EGRESS-IP-MULTI-NIC -n -v
+nft list map inet ovn-kubernetes egress-ip-snat-v4
 
 # SNAT pod traffic egressing eth1 to 192.168.1.100
-Chain OVN-KUBE-EGRESS-IP-MULTI-NIC (1 references)
--A OVN-KUBE-EGRESS-IP-MULTI-NIC -s 10.244.1.5/32 -o eth1 -j SNAT --to-source 192.168.1.100
--A OVN-KUBE-EGRESS-IP-MULTI-NIC -s 10.244.1.6/32 -o eth1 -j SNAT --to-source 192.168.1.100
--A OVN-KUBE-EGRESS-IP-MULTI-NIC -s 10.244.1.7/32 -o eth2 -j SNAT --to-source 10.0.0.50
+# elements = { 10.244.1.5 . "eth1" : 192.168.1.100,
+#              10.244.1.6 . "eth1" : 192.168.1.100,
+#              10.244.1.7 . "eth2" : 10.0.0.50 }
 ```
 
-**Local Gateway Mode** (additional rules):
+**Local Gateway Mode** (additional chain `egress-ip-connmark`, prerouting hook at mangle priority):
 
-```bash
-# Mangle table: Restore conntrack mark to packet mark (for RP filter)
-iptables -t mangle -A PREROUTING -m mark --mark 0 -j CONNMARK --restore-mark
-
-# Mangle table: Save packet mark to conntrack (for return traffic)
-iptables -t mangle -A PREROUTING -m mark --mark 1008 -j CONNMARK --save-mark
+```go
+tx.Add(&knftables.Rule{
+    Chain: types.EgressIPNFTablesConnmarkChainName,
+    // restore conntrack mark to packet mark (for RP filter)
+    Rule: knftables.Concat("meta mark", 0, "meta mark set ct mark"),
+})
+tx.Add(&knftables.Rule{
+    Chain: types.EgressIPNFTablesConnmarkChainName,
+    // save packet mark to conntrack (for return traffic)
+    Rule: knftables.Concat("meta mark", types.EgressIPConnmarkMark, "ct mark set meta mark"),
+})
 ```
+
+`initNFTables` also creates the chain `egress-ip-sec-filter` (postrouting, priority `srcnat + 1`), which drops marked traffic from cluster pod CIDRs that has not been SNATed yet.
 
 ---
 
@@ -504,36 +541,46 @@ iptables -t mangle -A PREROUTING -m mark --mark 1008 -j CONNMARK --save-mark
 
 **Purpose**: Track assigned EgressIPs in node annotations for monitoring and debugging.
 
-**Annotation Name**: `k8s.ovn.org/node-egress-assignable-ips`
+**Annotation Name**: `k8s.ovn.org/secondary-host-egress-ips`
 
 **Add IP to Annotation**:
 ```go
 func (c *Controller) addIPToAnnotation(ip string) error {
-    return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-        node, err := c.kube.GetNode(c.nodeName)
-
-        // Parse existing annotation
-        existingIPs, err := c.getAnnotation()
-
-        // Add new IP
+    if !isValidIP(ip) {
+        return fmt.Errorf("invalid IP %q", ip)
+    }
+    return retry.OnError(retry.DefaultRetry, util.IsNodeAnnotationPatchRetryable, func() error {
+        node, err := c.nodeLister.Get(c.nodeName)
+        if err != nil {
+            return err
+        }
+        existingIPs, err := util.ParseNodeSecondaryHostEgressIPsAnnotation(node)
+        if err != nil {
+            if util.IsAnnotationNotSetError(err) {
+                existingIPs = sets.New[string]()
+            } else {
+                return fmt.Errorf("failed to parse annotation key %q from node object: %v", util.OVNNodeSecondaryHostEgressIPs, err)
+            }
+        }
+        if existingIPs.Has(ip) {
+            return nil
+        }
         existingIPs.Insert(ip)
-
-        // Update annotation
-        ipsJSON, _ := json.Marshal(existingIPs.List())
-        node.Annotations[util.OvnNodeEgressLabel] = string(ipsJSON)
-
-        _, err = c.kube.UpdateNode(node)
-        return err
+        patch, err := json.Marshal(existingIPs.UnsortedList())
+        if err != nil {
+            return err
+        }
+        nodeToUpdate := node.DeepCopy()
+        if nodeToUpdate.Annotations == nil {
+            nodeToUpdate.Annotations = map[string]string{}
+        }
+        nodeToUpdate.Annotations[util.OVNNodeSecondaryHostEgressIPs] = string(patch)
+        return c.kube.PatchNodeStatusAnnotations(context.TODO(), node, nodeToUpdate)
     })
 }
 ```
 
-**Remove IP from Annotation**:
-```go
-func (c *Controller) deleteIPFromAnnotation(ip string) error {
-    // Similar to addIPToAnnotation, but Delete(ip) instead of Insert(ip)
-}
-```
+**Remove IP from Annotation**: `deleteIPFromAnnotation` is the mirror image of `addIPToAnnotation` (removes the IP from the set and patches the annotation).
 
 **Example Annotation**:
 ```yaml
@@ -541,7 +588,7 @@ apiVersion: v1
 kind: Node
 metadata:
   annotations:
-    k8s.ovn.org/node-egress-assignable-ips: '["192.168.1.100","10.0.0.50"]'
+    k8s.ovn.org/secondary-host-egress-ips: '["192.168.1.100","10.0.0.50"]'
 ```
 
 ---
@@ -550,45 +597,50 @@ metadata:
 
 **Purpose**: Clean up stale configuration on controller startup.
 
-**Repair Process**:
+**Repair Process** (`repairNode`, abbreviated):
 ```go
 func (c *Controller) repairNode() error {
     // 1. Gather assigned resources
-    assignedAddrs := sets.New[addrLink]()           // From node annotation
-    assignedRoutes := sets.New[string]()             // From routing tables 1000+
-    assignedIPRules := sets.New[string]()            // Priority 6000
-    assignedIPTablesV4Rules := sets.New[string]()    // Chain OVN-KUBE-EGRESS-IP-MULTI-NIC
-    assignedIPTablesV6Rules := sets.New[string]()
+    assignedAddr := sets.New[addrLink]()    // addresses listed in the node annotation and present on links
+    assignedIPRoutes := sets.New[string]()  // routes in the per-interface routing tables
+    assignedIPRules := sets.New[string]()   // IP rules at priority 6000
+    // ...
 
     // 2. Gather expected resources (from EgressIP CRDs)
     expectedAddrs := sets.New[addrLink]()
-    expectedRoutes := sets.New[string]()
+    expectedIPRoutes := sets.New[string]()
     expectedIPRules := sets.New[string]()
-    expectedIPTablesV4Rules := sets.New[string]()
-    expectedIPTablesV6Rules := sets.New[string]()
-
-    // Process all EgressIPs to build expected sets
-    eips, _ := c.getAllEIPs()
-    for _, eip := range eips {
-        config, _ := c.getConfigAndUpdateRefs(eip, false)
-        // Add config resources to expected sets
-    }
+    expectedV4Elems := map[string]snatElem{} // podIP -> {egressIP, ifName}
+    expectedV6Elems := map[string]snatElem{} // podIP -> {egressIP, ifName}
+    egressIPs, err := c.getAllEIPs()
+    // ... for each status item assigned to this node: find the link, generate
+    //     routes, select namespaces and pods, fill the expected sets ...
 
     // 3. Delete stale resources
-    staleAddrs := assignedAddrs.Difference(expectedAddrs)
-    staleRoutes := assignedRoutes.Difference(expectedRoutes)
+    staleAddresses := assignedAddr.Difference(expectedAddrs)
+    if err := c.removeStaleAddresses(staleAddresses, assignedAddrStrToAddrs); err != nil {
+        return fmt.Errorf("failed to remove stale Egress IP address(es) (%+v): %v", staleAddresses, err)
+    }
+    staleIPRoutes := assignedIPRoutes.Difference(expectedIPRoutes)
+    if err := c.removeStaleIPRoutes(staleIPRoutes, assignedIPRouteStrToRoutes); err != nil {
+        return fmt.Errorf("failed to remove stale IP route(s) (%+v): %v", staleIPRoutes, err)
+    }
     staleIPRules := assignedIPRules.Difference(expectedIPRules)
-    staleIPTablesV4 := assignedIPTablesV4Rules.Difference(expectedIPTablesV4Rules)
-    staleIPTablesV6 := assignedIPTablesV6Rules.Difference(expectedIPTablesV6Rules)
-
-    // Delete stale addresses
-    for addrLink := range staleAddrs {
-        addr := assignedAddrStrToAddrs[addrLink.addr]
-        c.linkManager.DelAddress(addr)
-        c.deleteIPFromAnnotation(addr.IP.String())
+    if err := c.removeStaleIPRules(staleIPRules, assignedIPRulesStrToRules); err != nil {
+        return fmt.Errorf("failed to remove stale IP rule(s) (%+v): %v", staleIPRules, err)
     }
 
-    // Delete stale routes, IP rules, iptables rules...
+    // 4. Repair nftables: recreate chains/maps/rules, then hand the expected
+    //    SNAT elements to the element manager, which removes stale elements
+    //    from the maps it owns
+    if err := c.initNFTables(); err != nil {
+        return fmt.Errorf("failed to repair nftables: %w", err)
+    }
+    // ...
+    if err := c.nftElementManager.OwnMaps(ownedMaps, expectedElems...); err != nil {
+        // ...
+    }
+    return nil
 }
 ```
 
@@ -623,8 +675,8 @@ func (c *Controller) repairNode() error {
 - No special handling
 
 **Local Gateway Mode**:
-- Additional iptables mangle rules (mark save/restore)
-- Additional IP rule at priority 5999 (for node IP fwmark)
+- Additional nftables chain `egress-ip-connmark` (mark save/restore)
+- Additional IP rule at priority 4999 (for node IP fwmark)
 - Sysctl: `net.ipv4.conf.all.src_valid_mark=1`
 
 **Configuration**:
@@ -680,7 +732,7 @@ ip addr show eth1 | grep 192.168.1.100
 # inet 192.168.1.100/32 scope global eth1
 
 # Check node annotation
-kubectl get node worker-1 -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/node-egress-assignable-ips}'
+kubectl get node worker-1 -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/secondary-host-egress-ips}'
 # ["192.168.1.100"]
 ```
 
@@ -700,11 +752,11 @@ ip rule list | grep 6000
 # 6000:	from 10.244.1.5 lookup 1003
 ```
 
-**Verify IPTables**:
+**Verify nftables**:
 ```bash
-# Check SNAT rules
-iptables -t nat -L OVN-KUBE-EGRESS-IP-MULTI-NIC -n
-# -A OVN-KUBE-EGRESS-IP-MULTI-NIC -s 10.244.1.5/32 -o eth1 -j SNAT --to-source 192.168.1.100
+# Check SNAT map elements
+nft list map inet ovn-kubernetes egress-ip-snat-v4
+# elements = { 10.244.1.5 . "eth1" : 192.168.1.100 }
 ```
 
 **Test Traffic**:
@@ -739,7 +791,6 @@ workqueue_retries_total{name="eipeip"} 2
 # Sub-manager metrics
 route_manager_routes_total 42
 ip_rule_manager_rules_total 8
-iptables_manager_rules_total{chain="OVN-KUBE-EGRESS-IP-MULTI-NIC"} 6
 ```
 
 ### Logs
@@ -747,7 +798,6 @@ iptables_manager_rules_total{chain="OVN-KUBE-EGRESS-IP-MULTI-NIC"} 6
 **Startup**:
 ```
 I0417 10:00:00.000001       1 egressip.go:193] Starting Egress IP Controller
-I0417 10:00:01.000000       1 iptables.go:123] IPTables manager owning chain OVN-KUBE-EGRESS-IP-MULTI-NIC
 I0417 10:00:01.100000       1 iprulemanager.go:89] IP rule manager owning priority 6000
 ```
 
@@ -758,7 +808,6 @@ I0417 10:05:30.234567       1 egressip.go:567] Selected 3 pods for EgressIP my-e
 I0417 10:05:30.345678       1 egressip.go:802] Adding address 192.168.1.100 to link eth1
 I0417 10:05:30.456789       1 egressip.go:807] Adding 5 routes to table 1003
 I0417 10:05:30.567890       1 egressip.go:849] Adding IP rule: from 10.244.1.5 table 1003
-I0417 10:05:30.678901       1 egressip.go:854] Adding IPTables SNAT rule for pod 10.244.1.5
 ```
 
 **Errors**:
@@ -855,28 +904,28 @@ kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
 
 **Diagnosis**:
 ```bash
-# Check iptables chain
-iptables -t nat -L OVN-KUBE-EGRESS-IP-MULTI-NIC -n -v
+# Check nftables SNAT chain
+nft list chain inet ovn-kubernetes egress-ip-snat
 
-# Check for SNAT rule
-iptables -t nat -S OVN-KUBE-EGRESS-IP-MULTI-NIC | grep <pod-ip>
+# Check for the pod's SNAT map element
+nft list map inet ovn-kubernetes egress-ip-snat-v4 | grep <pod-ip>
 
 # Test from pod
 kubectl exec <pod> -- curl -s https://ifconfig.me
 ```
 
 **Common Causes**:
-1. IPTables manager failed to create rule
-2. Jump rule missing (POSTROUTING → OVN-KUBE-EGRESS-IP-MULTI-NIC)
-3. Wrong output interface in rule
+1. NFT element manager failed to add the map element
+2. Chain `egress-ip-snat` or its `snat to ... map` rule missing
+3. Wrong output interface in the map element key
 
 **Resolution**:
 ```bash
-# 1. Check jump rule exists
-iptables -t nat -L POSTROUTING -n | grep OVN-KUBE-EGRESS-IP-MULTI-NIC
+# 1. Check the SNAT chain and its rule exist
+nft list chain inet ovn-kubernetes egress-ip-snat
 
-# 2. Manually add SNAT rule (temporary)
-iptables -t nat -A OVN-KUBE-EGRESS-IP-MULTI-NIC -s 10.244.1.5/32 -o eth1 -j SNAT --to-source 192.168.1.100
+# 2. Manually add SNAT element (temporary)
+nft add element inet ovn-kubernetes egress-ip-snat-v4 '{ 10.244.1.5 . "eth1" : 192.168.1.100 }'
 
 # 3. Restart controller
 kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
@@ -886,7 +935,7 @@ kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
 
 **Symptoms**:
 - EgressIP deleted but IP still on interface
-- Routes/rules/iptables rules remain
+- Routes/rules/nftables elements remain
 - Node annotation not updated
 
 **Diagnosis**:
@@ -920,8 +969,8 @@ ip route flush table 1003
 # 3. Manually delete IP rules
 ip rule del from 10.244.1.5 table 1003
 
-# 4. Manually delete iptables rules
-iptables -t nat -D OVN-KUBE-EGRESS-IP-MULTI-NIC -s 10.244.1.5/32 -o eth1 -j SNAT --to-source 192.168.1.100
+# 4. Manually delete nftables SNAT elements
+nft delete element inet ovn-kubernetes egress-ip-snat-v4 '{ 10.244.1.5 . "eth1" : 192.168.1.100 }'
 
 # 5. Restart controller (repair will clean up)
 kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
@@ -942,31 +991,27 @@ sysctl net.ipv4.conf.all.rp_filter
 # Check src_valid_mark
 sysctl net.ipv4.conf.all.src_valid_mark
 
-# Check mangle rules
-iptables -t mangle -L PREROUTING -n -v
+# Check connmark rules
+nft list chain inet ovn-kubernetes egress-ip-connmark
 
-# Check priority 5999 rule
-ip rule list | grep 5999
+# Check priority 4999 rule
+ip rule list | grep 4999
 ```
 
 **Common Causes**:
 1. `src_valid_mark` not set to 1
-2. Mangle rules (mark save/restore) missing
-3. Priority 5999 IP rule missing
+2. Connmark rules (mark save/restore) missing
+3. Priority 4999 IP rule missing
 
 **Resolution**:
 ```bash
 # 1. Set src_valid_mark
 sysctl -w net.ipv4.conf.all.src_valid_mark=1
 
-# 2. Add mangle rules
-iptables -t mangle -A PREROUTING -m mark --mark 0 -j CONNMARK --restore-mark
-iptables -t mangle -A PREROUTING -m mark --mark 1008 -j CONNMARK --save-mark
+# 2. Add priority 4999 rule
+ip rule add fwmark 1008 table main priority 4999
 
-# 3. Add priority 5999 rule
-ip rule add fwmark 1008 table main priority 5999
-
-# 4. Restart controller
+# 3. Restart controller (recreates the egress-ip-connmark chain)
 kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
 ```
 
@@ -978,7 +1023,7 @@ kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
 
 **CPU**:
 - **Per EgressIP**: 10-20m (config application)
-- **Per Pod**: 5m (IP rule + iptables)
+- **Per Pod**: 5m (IP rule + nftables element)
 - **Steady State**: 20-50m
 - **Recommendation**: 100m request, 500m limit
 
@@ -992,14 +1037,14 @@ kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
 
 **EgressIP Scale**:
 - **Maximum EgressIPs/Node**: ~50 (limited by routing tables, IP rules)
-- **Maximum Pods/EgressIP**: 1000s (limited by iptables performance)
+- **Maximum Pods/EgressIP**: 1000s (one IP rule and one nftables map element per pod IP)
 - **Typical Deployment**: 5-10 EgressIPs per node
 
 **Performance Metrics**:
 | Operation | Latency | Notes |
 |-----------|---------|-------|
-| Add EgressIP | 100-200ms | Link + routes + rules + iptables |
-| Add Pod to EgressIP | 20-50ms | IP rule + iptables rule |
+| Add EgressIP | 100-200ms | Link + routes + rules + nftables |
+| Add Pod to EgressIP | 20-50ms | IP rule + nftables map element |
 | Delete EgressIP | 100-200ms | Cleanup all resources |
 
 ---
@@ -1012,42 +1057,61 @@ kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
 ```go
 type Controller struct {
     eIPLister         egressiplisters.EgressIPLister
+    eIPInformer       cache.SharedIndexInformer
     eIPQueue          workqueue.TypedRateLimitingInterface[string]
+    nodeLister        corelisters.NodeLister
+    namespaceLister   corelisters.NamespaceLister
+    namespaceInformer cache.SharedIndexInformer
     namespaceQueue    workqueue.TypedRateLimitingInterface[*corev1.Namespace]
-    podQueue          workqueue.TypedRateLimitingInterface[*corev1.Pod]
 
-    // State cache: key = EgressIP name
+    podLister                    corelisters.PodLister
+    podInformer                  cache.SharedIndexInformer
+    podQueue                     workqueue.TypedRateLimitingInterface[*corev1.Pod]
+    getActiveNetworkForNamespace getActiveNetworkForNamespaceFn
+
+    // cache is a cache of configuration states for EIPs, key is EgressIP Name.
     cache *syncmap.SyncMap[*state]
 
-    // Referenced objects: key = EgressIP name
+    // referencedObjects should only be accessed with referencedObjectsLock
+    referencedObjectsLock sync.RWMutex
+    // referencedObjects is a cache of objects that every EIP has selected for its config.
+    // With this cache namespace and pod handlers may fetch affected EIP config.
+    // key is EIP name.
     referencedObjects map[string]*referencedObjects
 
-    routeManager    *routemanager.Controller
-    linkManager     *linkmanager.Controller
-    ruleManager     *iprulemanager.Controller
-    iptablesManager *iptables.Controller
+    routeManager      *routemanager.Controller
+    linkManager       *linkmanager.Controller
+    ruleManager       *iprulemanager.Controller
+    nftElementManager *nftelementmanager.Controller
+    kube              kube.Interface
+    nodeName          string
+    v4                bool
+    v6                bool
 }
 ```
 
 **State** (per EgressIP):
 ```go
 type state struct {
-    // namespace -> pod -> pod IP configs
+    // namespaceName -> pod ns/name -> pod IP configuration
     namespacesWithPodIPConfigs map[string]map[ktypes.NamespacedName]*podIPConfigList
-
-    // EgressIP-specific config (address, routes)
+    // eIPConfig IP contains all applied configuration for a given EgressIP IP. It does not contain any pod specific config
     eIPConfig *eIPConfig
 }
 
 type eIPConfig struct {
-    addr   *netlink.Addr    // EgressIP address
-    routes []netlink.Route  // Routing table routes
+    // EgressIP IP
+    addr   *netlink.Addr
+    routes []netlink.Route
 }
 
 type podIPConfig struct {
-    ipTableRule iptables.RuleArg  // SNAT rule
-    ipRule      netlink.Rule       // IP routing rule
-    v6          bool               // IPv6 flag
+    failed    bool // used for retry
+    v6        bool
+    snatKey   string // pod IP used as key in nftables SNAT map
+    snatValue string // egress IP used as value in nftables SNAT map
+    ifName    string // output interface name used as part of the nftables SNAT map concatenated key
+    ipRule    iprulemanager.IPRule
 }
 ```
 
@@ -1080,3 +1144,5 @@ type podIPConfig struct {
 - **Previous**: [User Defined Node Network Controller](userdefinednode-network-controller.md)
 - **Next**: [EgressService Node Controller](egressservice-node-controller.md)
 - **Up**: [Node-Level Controllers](../index.md#node-level-controllers-ovnkube-node)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

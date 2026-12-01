@@ -12,11 +12,11 @@
 
 The **Network QoS Controller** provides **DSCP marking** and **bandwidth policing** for pod egress traffic based on **destination**, **protocol**, and **port** classifiers.
 
-Unlike EgressQoS (which applies to entire namespaces), NetworkQoS provides **fine-grained traffic control** with:
+A NetworkQoS object is namespace-scoped and several objects may exist in the same namespace. Each one provides:
 - **Pod-level source selection** via podSelector
 - **Flexible destination matching** (CIDR, pod/namespace selectors)
 - **Protocol/port classification** (TCP/UDP/SCTP with specific ports)
-- **Per-rule bandwidth limits** (rate + burst in kbps)
+- **Per-rule bandwidth limits** (rate in kbps, burst in kilobits)
 - **Multi-network support** (default network, UDN, NAD)
 
 ### Purpose
@@ -34,9 +34,9 @@ Traffic engineering and quality of service for Kubernetes pods:
 | **Pod** | `ovnkube-node` |
 | **Container** | `ovnkube-controller` |
 | **Deployment** | DaemonSet (1 per node) |
-| **Scope** | Per-zone (default: 1 node = 1 zone) |
-| **Metrics Port** | 9108 |
-| **Leader Election** | No (per-zone independent operation) |
+| **Scope** | One instance per network controller (default network, and each Layer3/Layer2/Localnet user defined network) on each node |
+| **Feature flag** | `--enable-network-qos` (`OVNKubernetesFeature.EnableNetworkQoS`) |
+| **Leader Election** | No (each node's instance operates independently) |
 
 ### API Versions
 
@@ -50,7 +50,6 @@ Traffic engineering and quality of service for Kubernetes pods:
 | `go-controller/pkg/ovn/controller/network_qos/network_qos.go` | NetworkQoS reconciliation logic |
 | `go-controller/pkg/ovn/controller/network_qos/network_qos_pod.go` | Pod event handling |
 | `go-controller/pkg/ovn/controller/network_qos/network_qos_namespace.go` | Namespace event handling |
-| `go-controller/pkg/ovn/controller/network_qos/network_qos_node.go` | Node event handling (zone changes) |
 | `go-controller/pkg/ovn/controller/network_qos/network_qos_ovnnb.go` | OVN NBDB operations (QoS, Address_Set) |
 | `go-controller/pkg/ovn/controller/network_qos/types.go` | Data structures and state management |
 | `go-controller/pkg/ovn/controller/network_qos/utils.go` | Helper functions (match generation) |
@@ -58,9 +57,9 @@ Traffic engineering and quality of service for Kubernetes pods:
 | `go-controller/pkg/ovn/controller/network_qos/metrics.go` | Prometheus metrics |
 | `go-controller/pkg/crd/networkqos/v1alpha1/types.go` | NetworkQoS CRD type definitions |
 
-### Metrics Port
+### Startup
 
-Exposes Prometheus metrics on port **9108** (shared with other zone controllers).
+Each network controller calls `newNetworkQoSController()` (`go-controller/pkg/ovn/base_network_controller.go`) when `EnableNetworkQoS` is set and then runs the controller with one worker per queue (`Run(1, stopCh)`). `Run` waits for the NetworkQoS, Namespace, Pod (and, with multi-network enabled, NAD) informer caches, calls `repairNetworkQoSes()`, and only then starts the workers.
 
 ---
 
@@ -70,53 +69,54 @@ Exposes Prometheus metrics on port **9108** (shared with other zone controllers)
 
 ```mermaid
 graph TB
-    subgraph "Zone Controller (ovnkube-controller)"
+    subgraph "ovnkube-controller (per network controller)"
         NQC[Network QoS Controller]
-        NC[Namespace Controller]
-        PC[Pod Controller]
-        NodeC[Node Controller]
+        NQ[nqosQueue]
+        NSQ[nqosNamespaceQueue]
+        PQ[nqosPodQueue]
     end
 
     subgraph "Kubernetes API"
         NQOS[NetworkQoS CRD]
         NS[Namespace]
         POD[Pod]
-        NODE[Node]
         NAD[NetworkAttachmentDefinition]
     end
 
-    subgraph "OVN NBDB (per-zone)"
+    subgraph "OVN NBDB"
         QOS[QoS]
         AS[Address_Set]
         LSW[Logical_Switch]
     end
 
-    NQC -->|watches| NQOS
-    NC -->|watches| NS
-    PC -->|watches| POD
-    NodeC -->|watches| NODE
-    NQC -->|reads| NAD
+    NQOS -->|events| NQ
+    NS -->|events| NSQ
+    POD -->|events| PQ
+    NSQ -->|enqueue affected NetworkQoS| NQ
+    PQ -->|enqueue affected NetworkQoS| NQ
+    NQ --> NQC
+    NQC -->|lists| NAD
 
     NQC -->|creates/updates| QOS
     NQC -->|creates/updates| AS
-    NQC -->|binds QoS to| LSW
+    NQC -->|adds QoS to qos_rules| LSW
 
     style NQC fill:#326CE5,stroke:#FFF,color:#FFF
-    style NC fill:#326CE5,stroke:#FFF,color:#FFF
-    style PC fill:#326CE5,stroke:#FFF,color:#FFF
-    style NodeC fill:#326CE5,stroke:#FFF,color:#FFF
 ```
 
 ### Watches
 
-The Network QoS controller consists of **four sub-controllers**, each watching specific resources:
+The controller registers event handlers on three informers, each feeding its own work queue. Namespace and Pod events never touch OVN directly; their workers only work out which NetworkQoS objects are affected and add those keys to the NetworkQoS queue.
 
-| Sub-Controller | Watches | Triggers |
-|----------------|---------|----------|
-| **NetworkQoS** | NetworkQoS CRD | Add/Update/Delete NetworkQoS |
-| **Namespace** | Namespace | Label changes (affects destination selectors) |
-| **Pod** | Pod | Pod creation/deletion, label/IP changes |
-| **Node** | Node | Zone annotation changes |
+| Queue | Watches | Triggers |
+|-------|---------|----------|
+| `networkQoS` | NetworkQoS CRD | Add, delete, and updates that change `spec` |
+| `nqosNamespaces` | Namespace | Add, delete, and label changes |
+| `nqosPods` | Pod | Add, delete, and updates that change labels, the pod's IPs on this network, or completed state. Host-network pods are ignored |
+
+NetworkAttachmentDefinitions are not watched for events; the NAD lister is only consulted to resolve `spec.networkSelectors`. There is no Node watch.
+
+Namespace and Pod handlers return early while no NetworkQoS object exists (`hasNetworkQoS()`); pods that were skipped this way are picked up by `resyncPods` when the first NetworkQoS reconciles.
 
 ### Manages
 
@@ -125,19 +125,20 @@ The controller manages the following resources:
 | Resource | Scope | Purpose |
 |----------|-------|---------|
 | **QoS** | Per-rule | DSCP marking and bandwidth policing in OVN |
-| **Address_Set** | Per-source/destination | Source and destination IP sets for QoS match |
+| **Address_Set** | One source set per NetworkQoS, one per destination that uses a pod/namespace selector | Source and destination IP sets for QoS match |
 | **Logical_Switch.qos_rules** | Per-switch | Binds QoS rules to logical switches |
-| **NetworkQoS.Status** | Per-zone | Reports zone-specific readiness |
+| **NetworkQoS.Status.Conditions** | Per node | `Ready-In-Zone-<nodeName>` condition, applied with the node name as field manager |
 
 ### Dependencies
 
 **Upstream** (depends on):
-- **Kubernetes API Server** - NetworkQoS CRD, Namespace, Pod, Node, NAD
+- **Kubernetes API Server** - NetworkQoS CRD, Namespace, Pod, NAD
 - **OVN NBDB** - Logical switches must exist
 
 **Downstream** (consumed by):
-- **OVN Northd** - Converts QoS to OpenFlow rules
-- **ovn-controller** - Enforces QoS on pod ports
+- **OVN Northd** - Converts QoS rows to logical flows
+- **ovn-controller** - Programs the resulting OpenFlow flows and meters
+- **cluster-manager status manager** - Aggregates the per-node conditions into `status.status`
 
 ---
 
@@ -147,21 +148,19 @@ The controller manages the following resources:
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Dequeue: NetworkQoS event
-    Dequeue --> Validate: Get NetworkQoS
-    Validate --> CheckNetwork: NetworkQoS exists?
-    CheckNetwork --> ParseSelectors: Network managed by this controller
-    ParseSelectors --> InitAddressSets: Parse pod/namespace selectors
-    InitAddressSets --> ResyncPods: Create source/dest address sets
-    ResyncPods --> CreateQoS: Add matching pod IPs
-    CreateQoS --> BindToSwitches: Create OVN QoS objects
-    BindToSwitches --> CleanupStale: Bind to logical switches
-    CleanupStale --> UpdateStatus: Remove stale QoS/address sets
-    UpdateStatus --> [*]: Update Ready-In-Zone condition
+    [*] --> Dequeue: NetworkQoS key
+    Dequeue --> Validate: Lock key, get NetworkQoS from lister
+    Validate --> CheckNetwork: NetworkQoS exists
+    CheckNetwork --> ParseSpec: Network managed by this controller
+    ParseSpec --> InitAddressSets: Build desired state from spec
+    InitAddressSets --> ResyncPods: Ensure source/dest address sets
+    ResyncPods --> CleanupStale: Fill address sets, create QoS and bind to switches of local source pods
+    CleanupStale --> UpdateStatus: Remove stale QoS bindings and address sets
+    UpdateStatus --> [*]: Apply Ready-In-Zone condition
 
     Validate --> Delete: NetworkQoS deleted
     CheckNetwork --> Delete: Network not managed
-    Delete --> RemoveQoS: Delete all QoS rules
+    Delete --> RemoveQoS: Unbind and delete QoS rows
     RemoveQoS --> RemoveAddressSets: Delete address sets
     RemoveAddressSets --> [*]: Remove from cache
 ```
@@ -169,94 +168,75 @@ stateDiagram-v2
 ### Algorithm
 
 1. **NetworkQoS Event**:
-   - Dequeue NetworkQoS namespace/name from queue
-   - Acquire lock on NetworkQoS key
+   - Dequeue NetworkQoS `namespace/name` key from the queue
+   - Lock the key in `nqosCache`
    - Fetch NetworkQoS from lister
 
-2. **Validation**:
-   - If NetworkQoS is deleted → cleanup (step 8)
-   - Parse networkSelectors to determine if this controller manages the network
-   - If network not managed → cleanup
+2. **Validation** (`syncNetworkQoS`):
+   - If the NetworkQoS is gone or being deleted → `clearNetworkQos` (step 7)
+   - `networkManagedByMe(spec.networkSelectors)` decides whether this network controller handles the object
+   - If the network is not managed by this controller → `clearNetworkQos`
 
-3. **Selector Parsing**:
-   - Parse `spec.podSelector` → source pod selector
-   - Parse `spec.egress[].classifier.to[]` → destination selectors
-   - Parse `spec.egress[].classifier.ports[]` → protocol/port classifiers
+3. **Spec Parsing** (`ensureNetworkQos`):
+   - `spec.podSelector` → source pod selector (left nil when empty, which matches every pod in the namespace)
+   - `spec.egress[].classifier.to[]` → destinations; a destination with both `ipBlock` and a pod/namespace selector is rejected
+   - `spec.egress[].classifier.ports[]` → protocol/port classifiers
+   - Each rule gets priority `10000 + spec.priority * 10 + ruleIndex`
 
-4. **Address Set Initialization**:
-   - **Source address set**:
-     - If podSelector is empty → use namespace address set (shared with NetworkPolicy)
-     - Otherwise → create new address set for matching pods
-   - **Destination address sets**:
-     - For each rule with pod/namespace selector → create destination address set
+4. **Address Set Initialization** (`initAddressSets`):
+   - **Source address set**: always ensured, one per NetworkQoS (rule index `src`, ip-block index `0`)
+   - **Destination address sets**: one for each destination that has a pod or namespace selector; `ipBlock` destinations and destinations without selectors get none
 
-5. **Pod Resync**:
-   - List all pods in cluster
-   - For each pod:
-     - **Source matching**: If pod.namespace == nqos.namespace && pod matches podSelector:
-       - Add pod IPs to source address set
-       - Determine logical switch based on pod's node and topology
-       - Bind QoS to logical switch (if not already bound)
-     - **Destination matching**: For each rule, if pod matches destination selector:
-       - Add pod IPs to destination address set
+5. **Pod Resync** (`resyncPods` → `setPodForNQOS`):
+   - List all pods from the informer; skip host-network pods, pods being deleted, and pods whose namespace is missing or terminating
+   - Skip pods that have no addresses on this network yet
+   - **Source matching**: only for pods scheduled on this controller's node (`pod.Spec.NodeName == nodeName`). If the pod is in the NetworkQoS namespace and matches the pod selector:
+     - Add pod IPs to the source address set
+     - Determine the pod's logical switch
+     - If this is the first source pod seen on that switch, call `addQoSToLogicalSwitch`, which creates or updates one QoS row per egress rule and adds them to `Logical_Switch.qos_rules` in a single transaction
+   - Pods that no longer match, or are on another node, are removed from the source address set
+   - **Destination matching** (pods on any node): for each selector-based destination, add or remove the pod's IPs
+   - Finally remove addresses from the address sets that no listed pod contributed
 
-6. **QoS Creation**:
-   - For each egress rule (index 0-19):
-     - **Priority**: `10000 + nqos.spec.priority * 10 + ruleIndex`
-     - **Direction**: `to-lport` (egress from pod = ingress to logical port)
-     - **Match**: `(ip4.src == {$srcAddrSet} || ip6.src == {$srcAddrSet}) && <destination> && <protocol/port>`
-     - **Action**: DSCP marking (0-63)
-     - **Bandwidth**: rate/burst policing (kbps/kilobits)
-   - Create/update QoS objects in NBDB via libovsdb
+   QoS rows are therefore only created once at least one local source pod exists. Each QoS row has:
+     - **Priority**: `10000 + spec.priority * 10 + ruleIndex`
+     - **Direction**: `to-lport`
+     - **Match**: source address set match, plus the classifier's destination and protocol/port match when present
+     - **Action**: `dscp` (0-63)
+     - **Bandwidth**: `rate` (kbps) and `burst` (kilobits) when greater than zero
 
-7. **Switch Binding**:
-   - **Layer3 topology**: Bind QoS to logical switches only where matching source pods exist
-   - **Layer2/Localnet topology**: Bind QoS to all switches in the network
-   - Add QoS UUIDs to `Logical_Switch.qos_rules`
+6. **Cleanup** (`cleanupStaleOvnObjects`):
+   - Find QoS rows owned by this NetworkQoS and the switches that reference them
+   - Remove from a switch any row whose rule index is no longer within `len(spec.egress)`, and any row on a switch that no longer has source pods in the new state
+   - Delete address sets owned by this NetworkQoS that the new state does not use
+   - Store the new state in `nqosCache`
 
-8. **Cleanup**:
-   - Find QoS rules with stale rule indices (> len(egress rules))
-   - Find address sets not referenced by current NetworkQoS
-   - Remove QoS from logical switches
-   - Delete stale QoS and address sets
+7. **Deletion** (`clearNetworkQos` → `deleteByName`):
+   - Find QoS rows by owner controller, owner type `NetworkQoS` and name `<namespace>:<name>`
+   - Remove them from every logical switch that references them, then delete them
+   - Delete the address sets with the same owner and name
 
-9. **Status Update**:
-   - Update NetworkQoS status with condition `Ready-In-Zone-{zone}`
-   - Status: `True` (success) or `False` (failure with error message)
+8. **Status Update**:
+   - Server-side apply of condition type `Ready-In-Zone-<nodeName>` on the NetworkQoS status, with the node name as field manager
+   - `True` / reason `Success` on success, `False` / reason `Failed` with the error in the message on failure
+   - The cluster-manager status manager turns these conditions into `status.status` (`NetworkQoS Destinations applied` or `NetworkQoS Destinations not correctly applied`)
 
 ### Pod Event Handling
 
-When a pod is added/updated/deleted:
+When a pod event is dequeued (`syncNetworkQoSPod` → `getNetworkQosForPodChange`), every NetworkQoS in the informer is checked and enqueued if:
 
-1. **Determine Affected NetworkQoSes**:
-   - Find NetworkQoSes in pod's namespace where pod matches podSelector (source)
-   - Find NetworkQoSes where pod matches any egress destination selector
+- the pod is in the NetworkQoS namespace and matches `spec.podSelector` (source), or
+- the pod matches a pod/namespace selector of any egress destination, or
+- on update, the label change flips whether the pod matches the source selector or any destination pod selector.
 
-2. **Enqueue NetworkQoSes**:
-   - Add each affected NetworkQoS to the NetworkQoS queue
-   - NetworkQoS reconciliation will resync pod IPs
+If the pod's namespace is already gone, all NetworkQoS objects are enqueued so stale addresses are removed. The NetworkQoS reconciliation then resyncs all pods.
 
 ### Namespace Event Handling
 
-When namespace labels change:
+When a namespace event is dequeued (`syncNetworkQoSNamespace` → `getNetworkQosForNamespaceChange`), a NetworkQoS is enqueued if:
 
-1. **Find Affected NetworkQoSes**:
-   - Find NetworkQoSes with destination selectors that reference namespaceSelector
-
-2. **Enqueue NetworkQoSes**:
-   - Add each affected NetworkQoS to the NetworkQoS queue
-   - NetworkQoS reconciliation will resync pods in the changed namespace
-
-### Node Event Handling
-
-When node zone annotation changes:
-
-1. **Find Affected Pods**:
-   - List all pods on the node
-
-2. **Enqueue NetworkQoSes**:
-   - Find NetworkQoSes affected by those pods
-   - Reconcile to handle pod zone changes (source pods must be in local zone)
+- the namespace matches the namespace selector of one of its `networkSelectors`, or a label change flips that match, or
+- the namespace matches the `namespaceSelector` of an egress destination (a destination without a namespace selector matches every namespace), or a label change flips that match.
 
 ---
 
@@ -288,9 +268,11 @@ NetworkQoS priority = 80
 - Rule index: 0-19 (max 20 rules per NetworkQoS)
 - **Total range**: 10000-11019
 
-**Evaluation Order** (higher priority first):
+**Evaluation Order** (higher OVN priority wins):
 1. NetworkQoS with higher `spec.priority`
-2. Within same NetworkQoS, earlier rules (index 0, 1, 2...)
+2. Within the same NetworkQoS, later rules (higher index) take precedence over earlier ones
+
+Two NetworkQoS objects with the same `spec.priority` produce rows with equal OVN priorities; the controller does not order them.
 
 **Code**:
 ```go
@@ -301,34 +283,38 @@ func getQoSRulePriority(qosPriority, ruleIndex int) int {
 
 ### 2. Address Set Management
 
-Address sets store source and destination IP addresses:
+Address sets store source and destination IP addresses. They are created through the address set factory, so the `Address_Set.name` in NBDB is a hash (`a<number>`); the identifying data is in `external_ids`:
+
+| external_ids key | Value |
+|------------------|-------|
+| `k8s.ovn.org/owner-controller` | controller name, e.g. `default-network-controller` |
+| `k8s.ovn.org/owner-type` | `NetworkQoS` |
+| `k8s.ovn.org/name` | `<namespace>:<nqosName>` |
+| `rule-index` | `src` for the source set, otherwise the egress rule index |
+| `ip-block-index` | `0` for the source set, otherwise the index of the destination within `classifier.to` |
+| `ip-family` | `v4` or `v6` |
 
 #### Source Address Set
 
-**If podSelector is empty**:
-- Uses **namespace address set** (shared with NetworkPolicy controller)
-- Name: `{namespace}_v4` / `{namespace}_v6`
-- Contains: All pod IPs in the namespace
-
-**If podSelector is set**:
-- Creates **dedicated address set**
-- Name: `{namespace}:{nqosName}_src_0_v4` / `{namespace}:{nqosName}_src_0_v6`
-- Contains: Pod IPs matching podSelector in NetworkQoS namespace
+One source address set is always created per NetworkQoS, whether or not `podSelector` is set. It contains the IPs of pods that are in the NetworkQoS namespace, match `podSelector` (an empty selector matches all), and are scheduled on this controller's node. The namespace address set is not reused.
 
 #### Destination Address Sets
 
-For each egress rule with pod/namespace selector:
-- Name: `{namespace}:{nqosName}_{ruleIndex}_{destIndex}_v4` / `{namespace}:{nqosName}_{ruleIndex}_{destIndex}_v6`
-- Contains: Pod IPs matching destination selector
+One per egress destination that has a `podSelector` and/or `namespaceSelector`. It contains the IPs of matching pods on any node:
+
+- both selectors: pods matching `podSelector` in namespaces matching `namespaceSelector`
+- only `podSelector`: matching pods in the NetworkQoS namespace
+- only `namespaceSelector`: all pods in matching namespaces
 
 **Code**:
 ```go
 func GetNetworkQoSAddrSetDbIDs(nqosNamespace, nqosName, ruleIndex, ipBlockIndex, controller string) *libovsdbops.DbObjectIDs {
     return libovsdbops.NewDbObjectIDs(libovsdbops.AddressSetNetworkQoS, controller,
         map[libovsdbops.ExternalIDKey]string{
-            libovsdbops.ObjectNameKey:  joinMetaNamespaceAndName(nqosNamespace, nqosName, ":"),
-            libovsdbops.RuleIndex:      ruleIndex,      // "src" or rule index
-            libovsdbops.IpBlockIndexKey: ipBlockIndex,  // "0" for src, dest index
+            libovsdbops.ObjectNameKey: joinMetaNamespaceAndName(nqosNamespace, nqosName, ":"),
+            // rule index is the unique id for address set within given objectName
+            libovsdbops.RuleIndex:       ruleIndex,
+            libovsdbops.IpBlockIndexKey: ipBlockIndex,
         })
 }
 ```
@@ -337,41 +323,47 @@ func GetNetworkQoSAddrSetDbIDs(nqosNamespace, nqosName, ruleIndex, ipBlockIndex,
 
 The OVN QoS `match` field determines which traffic is affected:
 
-**Source Match** (always required):
+`$a<v4>` / `$a<v6>` below stand for the hashed address set names.
+
+**Source Match** (always present; only the enabled IP families are emitted):
 ```
-(ip4.src == {$namespace:nqosName_src_0_v4} || ip6.src == {$namespace:nqosName_src_0_v6})
+(ip4.src == {$a<v4>} || ip6.src == {$a<v6>})   // dual-stack
+ip4.src == {$a<v4>}                             // IPv4 only
 ```
 
-**Destination Match** (per rule):
+**Destination Match** (per destination; several destinations are joined with `||`):
 
-**IPBlock**:
+**IPBlock** (`ip6.dst` for an IPv6 CIDR):
 ```
-ip4.dst == 10.244.0.0/16 && ip4.dst != {10.244.0.0,10.244.0.255}
+ip4.dst == 10.244.0.0/16
+ip4.dst == 10.244.0.0/16 && ip4.dst != {10.244.0.0,10.244.0.255}   // with except
 ```
 
 **Pod/Namespace Selector**:
 ```
-ip4.dst == {$namespace:nqosName_0_0_v4} || ip6.dst == {$namespace:nqosName_0_0_v6}
+(ip4.dst == {$a<v4>} || ip6.dst == {$a<v6>})
 ```
 
-**No destination** (empty `classifier.to`):
+**Destination entry with neither ipBlock nor selectors**:
 ```
 ip4.dst == 0.0.0.0/0 || ip6.dst == ::/0
 ```
 
-**Protocol/Port Match**:
+When `classifier.to` is empty no destination term is added at all.
+
+**Protocol/Port Match** (ports are grouped by lower-cased protocol, protocols sorted alphabetically):
 ```
 tcp && tcp.dst == 8080
 udp && udp.dst == {53,5353}
-tcp || udp  // no port specified
-(tcp && tcp.dst == 8080) || (udp && udp.dst == 53)  // multiple protocols
+tcp                                               // protocol without port
+((tcp && tcp.dst == 8080) || (udp && udp.dst == 53))  // multiple protocols
 ```
 
-**Full Example**:
+The combined destination term is wrapped in an extra pair of parentheses whenever it contains `||`.
+
+**Full Example** (IPv4 only, one selector destination, one port):
 ```
-(ip4.src == {$default:my-qos_src_0_v4} || ip6.src == {$default:my-qos_src_0_v6}) &&
-(ip4.dst == {$default:my-qos_0_0_v4} || ip6.dst == {$default:my-qos_0_0_v6}) &&
-tcp && tcp.dst == 8080
+ip4.src == {$a<src-v4>} && ip4.dst == {$a<dst-v4>} && tcp && tcp.dst == 8080
 ```
 
 **Code**:
@@ -390,28 +382,39 @@ func generateNetworkQoSMatch(qosState *networkQoSState, rule *GressRule, ipv4Ena
 
 The controller binds QoS rules to logical switches based on **topology type**:
 
-#### Layer3 Topology (Default)
+#### Layer3 Topology (default network and Layer3 UDNs)
 
-- **One logical switch per node**: `{network}_node-{nodeName}`
-- **Bind only when source pods exist**: QoS is bound to a switch only if there are matching source pods on that node
-- **Dynamic binding**: When last pod is removed, QoS is unbound from the switch
+- **One logical switch per node**: the node name for the default network, the network-scoped node switch name for a UDN
+- **Bind only when source pods exist**: the QoS rows are created and added to the switch when the first matching source pod is seen on it
+- **Unbind when empty**: when the last source pod is removed, the rows are removed from the switch's `qos_rules`
 
-**Why?**: Reduces unnecessary QoS rules on switches without matching pods.
+Because source pods are limited to the controller's own node, in practice each ovnkube-controller binds QoS to its own node switch.
 
 **Code**:
 ```go
 func (nqosState *networkQoSState) configureSourcePod(ctrl *Controller, pod *corev1.Pod, addresses []string) error {
+    fullPodName := joinMetaNamespaceAndName(pod.Namespace, pod.Name)
+    // ... drop addresses the pod no longer holds, then:
+    if err := nqosState.SrcAddrSet.AddAddresses(addresses); err != nil {
+        // ...
+    }
+    nqosState.Pods.Store(fullPodName, addresses)
     switchName := ctrl.getLogicalSwitchName(pod.Spec.NodeName)
-
+    // ...
+    podList := []string{}
     val, loaded := nqosState.SwitchRefs.Load(switchName)
+    if loaded {
+        podList = val.([]string)
+    }
+
     if !loaded {
-        // First pod on this switch, bind QoS
+        // first source pod on this switch: create the QoS rows and bind them
         if err := ctrl.addQoSToLogicalSwitch(nqosState, switchName); err != nil {
             return err
         }
     }
 
-    podList := append(val.([]string), fullPodName)
+    podList = append(podList, fullPodName)
     nqosState.SwitchRefs.Store(switchName, podList)
     return nil
 }
@@ -419,27 +422,22 @@ func (nqosState *networkQoSState) configureSourcePod(ctrl *Controller, pod *core
 
 #### Layer2 / Localnet Topology
 
-- **One logical switch per network**: `{network}_l2switch` or `{network}_localnet`
-- **Bind to all switches**: QoS is bound to the single logical switch for the network
+- **One logical switch per network**: the network-scoped name of `ovn_layer2_switch` or `ovn_localnet_switch`
+- QoS rows are added to that switch when the first local source pod is seen
+- `removeZeroQoSNodes` only unbinds for Layer3 topology; on Layer2/Localnet the rows stay on the shared switch until the NetworkQoS is deleted or cleaned up as stale
 
-**Why?**: There's only one switch, so all pods are on the same switch.
-
-#### User Defined Networks (UDN)
-
-- **Topology determined by UDN spec**: Layer2, Layer3, or Localnet
-- **Switch naming**: `{networkName}_node-{nodeName}` or `{networkName}_l2switch`
+QoS rows created by a user defined network controller also carry `k8s.ovn.org/network=<networkName>` in `external_ids`.
 
 ### 5. Multi-Network Support
 
-The controller supports multiple network types via `spec.networkSelectors`:
+`spec.networkSelectors` selects the networks the NetworkQoS applies to. It is immutable, and the CRD validation only admits two selection types:
 
-| Network Type | Selector Field | Description |
-|--------------|----------------|-------------|
-| **Default Network** | `networkSelectionType: DefaultNetwork` | Primary cluster network |
-| **Primary UDN** | `primaryUserDefinedNetworkSelector` | Primary user defined networks (namespace-scoped) |
-| **Secondary UDN** | `secondaryUserDefinedNetworkSelector` | Secondary networks (multi-homed pods) |
-| **Cluster UDN** | `clusterUserDefinedNetworkSelector` | Cluster-scoped user defined networks |
-| **NAD** | `networkAttachmentDefinitionSelector` | Arbitrary NetworkAttachmentDefinitions |
+| `networkSelectionType` | Selector Field | Description |
+|------------------------|----------------|-------------|
+| `ClusterUserDefinedNetworks` | `clusterUserDefinedNetworkSelector.networkSelector` | NADs matching the label selector that are owned by a ClusterUserDefinedNetwork |
+| `NetworkAttachmentDefinitions` | `networkAttachmentDefinitionSelector` (`namespaceSelector`, `networkSelector`) | NADs matching the selectors |
+
+With no `networkSelectors` the NetworkQoS applies to the default network. `networkManagedByMe` also has branches for `DefaultNetwork`, `PrimaryUserDefinedNetworks` and `SecondaryUserDefinedNetworks`, but the CRD's CEL rule rejects those types at admission.
 
 **Example**:
 ```yaml
@@ -449,14 +447,15 @@ metadata:
   name: my-qos
   namespace: default
 spec:
-  # Apply to default network and primary UDNs
   networkSelectors:
-  - networkSelectionType: DefaultNetwork
-  - networkSelectionType: PrimaryUserDefinedNetworks
-    primaryUserDefinedNetworkSelector:
+  - networkSelectionType: NetworkAttachmentDefinitions
+    networkAttachmentDefinitionSelector:
       namespaceSelector:
         matchLabels:
           tenant: acme
+      networkSelector:
+        matchLabels:
+          qos: enabled
   priority: 50
   egress:
   - dscp: 46
@@ -466,50 +465,68 @@ spec:
 **Controller Filtering**:
 ```go
 func (c *Controller) networkManagedByMe(networkSelectors crdtypes.NetworkSelectors) (bool, error) {
-    // Multi-network disabled or no selectors → default network only
+    // return c.IsDefault() if multi-network is disabled or no selectors is provided in spec
     if c.nadLister == nil || len(networkSelectors) == 0 {
         return c.IsDefault(), nil
     }
-
+    var selectedNads []*nadv1.NetworkAttachmentDefinition
     for _, networkSelector := range networkSelectors {
         switch networkSelector.NetworkSelectionType {
         case crdtypes.DefaultNetwork:
             return c.IsDefault(), nil
-        case crdtypes.PrimaryUserDefinedNetworks:
-            // Check if this controller manages any selected NADs
+        case crdtypes.ClusterUserDefinedNetworks:
+            // NADs matching the network selector that are controlled by a CUDN
             // ...
+        case crdtypes.NetworkAttachmentDefinitions:
+            // NADs matching the namespace and network selectors
+            // ...
+        // ...
         }
     }
+    // true if the network name of any selected NAD is the network
+    // handled by this controller
+    // ...
     return false, nil
 }
 ```
 
-### 6. Zone Awareness
+### 6. Node Locality
 
-The controller only processes **source pods in the local zone**:
+The controller only treats pods **scheduled on its own node** as source pods:
 
-**Source Pod Matching**:
 ```go
-if c.isPodScheduledinLocalZone(pod) {
-    if matchSource := nqosState.matchSourceSelector(pod); matchSource {
-        // Pod's labels match source selector, add to source address set
-        err = nqosState.configureSourcePod(c, pod, addresses)
-    }
-} else {
-    // Pod in remote zone, ensure it's not in source
-    err = nqosState.removePodFromSource(c, fullPodName, addresses)
+func (c *Controller) isPodScheduledOnLocalNode(pod *corev1.Pod) bool {
+    return util.PodScheduled(pod) && pod.Spec.NodeName == c.nodeName
 }
 ```
 
-**Destination Pod Matching** (any zone):
+**Source Pod Matching** (from `setPodForNQOS`):
 ```go
-// Destination matching works for pods in any zone
+if c.isPodScheduledOnLocalNode(pod) {
+    if matchSource := nqosState.matchSourceSelector(pod); matchSource {
+        // pod's labels match source selector
+        if err = nqosState.configureSourcePod(c, pod, addresses); err == nil {
+            populateAddresses(addressSetMap, nqosState.SrcAddrSet.GetName(), addresses)
+        }
+    } else {
+        // pod's labels don't match selector, but it probably matched previously
+        err = nqosState.removePodFromSource(c, fullPodName, addresses)
+    }
+    // ...
+} else {
+    err = nqosState.removePodFromSource(c, fullPodName, addresses)
+    // ...
+}
+```
+
+**Destination Pod Matching** (any node):
+```go
 return reconcilePodForDestinations(nqosState, namespace, pod, addresses, addressSetMap)
 ```
 
 **Why?**:
-- **Source pods** must be in local zone because QoS is bound to local logical switches
-- **Destination pods** can be anywhere because they're just IPs in address sets
+- **Source pods** must be local because the QoS rows are bound to the logical switch the pod is attached to in this controller's NBDB
+- **Destination pods** can be anywhere because they are only IPs in address sets
 
 ---
 
@@ -523,20 +540,20 @@ See [API Reference](#api-reference) for complete spec.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `networkSelectors` | NetworkSelectors | No | Networks to apply QoS (default: default network) |
+| `networkSelectors` | NetworkSelectors | No | Networks to apply QoS (default: default network). Immutable; only `ClusterUserDefinedNetworks` and `NetworkAttachmentDefinitions` types are admitted |
 | `podSelector` | LabelSelector | No | Source pods (default: all pods in namespace) |
-| `priority` | int (0-100) | Yes | NetworkQoS priority for rule ordering |
-| `egress` | []Rule | Yes | Egress rules (max 20) |
+| `priority` | int (0-100) | Yes | NetworkQoS priority; numerically higher takes precedence |
+| `egress` | []Rule | Yes | Egress rules (max 20); later rules take precedence over earlier ones |
 
 ### Egress Rule Spec
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `dscp` | int (0-63) | Yes | DSCP marking value |
-| `classifier.to` | []Destination | No | Destination selectors (default: all) |
+| `classifier.to` | []Destination | No | Destination selectors (default: all, max 100) |
 | `classifier.ports` | []Port | No | Protocol/port selectors |
 | `bandwidth.rate` | int (kbps) | No | Bandwidth rate limit |
-| `bandwidth.burst` | int (kilobits) | No | Bandwidth burst limit |
+| `bandwidth.burst` | int (kilobits) | No | Bandwidth burst limit (needs `rate`) |
 
 ### Examples
 
@@ -623,100 +640,73 @@ spec:
 
 ### Unit Tests
 
-Located in `go-controller/pkg/ovn/controller/network_qos/network_qos_test.go`.
+Located in `go-controller/pkg/ovn/controller/network_qos/`:
 
-**Test Coverage**:
-- NetworkQoS add/update/delete
-- Pod source/destination matching
-- Namespace label changes
-- Address set creation and cleanup
-- QoS match generation
-- Priority calculation
-- Multi-network selector logic
+| File | Coverage |
+|------|----------|
+| `network_qos_test.go` | Ginkgo suite (`TestNetworkQoS`) run against the libovsdb test harness: NetworkQoS add/update/delete, source and destination pod matching, address sets, QoS rows and switch binding, network selectors, DHCP-IPAM localnet pods |
+| `network_qos_event_test.go` | Event filtering while no NetworkQoS exists, lister error handling |
+| `network_qos_deletion_test.go` | NetworkQoS deletion events, pod events after namespace deletion |
+| `network_qos_hostnetwork_test.go` | Host-network pod event filtering |
+| `network_qos_lifecycle_test.go` | Handler registration cleanup, shutdown, per-controller metrics cleanup |
 
 **Running tests**:
 ```bash
-# All Network QoS tests
-make test GINKGO_FOCUS="Network QoS Controller"
-
-# Specific test
-go test -v ./go-controller/pkg/ovn/controller/network_qos -run TestNetworkQoS
+cd go-controller
+go test ./pkg/ovn/controller/network_qos/...
 ```
-
-### Integration Tests
-
-Uses libovsdb test harness to verify NBDB operations.
-
-**Test Scenarios**:
-1. **Basic QoS Creation**: Verify QoS objects are created in NBDB
-2. **Address Set Management**: Verify source/dest address sets are populated
-3. **Switch Binding**: Verify QoS rules are bound to correct logical switches
-4. **Cleanup**: Verify stale QoS and address sets are deleted
-5. **Multi-Rule**: Verify multiple rules with different priorities
-6. **Destination Types**: Verify IPBlock, podSelector, namespaceSelector
-7. **Bandwidth Policing**: Verify rate/burst are set correctly
 
 ### E2E Tests
 
-Located in `test/e2e/`.
+Located in `test/e2e/networkqos.go` (`e2e NetworkQoS validation`, labelled with `feature.NetworkQos`).
 
-**Test Scenarios**:
-1. **DSCP Marking**: Verify DSCP is applied to egress traffic
-2. **Bandwidth Limiting**: Verify traffic is rate-limited
-3. **Destination Matching**: Verify traffic to specific destinations is marked
-4. **Pod Selector**: Verify only matching source pods are affected
-5. **Multi-Network**: Verify QoS works on UDN and NAD
-
-**Running E2E tests**:
-```bash
-# All Network QoS E2E tests
-make test-e2e GINKGO_FOCUS="Network QoS"
-```
+**Test Scenarios** (each for IPv4 and IPv6):
+1. DSCP value on overlay traffic
+2. DSCP value on host network traffic
+3. Rate limiting egress traffic to all target pods
+4. Rate limiting traffic to an individual pod by protocol
+5. Rate limiting traffic to a pod by protocol and port
+6. Rate limiting by protocol and port without destinations
 
 ---
 
 ## Metrics
 
-The controller exposes the following Prometheus metrics on port **9108**:
+The metrics are defined in `go-controller/pkg/ovn/controller/network_qos/metrics.go` and registered with the default Prometheus registry, so they are served on the ovnkube-controller metrics endpoint (`--metrics-bind-address`).
 
 ### Custom Metrics
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `ovn_kubernetes_networkqos_count` | Gauge | `controller` | Number of active NetworkQoS objects |
-| `ovn_kubernetes_networkqos_reconcile_duration_milliseconds` | Histogram | `controller` | NetworkQoS reconciliation latency |
-| `ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds` | Histogram | `controller` | Pod reconciliation latency |
-| `ovn_kubernetes_networkqos_status_patch_duration_milliseconds` | Histogram | `controller` | Status update latency |
-| `ovn_kubernetes_networkqos_ovn_operation_duration_milliseconds` | Histogram | `controller`, `operation` | OVN operation latency (add/remove QoS) |
+| `ovnkube_controller_num_network_qoses` | Gauge | `network` | Number of NetworkQoS objects in the controller's cache |
+| `ovnkube_controller_nqos_creation_duration_ms` | Histogram | `network` | Time spent reconciling a NetworkQoS event |
+| `ovnkube_controller_nqos_deletion_duration_ms` | Histogram | `network` | Time spent reconciling a Pod event (the metric name says deletion, but it is observed by `recordPodReconcileDuration`) |
+| `ovnkube_controller_nqos_ns_reconcile_duration_ms` | Histogram | `network` | Time spent reconciling a Namespace event |
+| `ovnkube_controller_nqos_status_patch_duration_ms` | Histogram | `network` | Time spent patching NetworkQoS status |
+| `ovnkube_controller_nqos_ovn_operation_duration_ms` | Histogram | `operation` (`add`, `remove`) | Time spent adding QoS to / removing QoS from logical switches |
 
-### Common Controller Metrics
-
-| Metric | Type | Labels | Description |
-|--------|------|--------|-------------|
-| `workqueue_depth` | Gauge | `name` | Work queue depth (networkQoS, nqosNamespaces, nqosPods, nqosNodes) |
-| `workqueue_adds_total` | Counter | `name` | Work queue items added |
-| `workqueue_retries_total` | Counter | `name` | Work queue retries |
+The `network` label carries the controller name (for example `default-network-controller`). The per-network series are deleted when that controller stops.
 
 ### Example Queries
 
-**Active NetworkQoS count**:
+**NetworkQoS count**:
 ```promql
-ovn_kubernetes_networkqos_count{controller="default-network-controller"}
+ovnkube_controller_num_network_qoses{network="default-network-controller"}
 ```
 
-**NetworkQoS reconciliation latency (p95)**:
+**NetworkQoS reconciliation latency (p95, milliseconds)**:
 ```promql
-histogram_quantile(0.95, rate(ovn_kubernetes_networkqos_reconcile_duration_milliseconds_bucket[5m]))
+histogram_quantile(0.95, rate(ovnkube_controller_nqos_creation_duration_ms_bucket[5m]))
 ```
 
 **QoS binding rate to switches**:
 ```promql
-rate(ovn_kubernetes_networkqos_ovn_operation_duration_milliseconds_count{operation="add"}[5m])
+rate(ovnkube_controller_nqos_ovn_operation_duration_ms_count{operation="add"}[5m])
 ```
 
-**Pod reconciliation rate**:
+**Pod event reconciliation rate**:
 ```promql
-rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
+rate(ovnkube_controller_nqos_deletion_duration_ms_count[5m])
 ```
 
 ---
@@ -726,7 +716,7 @@ rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
 ### Scenario 1: NetworkQoS Not Applied to Pods
 
 **Symptoms**:
-- NetworkQoS status shows `Ready-In-Zone-{zone}: True`
+- NetworkQoS status shows `Ready-In-Zone-{nodeName}: True`
 - Traffic from pods is not DSCP-marked or rate-limited
 
 **Diagnosis**:
@@ -741,8 +731,10 @@ rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
 
 2. **Check address sets in OVN**:
    ```bash
-   # Get source address set name
-   ovn-nbctl find Address_Set external_ids:owner_type=NetworkQoS external_ids:object_name=default:my-qos
+   # Run against the NBDB of the node where the source pod runs.
+   # Source address sets (one per IP family)
+   ovn-nbctl find Address_Set 'external_ids:"k8s.ovn.org/owner-type"=NetworkQoS' \
+     'external_ids:"k8s.ovn.org/name"="default:my-qos"' external_ids:rule-index=src
 
    # Verify pod IPs are in address set
    ovn-nbctl get Address_Set {uuid} addresses
@@ -751,7 +743,8 @@ rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
 3. **Check QoS rules in OVN**:
    ```bash
    # List QoS rules for NetworkQoS
-   ovn-nbctl find QoS external_ids:owner_type=NetworkQoS external_ids:object_name=default:my-qos
+   ovn-nbctl find QoS 'external_ids:"k8s.ovn.org/owner-type"=NetworkQoS' \
+     'external_ids:"k8s.ovn.org/name"="default:my-qos"'
 
    # Verify match and action
    ovn-nbctl get QoS {uuid} match action bandwidth
@@ -762,21 +755,21 @@ rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
    # Get pod's node
    kubectl get pod my-pod -n default -o jsonpath='{.spec.nodeName}'
 
-   # Check if QoS is bound to switch
-   ovn-nbctl get Logical_Switch default_node-{nodeName} qos_rules
+   # Check if QoS is bound to the node switch (default network: switch name = node name)
+   ovn-nbctl get Logical_Switch {nodeName} qos_rules
    ```
 
 **Resolution**:
 
 - **Pod selector mismatch**: Update NetworkQoS podSelector or pod labels
-- **Address set empty**: Check if pods are in local zone (`kubectl get node -o yaml | grep ovn-node-zone-name`)
-- **QoS not bound to switch**: Check controller logs for switch binding errors
+- **Address set empty**: The source address set only holds pods scheduled on the node whose NBDB you are looking at, and only once the pod has its `k8s.ovn.org/pod-networks` annotation
+- **QoS not bound to switch / no QoS rows**: QoS rows are only created when a local source pod exists; otherwise check controller logs for switch binding errors
 - **Match incorrect**: Verify destination selectors and protocol/port classifiers
 
 **Prevention**:
 - Use `podSelector: {}` to match all pods in namespace
 - Test with simple rules first (no destination/port filters)
-- Monitor `ovn_kubernetes_networkqos_count` metric
+- Monitor the `ovnkube_controller_num_network_qoses` metric
 
 ### Scenario 2: Destination Selector Not Working
 
@@ -794,10 +787,10 @@ rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
 2. **Check destination address set**:
    ```bash
    # Find destination address set (ruleIndex=0, destIndex=0)
-   ovn-nbctl find Address_Set external_ids:owner_type=NetworkQoS \
-     external_ids:object_name=default:my-qos \
-     external_ids:rule_index=0 \
-     external_ids:ip_block_index=0
+   ovn-nbctl find Address_Set 'external_ids:"k8s.ovn.org/owner-type"=NetworkQoS' \
+     'external_ids:"k8s.ovn.org/name"="default:my-qos"' \
+     external_ids:rule-index=0 \
+     external_ids:ip-block-index=0
 
    # Check addresses
    ovn-nbctl get Address_Set {uuid} addresses
@@ -821,7 +814,7 @@ rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
 **Resolution**:
 
 - **Selector mismatch**: Update destination selector to match existing pods/namespaces
-- **Pod not annotated**: Wait for pod to be scheduled and annotated with IPs
+- **Pod not annotated**: Wait for pod to be scheduled and annotated with IPs (pods without the `k8s.ovn.org/pod-networks` annotation are skipped)
 - **Namespace doesn't exist**: Create namespace or update namespaceSelector
 - **IPBlock typo**: Fix CIDR syntax (e.g., `10.244.0.0/16`)
 
@@ -840,7 +833,7 @@ rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
 
 1. **Check QoS bandwidth configuration**:
    ```bash
-   ovn-nbctl find QoS external_ids:object_name=default:my-qos
+   ovn-nbctl find QoS 'external_ids:"k8s.ovn.org/name"="default:my-qos"'
    ovn-nbctl get QoS {uuid} bandwidth
    ```
 
@@ -851,23 +844,12 @@ rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
    kubectl get networkqos my-qos -n default -o jsonpath='{.spec.egress[0].bandwidth}'
    ```
 
-3. **Check OVN OpenFlow rules**:
-   ```bash
-   # On the node where pod is running
-   ovs-ofctl dump-flows br-int table=0 | grep -i meter
-   ```
-
-4. **Verify meter table**:
-   ```bash
-   ovs-ofctl dump-meters br-int
-   ```
+3. **Check that the QoS row is bound to the pod's switch and its match selects the traffic** (see Scenario 1).
 
 **Resolution**:
 
-- **Bandwidth not specified**: Add `bandwidth.rate` and `bandwidth.burst` to NetworkQoS spec
-- **Rate too high**: OVN has limits on meter values, reduce rate if > 4294967295 kbps
-- **OVN version**: Bandwidth policing requires OVN 20.06+
-- **Direction issue**: Bandwidth is applied to egress (to-lport direction)
+- **Bandwidth not specified**: Add `bandwidth.rate` (and optionally `bandwidth.burst`) to the NetworkQoS spec; values of 0 are not written to the QoS row
+- **Value out of range**: The CRD accepts 1-4294967295 for both fields
 
 **Prevention**:
 - Always specify both `rate` and `burst`
@@ -889,7 +871,7 @@ rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
 
 2. **Check OVN QoS priorities**:
    ```bash
-   ovn-nbctl find QoS external_ids:owner_type=NetworkQoS | grep priority
+   ovn-nbctl find QoS 'external_ids:"k8s.ovn.org/owner-type"=NetworkQoS' | grep priority
    ```
 
 3. **Calculate expected priority**:
@@ -905,8 +887,8 @@ rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
 **Resolution**:
 
 - **Priority calculation**: First rule in `spec.egress` gets ruleIndex=0, second gets ruleIndex=1, etc.
-- **Rule order**: OVN evaluates higher priority first, so arrange rules in NetworkQoS by specificity (most specific first)
-- **Multiple NetworkQoS**: Higher `spec.priority` NetworkQoS is evaluated first
+- **Rule order**: A higher OVN priority wins, so within one NetworkQoS later rules take precedence; put the most specific rules last
+- **Multiple NetworkQoS**: Higher `spec.priority` NetworkQoS takes precedence; objects with equal `spec.priority` are not ordered against each other
 
 **Prevention**:
 - Document rule order in comments
@@ -924,17 +906,17 @@ rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
 
 1. **Check for orphaned QoS rules**:
    ```bash
-   ovn-nbctl find QoS external_ids:owner_type=NetworkQoS
+   ovn-nbctl find QoS 'external_ids:"k8s.ovn.org/owner-type"=NetworkQoS'
    ```
 
 2. **Check for orphaned address sets**:
    ```bash
-   ovn-nbctl find Address_Set external_ids:owner_type=NetworkQoS
+   ovn-nbctl find Address_Set 'external_ids:"k8s.ovn.org/owner-type"=NetworkQoS'
    ```
 
 3. **Check controller logs**:
    ```bash
-   kubectl logs -n ovn-kubernetes ovnkube-node-{pod} -c ovnkube-controller | grep -i "network qos"
+   kubectl logs -n ovn-kubernetes ovnkube-node-{pod} -c ovnkube-controller | grep -i "networkqos\|network qos"
    ```
 
 4. **Check if controller is running**:
@@ -951,8 +933,8 @@ rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
 
 - **Manual cleanup**:
   ```bash
-  # Remove QoS from logical switch
-  ovn-nbctl clear Logical_Switch {switch} qos_rules
+  # Remove one QoS from a logical switch (do not clear qos_rules: other features use it too)
+  ovn-nbctl remove Logical_Switch {switch} qos_rules {uuid}
 
   # Delete QoS rules
   ovn-nbctl destroy QoS {uuid}
@@ -961,7 +943,7 @@ rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
   ovn-nbctl destroy Address_Set {uuid}
   ```
 
-- **Run repair loop**: Repair runs at controller startup to clean up stale objects
+- **Repair at startup**: `repairNetworkQoSes()` runs before the workers start and deletes NetworkQoS-owned address sets of this controller whose NetworkQoS object no longer exists. Its QoS predicate skips rows whose owner type is `NetworkQoS`, so stale NetworkQoS QoS rows are not removed by repair; they are removed by `clearNetworkQos` when the delete event is processed
 
 **Prevention**:
 - Monitor controller health
@@ -972,65 +954,13 @@ rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
 
 ## Performance
 
-### Resource Requirements
+No benchmark figures for this controller are kept in the repository. The properties that follow from the code:
 
-| Component | CPU | Memory | Disk |
-|-----------|-----|--------|------|
-| **NetworkQoS Controller** (per zone) | 10-50m | 50-200 MB | N/A |
-| **NBDB Storage** (per NetworkQoS) | N/A | ~10 KB | ~10 KB |
-
-**Scaling Factors**:
-- Number of NetworkQoS objects
-- Number of pods matching selectors
-- Number of namespaces with matching labels
-- Rule count per NetworkQoS (max 20)
-
-### Latency
-
-**NetworkQoS Reconciliation**:
-- **Add NetworkQoS**: 50-200ms (depends on pod count)
-- **Update NetworkQoS**: 100-500ms (resync all pods)
-- **Delete NetworkQoS**: 50-100ms (cleanup)
-
-**Pod Reconciliation**:
-- **Pod add**: 5-20ms (determine affected NetworkQoSes)
-- **Pod update**: 5-20ms (label/IP changes)
-- **Pod delete**: 5-20ms (remove from address sets)
-
-**OVN Operations**:
-- **QoS creation**: 10-50ms (libovsdb transaction)
-- **Address set update**: 5-20ms (add/remove IPs)
-- **Switch binding**: 10-30ms (update qos_rules)
-
-### Throughput
-
-**Steady State** (no changes):
-- No reconciliation (event-driven)
-
-**Pod Churn**:
-- 100 pods/sec → ~2 CPU cores (determining affected NetworkQoSes)
-- 1000 pods/sec → ~20 CPU cores
-
-**NetworkQoS Creation**:
-- 10 NetworkQoS/sec → ~500ms per NetworkQoS (sequential)
-- Parallelism: Per-zone, per-NetworkQoS (independent)
-
-### Scalability Limits
-
-| Resource | Soft Limit | Hard Limit | Notes |
-|----------|------------|------------|-------|
-| **NetworkQoS per namespace** | 10 | 1000 | CRD has no limit, but impacts reconciliation time |
-| **Rules per NetworkQoS** | 10 | 20 | Validated by CRD |
-| **Pods matching podSelector** | 1000 | 10000 | Affects address set size |
-| **Destination selectors per rule** | 5 | 100 | Creates address sets |
-| **Total QoS rules in OVN** | 1000 | 10000 | Affects OVN performance |
-
-### Optimization Strategies
-
-1. **Limit pod selectors**: Use broader selectors to reduce address set updates
-2. **Consolidate rules**: Combine similar rules into one NetworkQoS with higher priority
-3. **Use IPBlock for external destinations**: Avoid pod selector overhead
-4. **Monitor queue depth**: High queue depth indicates slow reconciliation
+- Every NetworkQoS reconciliation lists **all pods** in the informer cache (`resyncPods`), so its cost grows with the number of pods in the cluster.
+- Every Pod and Namespace event (while at least one NetworkQoS exists) iterates over **all NetworkQoS** objects to find the affected ones.
+- Each of the three queues is served by a single worker per network controller (`Run(1, ...)`).
+- Failed items are retried with rate limiting up to 15 times (`maxRetries`) before being dropped.
+- CRD limits: 20 egress rules per NetworkQoS, 100 destinations per rule, 25 `except` entries per `ipBlock`.
 
 ---
 
@@ -1038,15 +968,12 @@ rate(ovn_kubernetes_networkqos_pod_reconcile_duration_milliseconds_count[5m])
 
 ### Database Scope
 
-In **Interconnect Mode** (default), the Network QoS controller operates on:
-
-- **NBDB**: **Per-zone** (local standalone database)
-- **SBDB**: **Global** (shared across all zones)
+In interconnect mode the Network QoS controller only writes to the **local zone NBDB** of its ovnkube-controller. It does not use the SBDB.
 
 **Impact**:
-- QoS rules are **zone-local** (not replicated to other zones)
-- Each zone controller independently manages QoS for pods in its zone
-- Status is **per-zone** (`Ready-In-Zone-{zone}` condition)
+- QoS rows exist only in the NBDB of the node hosting the source pods
+- Each ovnkube-controller independently manages QoS for source pods on its node
+- Status is reported per node (`Ready-In-Zone-{nodeName}` condition; with one node per zone the node name is the zone name)
 
 ### NBDB Operations
 
@@ -1085,13 +1012,13 @@ The controller performs the following NBDB operations:
 ### Multi-Zone Coordination
 
 **No coordination needed**:
-- Each zone controller processes pods in its zone independently
-- QoS rules are local to the zone
+- Each ovnkube-controller processes source pods on its node independently
+- QoS rows are local to that NBDB
 - Address sets contain only local pod IPs for source, but can contain remote pod IPs for destinations
 
-**Status Aggregation** (application level):
-- Each zone updates its own condition: `Ready-In-Zone-zone1`, `Ready-In-Zone-zone2`, etc.
-- Application monitors all zone conditions to determine overall readiness
+**Status Aggregation**:
+- Each controller applies its own condition: `Ready-In-Zone-node1`, `Ready-In-Zone-node2`, etc.
+- The status manager in cluster-manager (`go-controller/pkg/clustermanager/status_manager/networkqos_manager.go`) reads these conditions and sets `status.status` to `NetworkQoS Destinations not correctly applied` if any `Ready-In-Zone-*` condition is `False`, and to `NetworkQoS Destinations applied` once the expected zones have reported without failure
 
 ---
 
@@ -1137,7 +1064,7 @@ type Classifier struct {
 **Destination**:
 ```go
 type Destination struct {
-    IpBlock           *knet.IPBlock          // CIDR destination
+    IpBlock           *networkqosv1alpha1.IPBlock // CIDR destination
     DestAddrSet       addressset.AddressSet  // Destination pod IPs
     PodSelector       labels.Selector        // Destination pod selector
     Pods              sync.Map               // pods name -> ips in destAddrSet
@@ -1150,8 +1077,16 @@ type Destination struct {
 **Controller.syncNetworkQoS** (main reconciliation):
 ```go
 func (c *Controller) syncNetworkQoS(key string) error {
+    nqosNamespace, nqosName, err := cache.SplitMetaNamespaceKey(key)
+    // ...
+    c.nqosCache.LockKey(key)
+    defer c.nqosCache.UnlockKey(key) // abbreviated
+
     // 1. Get NetworkQoS from lister
     nqos, err := c.nqosLister.NetworkQoSes(nqosNamespace).Get(nqosName)
+    if err != nil && !apierrors.IsNotFound(err) {
+        return err
+    }
 
     // 2. Handle deletion
     if nqos == nil || !nqos.DeletionTimestamp.IsZero() {
@@ -1159,16 +1094,20 @@ func (c *Controller) syncNetworkQoS(key string) error {
     }
 
     // 3. Check if network is managed by this controller
-    if networkManagedByMe, err := c.networkManagedByMe(nqos.Spec.NetworkSelectors); !networkManagedByMe {
+    if networkManagedByMe, err := c.networkManagedByMe(nqos.Spec.NetworkSelectors); err != nil {
+        return err
+    } else if !networkManagedByMe {
         return c.clearNetworkQos(nqos.Namespace, nqos.Name)
     }
 
     // 4. Ensure NetworkQoS (create/update)
     if err := c.ensureNetworkQos(nqos); err != nil {
+        c.nqosCache.Delete(key)
         c.updateNQOSStatusToNotReady(nqos.Namespace, nqos.Name, "failed to reconcile", err)
         return err
     }
-
+    // record reconcile duration and NetworkQoS count metrics
+    // ...
     return nil
 }
 ```
@@ -1176,27 +1115,34 @@ func (c *Controller) syncNetworkQoS(key string) error {
 **Controller.ensureNetworkQos** (reconcile logic):
 ```go
 func (c *Controller) ensureNetworkQos(nqos *networkqosapi.NetworkQoS) error {
-    // 1. Parse selectors and create desired state
-    desiredNQOSState := &networkQoSState{...}
+    // 1. Parse selectors and rules into the desired state
+    desiredNQOSState := &networkQoSState{
+        name:      nqos.Name,
+        namespace: nqos.Namespace,
+    }
+    // ...
 
     // 2. Initialize address sets
     if err := desiredNQOSState.initAddressSets(c.addressSetFactory, c.controllerName); err != nil {
         return err
     }
 
-    // 3. Resync pods (populate address sets)
+    // 3. Resync pods (populate address sets, create and bind QoS)
     if err := c.resyncPods(desiredNQOSState); err != nil {
-        return err
+        return fmt.Errorf("failed to resync pods: %w", err)
     }
 
     // 4. Cleanup stale OVN objects
     if err := c.cleanupStaleOvnObjects(desiredNQOSState); err != nil {
-        return err
+        return fmt.Errorf("failed to delete stale QoSes: %w", err)
     }
 
     // 5. Update cache and status
-    c.nqosCache.Store(key, desiredNQOSState)
-    return c.updateNQOSStatusToReady(nqos.Namespace, nqos.Name)
+    c.nqosCache.Store(joinMetaNamespaceAndName(nqos.Namespace, nqos.Name), desiredNQOSState)
+    if e := c.updateNQOSStatusToReady(nqos.Namespace, nqos.Name); e != nil {
+        return fmt.Errorf("successfully reconciled NetworkQoS %s/%s, but failed to patch status: %v", nqos.Namespace, nqos.Name, e)
+    }
+    return nil
 }
 ```
 
@@ -1212,8 +1158,10 @@ func (c *Controller) resyncPods(nqosState *networkQoSState) error {
             continue
         }
 
-        // Get namespace (for destination matching)
+        // Get namespace (for destination matching); pods whose namespace
+        // is missing or terminating are skipped
         ns, err := c.nqosNamespaceLister.Get(pod.Namespace)
+        // ...
 
         // Set pod for NetworkQoS (source + destination matching)
         if err := c.setPodForNQOS(pod, nqosState, ns, addressSetMap); err != nil {
@@ -1229,18 +1177,27 @@ func (c *Controller) resyncPods(nqosState *networkQoSState) error {
 **Controller.setPodForNQOS** (match pod to source/destination):
 ```go
 func (c *Controller) setPodForNQOS(pod *corev1.Pod, nqosState *networkQoSState, namespace *corev1.Namespace, addressSetMap map[string]sets.Set[string]) error {
-    // Get pod addresses
+    // Get pod addresses; return without retry if the pod has none on this network yet
     addresses, err := getPodAddresses(pod, c.NetInfo, c.podNetworkResolver())
+    // ...
+    fullPodName := joinMetaNamespaceAndName(pod.Namespace, pod.Name)
 
-    // Source matching (only for pods in local zone)
-    if c.isPodScheduledinLocalZone(pod) {
+    // Source matching (only for pods scheduled on this node)
+    if c.isPodScheduledOnLocalNode(pod) {
         if matchSource := nqosState.matchSourceSelector(pod); matchSource {
             // Add pod to source address set and bind QoS to switch
-            err = nqosState.configureSourcePod(c, pod, addresses)
+            if err = nqosState.configureSourcePod(c, pod, addresses); err == nil {
+                populateAddresses(addressSetMap, nqosState.SrcAddrSet.GetName(), addresses)
+            }
         } else {
             // Remove pod from source
             err = nqosState.removePodFromSource(c, fullPodName, addresses)
         }
+        // ...
+    } else {
+        // Not local: make sure it is not in the source set
+        err = nqosState.removePodFromSource(c, fullPodName, addresses)
+        // ...
     }
 
     // Destination matching (for all pods)
@@ -1258,13 +1215,20 @@ func (c *Controller) addQoSToLogicalSwitch(qosState *networkQoSState, switchName
     qoses := []*nbdb.QoS{}
     ipv4Enabled, ipv6Enabled := c.IPMode()
     for index, rule := range qosState.EgressRules {
+        dbIDs := qosState.getDbObjectIDs(c.controllerName, index)
         qos := &nbdb.QoS{
-            Action:      map[string]int{nbdb.QoSActionDSCP: rule.Dscp},
+            Action:      map[string]int{},
             Bandwidth:   map[string]int{},
             Direction:   nbdb.QoSDirectionToLport,
             ExternalIDs: dbIDs.GetExternalIDs(),
             Match:       generateNetworkQoSMatch(qosState, rule, ipv4Enabled, ipv6Enabled),
             Priority:    rule.Priority,
+        }
+        if c.IsUserDefinedNetwork() {
+            qos.ExternalIDs[types.NetworkExternalID] = c.GetNetworkName()
+        }
+        if rule.Dscp >= 0 {
+            qos.Action[nbdb.QoSActionDSCP] = rule.Dscp
         }
         if rule.Rate != nil && *rule.Rate > 0 {
             qos.Bandwidth[nbdb.QoSBandwidthRate] = *rule.Rate
@@ -1276,7 +1240,8 @@ func (c *Controller) addQoSToLogicalSwitch(qosState *networkQoSState, switchName
     }
 
     // 3. Create/update QoS objects
-    ops, err := libovsdbops.CreateOrUpdateQoSesOps(c.nbClient, ops, qoses...)
+    ops := []ovsdb.Operation{}
+    ops, err = libovsdbops.CreateOrUpdateQoSesOps(c.nbClient, ops, qoses...)
 
     // 4. Bind QoS to logical switch (if not already bound)
     newQoSes := []*nbdb.QoS{}
@@ -1290,8 +1255,10 @@ func (c *Controller) addQoSToLogicalSwitch(qosState *networkQoSState, switchName
     }
 
     // 5. Execute transaction
-    _, err = libovsdbops.TransactAndCheck(c.nbClient, ops)
-    return err
+    if _, err := libovsdbops.TransactAndCheck(c.nbClient, ops); err != nil {
+        return fmt.Errorf("failed to execute ops to add QoSes to switch %s, err: %w", switchName, err)
+    }
+    return nil
 }
 ```
 
@@ -1323,49 +1290,61 @@ func (c *Controller) onNQOSUpdate(oldObj, newObj any) {
 }
 
 func (c *Controller) onNQOSDelete(obj interface{}) {
-    key, _ := cache.MetaNamespaceKeyFunc(obj)
+    key, _ := cache.DeletionHandlingMetaNamespaceKeyFunc(obj)
     c.nqosQueue.Add(key)
 }
 ```
 
-**onNQOSPodAdd/Update/Delete**:
+**onNQOSPodAdd/Update/Delete** (type assertions and nil checks omitted):
 ```go
 func (c *Controller) onNQOSPodUpdate(oldObj, newObj interface{}) {
+    if !c.hasNetworkQoS() {
+        return
+    }
     oldPod := oldObj.(*corev1.Pod)
     newPod := newObj.(*corev1.Pod)
-
-    // Skip resync and deleting pods
-    if oldPod.ResourceVersion == newPod.ResourceVersion || !newPod.GetDeletionTimestamp().IsZero() {
+    if oldPod.Spec.HostNetwork && newPod.Spec.HostNetwork {
         return
     }
-
-    // Only process if labels or IPs changed
+    // don't process resync or objects that are marked for deletion
+    if oldPod.ResourceVersion == newPod.ResourceVersion ||
+        !newPod.GetDeletionTimestamp().IsZero() {
+        return
+    }
+    // Only label changes, IP changes and completed-state changes matter
     oldPodLabels := labels.Set(oldPod.Labels)
     newPodLabels := labels.Set(newPod.Labels)
+    resolver := c.podNetworkResolver()
     oldPodIPs, _ := util.GetPodIPsOfNetwork(oldPod, c.NetInfo, resolver)
     newPodIPs, _ := util.GetPodIPsOfNetwork(newPod, c.NetInfo, resolver)
-
-    if labels.Equals(oldPodLabels, newPodLabels) && len(oldPodIPs) == len(newPodIPs) {
+    oldPodCompleted := util.PodCompleted(oldPod)
+    newPodCompleted := util.PodCompleted(newPod)
+    if labels.Equals(oldPodLabels, newPodLabels) &&
+        util.IsIPsEqual(oldPodIPs, newPodIPs) &&
+        oldPodCompleted == newPodCompleted {
         return
     }
-
     c.nqosPodQueue.Add(newEventData(oldPod, newPod))
 }
 ```
 
-**onNQOSNamespaceUpdate**:
+**onNQOSNamespaceUpdate** (type assertions and nil checks omitted):
 ```go
 func (c *Controller) onNQOSNamespaceUpdate(oldObj, newObj interface{}) {
+    if !c.hasNetworkQoS() {
+        return
+    }
     oldNamespace := oldObj.(*corev1.Namespace)
     newNamespace := newObj.(*corev1.Namespace)
-
-    // Skip if labels haven't changed
+    if oldNamespace.ResourceVersion == newNamespace.ResourceVersion || !newNamespace.GetDeletionTimestamp().IsZero() {
+        return
+    }
+    // If the labels have not changed, then there's no change that we care about: return.
     oldNamespaceLabels := labels.Set(oldNamespace.Labels)
     newNamespaceLabels := labels.Set(newNamespace.Labels)
     if labels.Equals(oldNamespaceLabels, newNamespaceLabels) {
         return
     }
-
     c.nqosNamespaceQueue.Add(newEventData(oldNamespace, newNamespace))
 }
 ```
@@ -1385,7 +1364,7 @@ func (c *Controller) onNQOSNamespaceUpdate(oldObj, newObj interface{}) {
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `networkSelectors` | []NetworkSelector | No | Default network | Networks to apply QoS |
+| `networkSelectors` | []NetworkSelector | No | Default network | Networks to apply QoS (immutable) |
 | `podSelector` | LabelSelector | No | All pods | Source pod selector |
 | `priority` | int | Yes | - | NetworkQoS priority (0-100) |
 | `egress` | []Rule | Yes | - | Egress rules (max 20) |
@@ -1394,11 +1373,9 @@ func (c *Controller) onNQOSNamespaceUpdate(oldObj, newObj interface{}) {
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `networkSelectionType` | string | Yes | `DefaultNetwork`, `PrimaryUserDefinedNetworks`, `SecondaryUserDefinedNetworks`, `ClusterUserDefinedNetworks`, `NetworkAttachmentDefinitions` |
-| `primaryUserDefinedNetworkSelector` | NetworkSelector | Conditional | Required if type is `PrimaryUserDefinedNetworks` |
-| `secondaryUserDefinedNetworkSelector` | NetworkSelector | Conditional | Required if type is `SecondaryUserDefinedNetworks` |
-| `clusterUserDefinedNetworkSelector` | NetworkSelector | Conditional | Required if type is `ClusterUserDefinedNetworks` |
-| `networkAttachmentDefinitionSelector` | NetworkSelector | Conditional | Required if type is `NetworkAttachmentDefinitions` |
+| `networkSelectionType` | string | Yes | NetworkQoS admits `ClusterUserDefinedNetworks` and `NetworkAttachmentDefinitions` only |
+| `clusterUserDefinedNetworkSelector` | ClusterUserDefinedNetworkSelector | Conditional | Required if type is `ClusterUserDefinedNetworks` (`networkSelector` label selector) |
+| `networkAttachmentDefinitionSelector` | NetworkAttachmentDefinitionSelector | Conditional | Required if type is `NetworkAttachmentDefinitions` (`namespaceSelector`, `networkSelector`) |
 
 #### Rule
 
@@ -1412,12 +1389,12 @@ func (c *Controller) onNQOSNamespaceUpdate(oldObj, newObj interface{}) {
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `to` | []Destination | No | All destinations | Destination selectors |
+| `to` | []Destination | No | All destinations | Destination selectors (max 100) |
 | `ports` | []Port | No | All protocols/ports | Protocol/port selectors |
 
 #### Destination
 
-**Exactly one of** `ipBlock`, `podSelector`, or `namespaceSelector` **must be set**.
+`ipBlock` cannot be combined with `podSelector` or `namespaceSelector`; the two selectors may be used together.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
@@ -1429,14 +1406,14 @@ func (c *Controller) onNQOSNamespaceUpdate(oldObj, newObj interface{}) {
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `cidr` | string | Yes | CIDR (e.g., `10.244.0.0/16`) |
-| `except` | []string | No | Exception CIDRs |
+| `cidr` | string | Yes | CIDR (e.g., `10.244.0.0/16`) or a single IP address |
+| `except` | []string | No | CIDRs or IP addresses excluded from `cidr` (max 25) |
 
 #### Port
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `protocol` | string | Yes | `TCP`, `UDP`, or `SCTP` |
+| `protocol` | string | No | `TCP`, `UDP`, or `SCTP`. The controller ignores port entries without a protocol |
 | `port` | int | No | Port number (1-65535) |
 
 #### Bandwidth
@@ -1450,17 +1427,17 @@ func (c *Controller) onNQOSNamespaceUpdate(oldObj, newObj interface{}) {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `status` | string | Overall status message |
-| `conditions` | []Condition | Per-zone readiness conditions |
+| `status` | string | Overall status message, set by the cluster-manager status manager |
+| `conditions` | []Condition | Per-node readiness conditions, set by each ovnkube-controller |
 
 #### Condition
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `type` | string | `Ready-In-Zone-{zone}` |
+| `type` | string | `Ready-In-Zone-{nodeName}` |
 | `status` | string | `True` or `False` |
 | `reason` | string | `Success` or `Failed` |
-| `message` | string | Details or error message |
+| `message` | string | `NetworkQoS was applied successfully` or the error details |
 | `lastTransitionTime` | Time | Last status change time |
 
 ### Examples
@@ -1543,7 +1520,7 @@ spec:
         port: 443
 ```
 
-**Example 4: Multi-Network QoS (UDN)**:
+**Example 4: Multi-Network QoS (ClusterUserDefinedNetwork)**:
 ```yaml
 apiVersion: k8s.ovn.org/v1alpha1
 kind: NetworkQoS
@@ -1552,9 +1529,9 @@ metadata:
   namespace: tenant-a
 spec:
   networkSelectors:
-  - networkSelectionType: PrimaryUserDefinedNetworks
-    primaryUserDefinedNetworkSelector:
-      namespaceSelector:
+  - networkSelectionType: ClusterUserDefinedNetworks
+    clusterUserDefinedNetworkSelector:
+      networkSelector:
         matchLabels:
           tenant: tenant-a
   priority: 60
@@ -1578,7 +1555,7 @@ spec:
   egress:
   - dscp: 0  # Best effort
     bandwidth:
-      rate: 10000    # 10 Mbps per pod
+      rate: 10000    # 10 Mbps
       burst: 50000   # 50 Mb
 ```
 
@@ -1589,9 +1566,8 @@ spec:
 ### Controllers
 
 - **Default Network Controller** - Creates logical switches for QoS binding
-- **Network Policy Controller** - Shares namespace address sets
 - **Services Controller** - Independent (no interaction)
-- **EgressQoS Controller** - Similar but namespace-scoped, different priority range
+- **EgressQoS Controller** - Separate DSCP-marking feature with its own CRD; also writes QoS rows to `Logical_Switch.qos_rules`
 
 ### Architecture
 
@@ -1622,3 +1598,5 @@ spec:
 
 **Status**: Production
 **Maintained by**: OVN-Kubernetes Team
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

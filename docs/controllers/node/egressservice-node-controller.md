@@ -2198,3 +2198,5 @@ Describe("EgressService Node Controller", func() {
 ---
 
 **Navigation**: [Controllers Index](../index.md) | [Node Controllers](../index.md#node-level-controllers-ovnkube-node)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

@@ -20,7 +20,7 @@
 - Compliance with network bandwidth quotas
 
 **Key Characteristics**:
-- **Namespace-scoped**: One NetworkQoS per namespace
+- **Namespace-scoped**: Multiple NetworkQoS resources are allowed per namespace
 - **DSCP marking**: Sets IP header DSCP field (0-63)
 - **Bandwidth policing**: Enforces rate limits (kbps) with burst allowance
 - **Classifier-based**: Matches destination (IP/pod/namespace) and ports
@@ -40,7 +40,7 @@ type NetworkQoS struct {
     metav1.ObjectMeta `json:"metadata,omitempty"`
 
     // Specification of QoS rules
-    Spec Spec `json:"spec"`
+    Spec Spec `json:"spec,omitempty"`
 
     // Observed status (read-only)
     Status Status `json:"status,omitempty"`
@@ -53,7 +53,7 @@ Defines the QoS rules and selectors.
 
 ```go
 type Spec struct {
-    // Network selectors (optional)
+    // Network selectors (optional, 1-5 entries when set)
     // Immutable after creation
     NetworkSelectors crdtypes.NetworkSelectors `json:"networkSelectors,omitempty"`
 
@@ -74,10 +74,10 @@ type Spec struct {
 
 | Field | Type | Range | Required | Description |
 |-------|------|-------|----------|-------------|
-| `networkSelectors` | `NetworkSelectors` | - | No | Selects which networks to apply QoS. Supports `ClusterUserDefinedNetworks` or `NetworkAttachmentDefinitions`. **Immutable**. |
+| `networkSelectors` | `NetworkSelectors` | 1-5 entries | No | Selects which networks to apply QoS. Only `ClusterUserDefinedNetworks` and `NetworkAttachmentDefinitions` selection types are accepted; at most one entry per `networkSelectionType`. If omitted, the default network is used. **Immutable**. |
 | `podSelector` | `metav1.LabelSelector` | - | No | Pod label selector. If omitted, applies to all pods in namespace. |
 | `priority` | `int` | 0-100 | Yes | QoS priority. Higher number = higher priority. Multiple NetworkQoS resources evaluated by priority. |
-| `egress` | `[]Rule` | Max 20 | Yes | List of egress rules. Evaluated in order within same priority. |
+| `egress` | `[]Rule` | Max 20 | Yes | List of egress rules. Within one NetworkQoS, a rule that appears later in the list takes precedence over the earlier ones. |
 
 ### Rule
 
@@ -90,10 +90,10 @@ type Rule struct {
     DSCP int `json:"dscp"`
 
     // Classifier for matching traffic (optional)
-    Classifier Classifier `json:"classifier,omitempty"`
+    Classifier Classifier `json:"classifier"`
 
     // Bandwidth limits (optional)
-    Bandwidth Bandwidth `json:"bandwidth,omitempty"`
+    Bandwidth Bandwidth `json:"bandwidth"`
 }
 ```
 
@@ -111,11 +111,11 @@ Defines traffic matching criteria.
 
 ```go
 type Classifier struct {
-    // Destination selectors (optional)
-    To []Destination `json:"to,omitempty"`
+    // Destination selectors (optional, max 100 items)
+    To []Destination `json:"to"`
 
     // Port and protocol selectors (optional)
-    Ports []*Port `json:"ports,omitempty"`
+    Ports []*Port `json:"ports"`
 }
 ```
 
@@ -123,7 +123,7 @@ type Classifier struct {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `to` | `[]Destination` | Destination selectors (IP blocks, pod selectors, namespace selectors). If omitted, matches all destinations. |
+| `to` | `[]Destination` | Destination selectors (IP blocks, pod selectors, namespace selectors). At most 100 entries. If omitted, matches all destinations. |
 | `ports` | `[]*Port` | Port and protocol selectors. If omitted, matches all ports/protocols. |
 
 ### Destination
@@ -139,8 +139,19 @@ type Destination struct {
     NamespaceSelector *metav1.LabelSelector `json:"namespaceSelector,omitempty"`
 
     // IP block (optional)
-    IPBlock *networkingv1.IPBlock `json:"ipBlock,omitempty"`
+    IPBlock *IPBlock `json:"ipBlock,omitempty"`
 }
+
+type IPBlock struct {
+    // CIDR or single IP address
+    // Required: yes
+    CIDR CIDR `json:"cidr"`
+
+    // CIDRs or single IPs excluded from cidr (optional, max 25 items)
+    Except []CIDR `json:"except,omitempty"`
+}
+
+type CIDR string  // CIDR or IP address, max length: 49
 ```
 
 **Field Descriptions**:
@@ -149,7 +160,7 @@ type Destination struct {
 |-------|------|-------------|
 | `podSelector` | `*metav1.LabelSelector` | Selects destination pods by labels. Can combine with `namespaceSelector`. |
 | `namespaceSelector` | `*metav1.LabelSelector` | Selects destination namespaces. Can combine with `podSelector`. |
-| `ipBlock` | `*networkingv1.IPBlock` | Destination IP CIDR. **Cannot combine** with pod/namespace selectors. |
+| `ipBlock` | `*IPBlock` | Destination selected by `cidr` (a CIDR or a single IP address, IPv4 or IPv6), with optional `except` exclusions (max 25). **Cannot combine** with pod/namespace selectors. |
 
 **Validation**: Cannot specify both `ipBlock` and `podSelector`/`namespaceSelector`.
 
@@ -159,11 +170,11 @@ Port and protocol specification.
 
 ```go
 type Port struct {
-    // Protocol: "TCP", "UDP", or "SCTP"
-    Protocol string `json:"protocol,omitempty"`
+    // Protocol: "TCP", "UDP", or "SCTP" (optional)
+    Protocol string `json:"protocol"`
 
-    // Port number (1-65535)
-    Port *int32 `json:"port,omitempty"`
+    // Port number (1-65535, optional)
+    Port *int32 `json:"port"`
 }
 ```
 
@@ -174,10 +185,10 @@ Bandwidth policing configuration.
 ```go
 type Bandwidth struct {
     // Rate limit in kbps (1-4294967295)
-    Rate uint32 `json:"rate,omitempty"`
+    Rate uint32 `json:"rate"`
 
     // Burst allowance in kilobits (1-4294967295)
-    Burst uint32 `json:"burst,omitempty"`
+    Burst uint32 `json:"burst"`
 }
 ```
 
@@ -188,7 +199,27 @@ type Bandwidth struct {
 | `rate` | `uint32` | 1-4,294,967,295 kbps | Maximum sustained rate. Traffic exceeding this rate is dropped. |
 | `burst` | `uint32` | 1-4,294,967,295 kb | Burst allowance. Allows short bursts above `rate`. Requires `rate` to be set. |
 
-**Policing Behavior**:
+### Status
+
+Reports the observed state (read-only).
+
+```go
+type Status struct {
+    // Concise status string
+    Status string `json:"status,omitempty"`
+
+    // Per-zone conditions
+    Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+```
+
+**Status Values** (aggregated by the cluster manager once every zone has reported):
+- `"NetworkQoS Destinations applied"`: Applied in every zone
+- `"NetworkQoS Destinations not correctly applied"`: Failed in at least one zone
+
+**Condition Types**: each zone reports one condition of type `Ready-In-Zone-<zone name>`, with status `True` and reason `Success`, or status `False` and reason `Failed` (the message carries the error).
+
+**Policing Behavior** (`Bandwidth`):
 - **Rate**: Maximum sustained bandwidth (e.g., 10,000 kbps = 10 Mbps)
 - **Burst**: Token bucket size allowing short bursts (e.g., 1,000 kb = 1 Mb burst)
 - **Drop**: Traffic exceeding rate+burst is dropped
@@ -372,9 +403,10 @@ metadata:
 spec:
   networkSelectors:
   - networkSelectionType: ClusterUserDefinedNetworks
-    networkSelector:
-      matchLabels:
-        network: production
+    clusterUserDefinedNetworkSelector:
+      networkSelector:
+        matchLabels:
+          network: production
 
   priority: 60
 
@@ -478,7 +510,7 @@ spec:
   egress:
   - dscp: 46
   # ... 21 rules total
-# Error: Maximum 20 rules allowed
+# Error: spec.egress: Too many: 21: must have at most 20 items
 ```
 
 ### Destination Exclusivity
@@ -533,11 +565,8 @@ classifier:
 # Check NetworkQoS status
 kubectl get networkqos -n <namespace>
 
-# Check meters in OVN
-ovn-nbctl list meter
-
-# Check QoS entries
-ovn-nbctl find QoS external_ids:networkqos=<namespace>
+# Check QoS entries (the bandwidth column holds rate and burst)
+ovn-nbctl find QoS 'external_ids:"k8s.ovn.org/owner-type"=NetworkQoS'
 
 # Monitor actual bandwidth
 iftop -i <interface>
@@ -612,7 +641,7 @@ bandwidth:
 # ❌ Risky: No burst allowance
 bandwidth:
   rate: 10000
-  burst: 0  # May drop legitimate bursts
+  # burst omitted (0 is not a valid value, minimum is 1): may drop legitimate bursts
 ```
 
 **Rule of Thumb**: Burst = 10-20% of rate * 1 second
@@ -622,8 +651,8 @@ bandwidth:
 ### 3. Monitor Drops Due to Policing
 
 ```bash
-# ✅ Good: Monitor dropped packets
-ovn-nbctl list meter
+# ✅ Good: Review the configured rate limits
+ovn-nbctl find QoS 'external_ids:"k8s.ovn.org/owner-type"=NetworkQoS' | grep bandwidth
 
 # Alert on excessive drops (may indicate too-strict limits)
 ```
@@ -665,8 +694,7 @@ iperf3 -c <destination> -b 20M  # Test 20 Mbps
 | **NetworkQoS creation** | ~1-2s | Meter + QoS programming |
 | **DSCP marking overhead** | ~10µs | Per packet |
 | **Metering overhead** | ~20µs | Token bucket check per packet |
-| **Max rules per namespace** | 20 | Hard limit per NetworkQoS |
-| **Max NetworkQoS per namespace** | ~10 | Practical limit |
+| **Max rules per NetworkQoS** | 20 | Hard limit (`MaxItems`) |
 
 ---
 
@@ -678,9 +706,9 @@ iperf3 -c <destination> -b 20M  # Test 20 Mbps
 | **Bandwidth policing** | ✅ Yes (rate + burst) | ❌ No |
 | **Priority** | 0-100 (multi-QoS support) | N/A (single per namespace) |
 | **Destination matching** | IP, pod, namespace selectors | CIDR only |
-| **Port matching** | ✅ Yes | ✅ Yes |
+| **Port matching** | ✅ Yes | ❌ No |
 | **Network selection** | CUDN, NAD | Default only |
-| **Max rules** | 20 | ~50 (practical) |
+| **Max rules** | 20 per NetworkQoS | 1000 |
 | **API stability** | ⚠️ Alpha | ✅ Stable |
 
 **When to Use NetworkQoS**:
@@ -698,7 +726,7 @@ iperf3 -c <destination> -b 20M  # Test 20 Mbps
 
 ## Related Resources
 
-- **Traffic Flow Documentation**: EgressQoS flow (documentation pending)
+- **Feature Documentation**: [NetworkQoS overview](../../features/network-qos/overview.md), [usage guide](../../features/network-qos/usage-guide.md)
 - **EgressQoS**: [EgressQoS API](egressqos.md) - Stable DSCP marking (no bandwidth policing)
 - **NetworkPolicy**: [Kubernetes NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/) - ACL-based filtering
 
@@ -719,3 +747,5 @@ iperf3 -c <destination> -b 20M  # Test 20 Mbps
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial NetworkQoS API reference (Phase 5, Week 21) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

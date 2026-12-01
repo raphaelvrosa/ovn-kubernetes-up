@@ -112,20 +112,16 @@ graph TB
 | **Logical_Router_Policy** | 1 per pod IP (hybrid mode) | Created when pod has external gateway routes, deleted when all routes removed |
 | **Address_Set** | 1 per node (hybrid mode) | Created when hybrid routes exist on node, deleted when last hybrid route removed |
 
-**ExternalIDs Ownership** (Static Routes):
-```go
-{
-    "k8s.ovn.org/owner-controller": "<controller-name>",
-    "k8s.ovn.org/id":               "apbr-<policy-name>-<pod-namespace>-<pod-name>-<pod-ip>-<gw-ip>",
-}
-```
+**Ownership** (Static Routes): the static routes created by `createOrUpdateBFDStaticRoute` carry no external IDs. They are identified by their fields (`policy: src-ip`, pod IP prefix, gateway next hop, output port) and tracked in memory in the `ExternalGatewayRouteInfoCache`.
 
-**ExternalIDs Ownership** (Hybrid Policies):
+**Ownership** (Hybrid Policies): the hybrid route policy has no external IDs either; it is matched by priority and by the name of the per-node address set in its match. The address set is created from these DB IDs:
 ```go
-{
-    "k8s.ovn.org/owner-controller": "<controller-name>",
-    "k8s.ovn.org/owner-type":       "AddressSetHybridNodeRoute",
-    "k8s.ovn.org/node":             "<node-name>",
+func GetHybridRouteAddrSetDbIDs(nodeName, controller string) *libovsdbops.DbObjectIDs {
+    return libovsdbops.NewDbObjectIDs(libovsdbops.AddressSetHybridNodeRoute, controller,
+        map[libovsdbops.ExternalIDKey]string{
+            // there is only 1 address set of this type per node
+            libovsdbops.ObjectNameKey: nodeName,
+        })
 }
 ```
 
@@ -187,17 +183,18 @@ stateDiagram-v2
 #### Policy Reconciliation (`syncRoutePolicy`)
 
 ```go
-func (m *externalPolicyManager) syncRoutePolicy(policyName string) (gwIPs, error) {
+func (m *externalPolicyManager) syncRoutePolicy(policyName string) (sets.Set[string], error) {
+    gwIPs := sets.New[string]()
     return gwIPs, m.routePolicySyncCache.DoWithLock(policyName, func(policyName string) error {
         // STEP 1: Get updated policy from informer
-        updatedPolicyObj := m.routeLister.Get(policyName)
+        updatedPolicyObj, err = m.routeLister.Get(policyName)
 
         // STEP 2: Build updated policy config (or nil if deleted)
-        if IsNotFound || DeletionTimestamp {
+        if apierrors.IsNotFound(err) || !updatedPolicyObj.DeletionTimestamp.IsZero() {
             updatedPolicy = nil
-            deletePolicyRefObjects(policyName)
+            m.deletePolicyRefObjects(policyName)
         } else {
-            updatedPolicy = getPolicyConfigAndUpdatePolicyRefs(updatedPolicyObj)
+            updatedPolicy, err = m.getPolicyConfigAndUpdatePolicyRefs(updatedPolicyObj, true)
             // updatedPolicy contains:
             // - targetNamespacesWithPods: map[namespace]map[pod]*corev1.Pod
             // - staticGateways: GatewayInfoList (IP, BFD)
@@ -205,24 +202,33 @@ func (m *externalPolicyManager) syncRoutePolicy(policyName string) (gwIPs, error
         }
 
         // STEP 3: Get existing policy state from cache
-        existingPolicy := routePolicySyncCache.Load(policyName)
+        existingPolicy, found := m.routePolicySyncCache.Load(policyName)
         if !found {
+            if updatedPolicy == nil {
+                return nil  // nothing to do
+            }
             existingPolicy = newRoutePolicyState()
-            routePolicySyncCache.Store(policyName, existingPolicy)
+            m.routePolicySyncCache.Store(policyName, existingPolicy)
         }
         // existingPolicy contains:
         // - targetNamespaces: map[namespace]map[pod]*podInfo
         //   - podInfo: {StaticGateways, DynamicGateways} with applied status
 
         // STEP 4: Update policy (cleanup old, apply new)
-        updateRoutePolicy(existingPolicy, updatedPolicy)
+        err = m.updateRoutePolicy(existingPolicy, updatedPolicy)
 
         // STEP 5: Collect gateway IPs for status update
-        for _, static := range updatedPolicy.staticGateways.Elems() {
-            gwIPs.Insert(static.Gateways...)
-        }
-        for _, dynamic := range updatedPolicy.dynamicGateways.Elems() {
-            gwIPs.Insert(dynamic.Gateways...)
+        if updatedPolicy == nil {
+            // policy deleted: drop its state, gwIPs == nil signals deletion
+            m.routePolicySyncCache.Delete(policyName)
+            gwIPs = nil
+        } else {
+            for _, static := range updatedPolicy.staticGateways.Elems() {
+                insertSet(gwIPs, static.Gateways)
+            }
+            for _, dynamic := range updatedPolicy.dynamicGateways.Elems() {
+                insertSet(gwIPs, dynamic.Gateways)
+            }
         }
 
         return nil
@@ -233,76 +239,88 @@ func (m *externalPolicyManager) syncRoutePolicy(policyName string) (gwIPs, error
 #### Update Policy (`updateRoutePolicy`)
 
 ```go
-func (m *externalPolicyManager) updateRoutePolicy(existingPolicy, updatedPolicy) error {
+func (m *externalPolicyManager) updateRoutePolicy(existingPolicy *routePolicyState, updatedPolicy *routePolicyConfig) error {
     // PHASE 1: CLEANUP - Remove stale gateway routes
     for targetNamespace, targetPods := range existingPolicy.targetNamespaces {
         allGWIPsToDelete := sets.New[string]()
         allGWIPsToKeep := sets.New[string]()
 
-        // Don't delete IPs from legacy annotations (coexistence)
-        annotatedNamespaceGWIPs := calculateAnnotatedNamespaceGatewayIPsForNamespace(targetNamespace)
-        annotatedPodGWIPs := calculateAnnotatedPodGatewayIPsForNamespace(targetNamespace)
-        allGWIPsToKeep.Union(annotatedNamespaceGWIPs).Union(annotatedPodGWIPs)
-
         for podNamespacedName, existingPodConfig := range targetPods {
-            staticGWsToDelete := NewGatewayInfoList()
-            dynamicGWsToDelete := NewGatewayInfoList()
+            staticGWsToDelete := gateway_info.NewGatewayInfoList()
+            dynamicGWsToDelete := gateway_info.NewGatewayInfoList()
 
-            // Find gateways to delete
+            // Find gateways to delete; the others are added to allGWIPsToKeep
             for _, existingGW := range existingPodConfig.StaticGateways.Elems() {
-                if updatedPolicy == nil ||
-                   !updatedPolicy.staticGateways.Has(existingGW) ||
-                   updatedPolicy.targetNamespacesWithPods[targetNamespace][podNamespacedName] == nil {
-                    staticGWsToDelete.Insert(existingGW)
-                    allGWIPsToDelete.Insert(existingGW.Gateways...)
+                if updatedPolicy == nil || !updatedPolicy.staticGateways.Has(existingGW) ||
+                    updatedPolicy.targetNamespacesWithPods[targetNamespace][podNamespacedName] == nil {
+                    staticGWsToDelete.InsertOverwrite(existingGW)
+                    insertSet(gwIPsToDelete, existingGW.Gateways)
+                } else {
+                    insertSet(gwIPsToLeave, existingGW.Gateways)
                 }
             }
 
             // Similar for dynamic gateways...
 
-            // Delete routes (exclude annotated IPs)
-            ipsToDelete := allGWIPsToDelete.Difference(annotatedNamespaceGWIPs).Difference(annotatedPodGWIPs)
-            netClient.deleteGatewayIPs(podNamespacedName, ipsToDelete, allGWIPsToKeep)
-
-            // Update existing policy state
-            existingPodConfig.StaticGateways.Delete(staticGWsToDelete...)
-            existingPodConfig.DynamicGateways.Delete(dynamicGWsToDelete...)
+            if staticGWsToDelete.Len() > 0 || dynamicGWsToDelete.Len() > 0 {
+                // Delete routes. The NB client uses allGWIPsToDelete, the conntrack
+                // client (node side) uses allGWIPsToKeep as an allow list.
+                err := m.netClient.deleteGatewayIPs(podNamespacedName, allGWIPsToDelete, allGWIPsToKeep)
+                if err != nil {
+                    // mark as failed, deletion is retried next time
+                    existingPodConfig.StaticGateways.InsertOverwriteFailed(staticGWsToDelete.Elems()...)
+                    existingPodConfig.DynamicGateways.InsertOverwriteFailed(dynamicGWsToDelete.Elems()...)
+                    return err
+                }
+                // Update existing policy state
+                existingPodConfig.StaticGateways.Delete(staticGWsToDelete.Elems()...)
+                existingPodConfig.DynamicGateways.Delete(dynamicGWsToDelete.Elems()...)
+            }
+            // ... (pods and namespaces no longer targeted are removed from the state)
         }
     }
 
     // PHASE 2: APPLY - Create new gateway routes
     if updatedPolicy != nil {
         for updatedTargetNS, updatedTargetPod := range updatedPolicy.targetNamespacesWithPods {
+            // ... (get or create the namespace entry existingNs)
             for updatedPodNamespacedName, updatedPod := range updatedTargetPod {
-                existingTargetPodConfig := getOrCreatePodConfig(updatedPodNamespacedName)
+                // ... (get or create existingTargetPodConfig with newPodInfo())
 
-                // applyPodConfig will apply changes and update existingTargetPodConfig with status
-                applyPodConfig(updatedPod, existingTargetPodConfig, updatedPolicy)
+                // applyPodConfig will apply changes and update existingTargetPodConfig with the status
+                err := m.applyPodConfig(updatedPod, existingTargetPodConfig, updatedPolicy)
+                if err != nil {
+                    return err
+                }
             }
         }
     }
+    return nil
 }
 ```
 
 #### Apply Pod Config (`applyPodConfig`)
 
 ```go
-func (m *externalPolicyManager) applyPodConfig(pod, existingPodConfig, updatedPolicy) error {
+func (m *externalPolicyManager) applyPodConfig(pod *corev1.Pod, existingPodConfig *podInfo, updatedPolicy *routePolicyConfig) error {
     // Apply static gateways
-    gwsToAdd := NewGatewayInfoList()
+    gwsToAdd := gateway_info.NewGatewayInfoList()
     for _, newGW := range updatedPolicy.staticGateways.Elems() {
         if !existingPodConfig.StaticGateways.HasWithoutErr(newGW) {
-            gwsToAdd.Insert(newGW)
+            gwsToAdd.InsertOverwrite(newGW)
         }
     }
 
     if gwsToAdd.Len() > 0 {
-        applied, err := netClient.addGatewayIPs(pod, gwsToAdd)
-        if err {
-            existingPodConfig.StaticGateways.InsertOverwriteFailed(gwsToAdd...)
+        applied, err := m.netClient.addGatewayIPs(pod, gwsToAdd)
+        if !applied {
+            return nil  // pod skipped (completed, host network, no IPs yet)
+        }
+        if err != nil {
+            existingPodConfig.StaticGateways.InsertOverwriteFailed(gwsToAdd.Elems()...)
             return err
         }
-        existingPodConfig.StaticGateways.InsertOverwrite(gwsToAdd...)
+        existingPodConfig.StaticGateways.InsertOverwrite(gwsToAdd.Elems()...)
     }
 
     // Apply dynamic gateways (same pattern)
@@ -315,68 +333,79 @@ func (m *externalPolicyManager) applyPodConfig(pod, existingPodConfig, updatedPo
 #### Add Gateway IPs (`addGatewayIPs`)
 
 ```go
-func (nb *northBoundClient) addGatewayIPs(pod, egress) (applied bool, error) {
+func (nb *northBoundClient) addGatewayIPs(pod *corev1.Pod, egress *gateway_info.GatewayInfoList) (bool, error) {
     // Skip completed or host-network pods
     if util.PodCompleted(pod) || util.PodWantsHostNetwork(pod) {
         return false, nil
     }
 
     // Validate pod has IPs
-    podIPs := []net.IPNet{}
+    podIPs := make([]*net.IPNet, 0)
     for _, podIP := range pod.Status.PodIPs {
-        podIPs = append(podIPs, podIP)
+        // ... (parse podIP.IP into a full-mask *net.IPNet and append it)
     }
     if len(podIPs) == 0 {
         return false, nil  // Pending pod without IP yet
     }
 
-    // Delete per-pod SNAT if DisableSNATMultipleGWs is true
-    if config.DisableSNATMultipleGWs {
-        deletePodSNAT(pod.Spec.NodeName, gwRouterName, extIPs=[], podIPs)
+    // Delete per-pod SNAT if DisableSNATMultipleGWs is true (errors are only logged)
+    if config.Gateway.DisableSNATMultipleGWs {
+        nb.deletePodSNAT(pod.Spec.NodeName, util.GetGatewayRouterFromNode(pod.Spec.NodeName), []*net.IPNet{}, podIPs)
     }
 
     // Add gateway routes for each pod IP × gateway IP
-    return true, addGWRoutesForPod(egress.Elems(), podIPs, podNsName, pod.Spec.NodeName, gwRouterName)
+    podNsName := ktypes.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}
+    return true, nb.addGWRoutesForPod(egress.Elems(), podIPs, podNsName, pod.Spec.NodeName, util.GetGatewayRouterFromNode(pod.Spec.NodeName))
 }
 ```
 
 #### Add Gateway Routes (`addGWRoutesForPod`)
 
 ```go
-func (nb *northBoundClient) addGWRoutesForPod(gateways, podIfAddrs, podNsName, node, gr) error {
-    // Check pod is in local zone
-    local := isPodInLocalZone(pod)
-    if !local {
+func (nb *northBoundClient) addGWRoutesForPod(gateways []*gateway_info.GatewayInfo, podIfAddrs []*net.IPNet, podNsName ktypes.NamespacedName, node, gr string) error {
+    // Check pod is on this controller's node
+    pod, err := nb.podLister.Pods(podNsName.Namespace).Get(podNsName.Name)
+    // ...
+    if !nb.isLocalPod(pod) {
         return nil  // Skip remote pods
     }
 
+    routesAdded := 0
     // Get output port for static routes
-    portPrefix := extSwitchPrefix(node)  // e.g., "ext_<node>"
-    port := portPrefix + types.GWRouterToExtSwitchPrefix + gr  // e.g., "ext_node1-rtoe-GR_node1"
+    portPrefix, err := nb.extSwitchPrefix(node)  // empty unless a second bridge is configured
+    // ...
+    port := portPrefix + types.GWRouterToExtSwitchPrefix + gr  // e.g., "rtoe-GR_node1"
 
-    return externalGatewayRouteInfo.CreateOrLoad(podNsName, func(routeInfo) error {
+    return nb.externalGatewayRouteInfo.CreateOrLoad(podNsName, func(routeInfo *RouteInfo) error {
         for _, podIPNet := range podIfAddrs {
             for _, gateway := range gateways {
-                // Match IP families
-                gws := MatchAllIPStringFamily(IsIPv6(podIPNet.IP), gateway.Gateways)
+                // Match IP families (gateways of the other family are skipped)
+                gws, err := util.MatchAllIPStringFamily(utilnet.IsIPv6(podIPNet.IP), gateway.Gateways.UnsortedList())
+                // ...
 
                 podIP := podIPNet.IP.String()
                 for _, gw := range gws {
                     // Skip if route already exists
-                    if routeInfo.PodExternalRoutes[podIP][gw] == gr {
+                    if foundGR, ok := routeInfo.PodExternalRoutes[podIP][gw]; ok && foundGR == gr {
+                        routesAdded++
                         continue
                     }
 
                     // Create static route with optional BFD
-                    mask := GetIPFullMaskString(podIP)
-                    createOrUpdateBFDStaticRoute(gateway.BFDEnabled, gw, podIP, gr, port, mask)
+                    mask := util.GetIPFullMaskString(podIP)
+                    if err := nb.createOrUpdateBFDStaticRoute(gateway.BFDEnabled, gw, podIP, gr, port, mask); err != nil {
+                        return err
+                    }
 
                     // Track route in cache
                     routeInfo.PodExternalRoutes[podIP][gw] = gr
+                    routesAdded++
 
                     // Create hybrid route policy on first route
                     if len(routeInfo.PodExternalRoutes[podIP]) == 1 {
-                        addHybridRoutePolicyForPod(podIPNet.IP, node)
+                        if err := nb.addHybridRoutePolicyForPod(podIPNet.IP, node); err != nil {
+                            return err
+                        }
                     }
                 }
             }
@@ -394,17 +423,17 @@ func (nb *northBoundClient) addGWRoutesForPod(gateways, podIfAddrs, podNsName, n
 #### Namespace Reconciliation (`syncNamespace`)
 
 ```go
-func (m *externalPolicyManager) syncNamespace(namespace, routeQueue) error {
+func (m *externalPolicyManager) syncNamespace(namespace *corev1.Namespace, routeQueue workqueue.TypedRateLimitingInterface[string]) error {
     // STEP 1: Find policies affected by namespace change
-    policyNames := getPoliciesForNamespaceChange(namespace)
+    policyKeys, err := m.getPoliciesForNamespaceChange(namespace)
     // This returns policies that:
     // 1. Currently select this namespace (from.namespaceSelector matches)
     // 2. Previously selected this namespace (cached in policyReferencedObjects)
     // 3. Have dynamic gateways in this namespace (dynamicHops.namespaceSelector matches)
 
     // STEP 2: Requeue all affected policies
-    for _, policyName := range policyNames {
-        routeQueue.Add(policyName)
+    for policyKey := range policyKeys {
+        routeQueue.Add(policyKey)
     }
 
     return nil
@@ -414,9 +443,9 @@ func (m *externalPolicyManager) syncNamespace(namespace, routeQueue) error {
 #### Pod Reconciliation (`syncPod`)
 
 ```go
-func (m *externalPolicyManager) syncPod(pod, routeQueue) error {
+func (m *externalPolicyManager) syncPod(pod *corev1.Pod, routeQueue workqueue.TypedRateLimitingInterface[string]) error {
     // STEP 1: Find policies affected by pod change
-    policyNames := getPoliciesForPodChange(pod)
+    policyKeys, err := m.getPoliciesForPodChange(pod)
     // This returns policies that:
     // 1. Currently select this pod's namespace (target namespace)
     // 2. Previously selected this pod's namespace (cached)
@@ -424,7 +453,7 @@ func (m *externalPolicyManager) syncPod(pod, routeQueue) error {
     // 4. Previously selected this pod as gateway (cached in dynamicGWPods)
 
     // STEP 2: Requeue all affected policies
-    for _, policyName := range policyNames {
+    for policyName := range policyKeys {
         routeQueue.Add(policyName)
     }
 
@@ -437,9 +466,11 @@ func (m *externalPolicyManager) syncPod(pod, routeQueue) error {
 **Three Independent Work Queues**:
 ```go
 type externalPolicyManager struct {
-    routeQueue     workqueue.RateLimitingInterface[string]           // Policy reconciliation
-    podQueue       workqueue.RateLimitingInterface[*corev1.Pod]      // Pod changes
-    namespaceQueue workqueue.RateLimitingInterface[*corev1.Namespace] // Namespace changes
+    // ...
+    routeQueue     workqueue.TypedRateLimitingInterface[string]            // Policy reconciliation
+    podQueue       workqueue.TypedRateLimitingInterface[*corev1.Pod]       // Pod changes
+    namespaceQueue workqueue.TypedRateLimitingInterface[*corev1.Namespace] // Namespace changes
+    // ...
 }
 ```
 
@@ -487,10 +518,13 @@ policyReferencedObjectsLock.Unlock()
 
 **Status Tracking**:
 ```go
-type GatewayInfoList struct {
-    // Each gateway tracked with applied status
-    // If error during apply: marked as "failed"
-    // Next reconciliation will retry failed gateways
+// go-controller/pkg/ovn/controller/apbroute/gateway_info/gateway_info.go
+type GatewayInfo struct {
+    Gateways      sets.Set[string]
+    BFDEnabled    bool
+    // Set when an add or delete of this gateway failed;
+    // the next reconciliation retries failed gateways
+    failedToApply bool
 }
 ```
 
@@ -498,20 +532,14 @@ type GatewayInfoList struct {
 ```go
 if err != nil {
     // Mark gateways as failed
-    existingPodConfig.StaticGateways.InsertOverwriteFailed(gwsToAdd...)
+    existingPodConfig.StaticGateways.InsertOverwriteFailed(gwsToAdd.Elems()...)
     return err  // Will retry
 }
 // On success, mark as successfully applied
-existingPodConfig.StaticGateways.InsertOverwrite(gwsToAdd...)
+existingPodConfig.StaticGateways.InsertOverwrite(gwsToAdd.Elems()...)
 ```
 
-**Annotation Coexistence**:
-```go
-// Don't delete gateway IPs that are also in annotations
-annotatedGWIPs := calculateAnnotatedNamespaceGatewayIPsForNamespace(ns)
-ipsToDelete := policyGWIPs.Difference(annotatedGWIPs)
-// Only delete IPs unique to policy
-```
+**Annotation Coexistence**: the policy code itself does not look at the legacy annotations when deleting gateway IPs. The annotation-based code path calls `GetDynamicGatewayIPsForTargetNamespace` and `GetStaticGatewayIPsForTargetNamespace` on the `ExternalGatewayMasterController` to learn which gateway IPs a policy provides for a namespace, and keeps those.
 
 ---
 
@@ -2449,3 +2477,5 @@ status:
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-17 | Documentation Team | Initial APB Route Master Controller documentation |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

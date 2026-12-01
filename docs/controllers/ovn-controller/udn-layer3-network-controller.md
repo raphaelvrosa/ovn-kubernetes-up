@@ -31,9 +31,10 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 - k8s.cni.cncf.io/v1 (NetworkAttachmentDefinition)
 
 **Source Files**:
-- Primary: `go-controller/pkg/ovn/layer3_user_defined_network_controller.go:1-1213`
-- Base Implementation: `go-controller/pkg/ovn/base_network_controller_user_defined.go:1-1052`
-- Controller Manager: `go-controller/pkg/controllermanager/controller_manager.go:84-85`
+- Primary: `go-controller/pkg/ovn/layer3_user_defined_network_controller.go`
+- Base Implementation: `go-controller/pkg/ovn/base_network_controller_user_defined.go`
+- Controller Manager: `go-controller/pkg/controllermanager/controller_manager.go` (`NewNetworkController`)
+- Shared Node Controller: `go-controller/pkg/controllers/node/node_controller.go` (`NodeController`, `NodeHandler`)
 
 **Metrics Endpoint**: `:9108/metrics`
 
@@ -159,7 +160,7 @@ Resources monitored by this controller:
 - **Nodes**
   - Purpose: Create per-node switches, gateway routers, cluster router connections
   - Events: Add, Update, Delete
-  - Handler: `Layer3UserDefinedNetworkControllerEventHandler.AddResource`
+  - Handler: `Layer3UserDefinedNetworkController.ReconcileNode`, called by the shared `NodeController` (`go-controller/pkg/controllers/node/node_controller.go`) after the controller registers itself with `RegisterNodeHandler()`
   - Reconciliation: Node switch, GR, cluster router port, management port, join switch port
 
 - **Pods**
@@ -256,39 +257,64 @@ OVN Northbound Database resources (key differences from Layer2):
 **Layer3-Specific Node Add**:
 
 ```go
-func (oc *Layer3UserDefinedNetworkController) addUpdateLocalNodeEvent(node *corev1.Node, nSyncs *nodeSyncs) error {
-    // 1. Allocate node subnet
-    hostSubnets, err := oc.allocateNodeSubnets(node)
-    
-    // 2. Create node switch with node-specific subnet
-    nodeSwitch, err := oc.addNodeSwitch(node, hostSubnets)
-    
-    // 3. Create logical router port from cluster router to node switch
-    err = oc.syncNodeClusterRouterPort(node, hostSubnets)
-    
-    // 4. Add route to cluster router for node subnet
-    err = oc.addNodeRoute(node, hostSubnets)
-    
-    // 5. Create gateway router for node
-    if nSyncs.syncGw {
-        err = oc.syncGatewayLogicalNetwork(node, hostSubnets)
+func (oc *Layer3UserDefinedNetworkController) addUpdateLocalNodeEvent(_ context.Context, node *corev1.Node, nSyncs *nodeSyncs) error {
+    // Nodes without a host subnet only get a "no host subnet" entry in the
+    // logical switch manager; nothing is synced when no nSyncs flag is set.
+
+    // Advertisement state is read once so every SNAT/isolation decision agrees.
+    isUDNAdvertised := util.IsPodNetworkAdvertisedAtNode(oc, node.Name)
+
+    // (no-overlay transport with outbound SNAT only) sync the SNAT exemption
+    // address set before any SNAT referencing it is created.
+
+    // 1. Parse the node subnet annotation and create the node switch
+    if nSyncs.syncNode {
+        hostSubnets, err = oc.addNode(node, isUDNAdvertised)
+        // on error: mark all per-node sync maps as failed and return
     }
-    
-    // 6. Create management port (primary UDNs)
-    if nSyncs.syncMgmtPort {
-        err = oc.syncNodeManagementPort(node, hostSubnets)
+
+    // 2. Create logical router port from cluster router to node switch
+    if nSyncs.syncClusterRouterPort {
+        err = oc.syncNodeClusterRouterPort(node, hostSubnets)
     }
-    
-    // 7. Sync zone interconnect
-    err = oc.syncZoneIC(node)
+
+    // 3. Create management port (primary UDNs)
+    if util.IsNetworkSegmentationSupportEnabled() && oc.IsPrimaryNetwork() && nSyncs.syncMgmtPort {
+        hostSubnets, err := util.ParseNodeHostSubnetAnnotation(node, oc.GetNetworkName())
+        _, err = oc.syncNodeManagementPort(node, oc.GetNetworkScopedSwitchName(node.Name),
+            oc.GetNetworkScopedClusterRouterName(), hostSubnets)
+    }
+
+    // 4. Create logical ports for pods already on a newly added node
+    if nSyncs.syncNode {
+        errs = append(errs, oc.addAllPodsOnNode(node.Name)...)
+    }
+
+    // 5. Create/sync the gateway router for the node (primary UDNs)
+    if util.IsNetworkSegmentationSupportEnabled() && oc.IsPrimaryNetwork() && nSyncs.syncGw {
+        gwManager := oc.gatewayManagerForNode(node.Name)
+        oc.gatewayManagers.Store(node.Name, gwManager)
+        gwConfig, err := oc.nodeGatewayConfig(node, isUDNAdvertised)
+        err = gwManager.SyncGateway(node, gwConfig)
+        // pods on the node are added again after a gateway sync
+    }
+
+    // 6. Sync zone interconnect
+    if oc.hasInterconnectTransport() && nSyncs.syncZoneIC {
+        err = oc.zoneICHandler.AddLocalZoneNode(node)
+    }
+
+    // 7. EgressIP reroute policies for the node (primary UDNs, nSyncs.syncReroute)
+    // ...
 }
 ```
 
+Each step that fails records the node in a per-step `sync.Map` (`addNodeFailed`, `nodeClusterRouterPortFailed`, `mgmtPortFailed`, `gatewaysFailed`, `syncZoneICFailed`) so that `ReconcileNode` retries only that step on the next pass.
+
 **Key Differences from Layer2**:
-- Allocates node-specific subnet (not cluster-wide pool)
+- Uses the node-specific subnet from the node's subnet annotation (allocated by cluster manager), not a cluster-wide pool
 - Creates node switch (not adding to cluster switch)
 - Creates cluster router port for this node
-- Adds routing table entry to cluster router
 
 #### Pod Reconciliation
 
@@ -339,26 +365,26 @@ if util.IsNetworkSegmentationSupportEnabled() && oc.IsPrimaryNetwork() {
 Created by `ControllerManager.NewNetworkController()` when topology is Layer3:
 
 ```go
-// go-controller/pkg/controllermanager/controller_manager.go:84-85
+// go-controller/pkg/controllermanager/controller_manager.go (NewNetworkController)
 case ovntypes.Layer3Topology:
-    return ovn.NewLayer3UserDefinedNetworkController(
-        cnci,
-        nInfo,
-        cm.networkManager.Interface(),
-        cm.routeImportManager,
-        cm.eIPController,
-        cm.portCache,
-    )
+    oc, err := ovn.NewLayer3UserDefinedNetworkController(cnci, nInfo, cm.networkManager.Interface(), cm.routeImportManager,
+        cm.eIPController, cm.portCache, cm.addressSetManager, cm.nodeController, cm.serviceController)
+    if err != nil {
+        return nil, err
+    }
+    return oc, nil
 ```
 
 **Constructor** (`NewLayer3UserDefinedNetworkController`):
 
 1. Create address set factory (IPv4/IPv6)
 2. Create logical switch manager (per-node switches)
-3. Initialize base controller structs
+3. Initialize base controller structs, reusing the shared `PortCache`, `AddressSetManager` and the node annotation cache of the shared `NodeController`
 4. Initialize gateway topology factory
-5. Initialize retry frameworks (nodes, pods, policies)
-6. Store cluster router LRP to join switch IPs (for primary UDNs)
+5. Create the zone interconnect handler
+6. Keep a reference to the shared services controller (primary UDNs with network segmentation enabled)
+7. Create the pod annotation allocator (when this controller allocates pod annotations)
+8. Initialize retry frameworks (pods; namespaces and network policies for primary UDNs; namespaces and multi-network policies when multi-network policy is enabled). Nodes are not handled through a retry framework.
 
 ### Execution
 
@@ -366,13 +392,19 @@ case ovntypes.Layer3Topology:
 
 ```go
 func (oc *Layer3UserDefinedNetworkController) Start(ctx context.Context) error {
-    klog.Infof("Starting controller for UDN %s", oc.GetNetworkName())
-    
-    if err := oc.init(); err != nil {
+    klog.Infof("Start %s UDN controller for network %s", oc.TopologyType(), oc.GetNetworkName())
+    if err := oc.init(ctx); err != nil {
         return err
     }
-    
-    return oc.run()
+    if err := oc.RegisterNodeHandler(); err != nil {
+        return err
+    }
+    if err := oc.run(ctx); err != nil {
+        oc.DeregisterServiceNetwork()
+        oc.DeregisterNodeHandler()
+        return err
+    }
+    return nil
 }
 ```
 
@@ -392,7 +424,7 @@ func (oc *Layer3UserDefinedNetworkController) Start(ctx context.Context) error {
    - Routes: Initially empty, added per node
 
 4. **Create Join Switch** (primary UDNs only)
-   - Condition: `IsNetworkSegmentationEnabled() && IsPrimaryNetwork()`
+   - Condition: `util.IsNetworkSegmentationSupportEnabled() && oc.IsPrimaryNetwork()`
    - Connects cluster router to gateway routers
    - Similar to default network join switch
 
@@ -407,16 +439,21 @@ func (oc *Layer3UserDefinedNetworkController) Start(ctx context.Context) error {
    - Cluster, switch, router LB groups
    - Attached as nodes added
 
+8. **Ensure no-overlay SNAT exemption address set**
+   - Only when the network uses no-overlay transport with outbound SNAT enabled
+
+**Node registration** (`oc.RegisterNodeHandler()`): registers the controller with the shared `NodeController`, which then calls `ReconcileNode` for every node.
+
 **Run Phase** (`oc.run()`):
 
-1. Call `BaseUserDefinedNetworkController.run()`
-   - Start retry frameworks
-   - Start event handlers
-   - Initialize workers
-
-2. **No service controller** for Layer3 UDNs
-   - Layer3 UDNs don't currently support service load balancing
-   - **Known Limitation**: Service controller support is planned for a future release
+1. `WatchNamespaces()`
+2. `waitForLocalZoneNodeLogicalSwitches()` - wait until the local zone node switches exist
+3. `RegisterServiceNetwork(true)` when `oc.svcController != nil` (primary UDNs with network segmentation enabled). The network is registered with the shared services controller with a repair pass, LB groups when available, and LB templates disabled.
+4. `WatchPods()`
+5. Enqueue the network on the EgressIP controller (`enqueueEgressIPNetwork`)
+6. `WatchMultiNetworkPolicy()` (secondary networks with multi-network policy enabled) or `WatchNetworkPolicy()` (primary UDNs)
+7. Add the network to the route import manager
+8. Start the NetworkQoS controller (if `EnableNetworkQoS`)
 
 ### Termination
 
@@ -424,47 +461,76 @@ func (oc *Layer3UserDefinedNetworkController) Start(ctx context.Context) error {
 
 ```go
 func (oc *Layer3UserDefinedNetworkController) Stop() {
-    klog.Infof("Stopping controller for UDN %s", oc.GetNetworkName())
-    oc.BaseUserDefinedNetworkController.stop()
+    // returns early if oc.stopChan is already nil
+    klog.Infof("Stop %s UDN controller of network %s", oc.TopologyType(), oc.GetNetworkName())
+    oc.unregisterEgressIPNetwork()
+    oc.DeregisterServiceNetwork()
+    oc.DeregisterNodeHandler()
+    close(oc.stopChan)
+    oc.stopChan = nil
+    oc.cancelableCtx.Cancel()
+    oc.wg.Wait()
+
+    // remove policy, multi-network policy, pod and namespace handlers
+    // from the watch factory, and forget the network in the route import manager
+    // ...
 }
 ```
 
 **Stop Sequence**:
-1. Close stop channel
-2. Cancel context
-3. Wait for all workers
-4. Stop retry frameworks
+1. Unregister from the EgressIP controller, the shared services controller and the shared node controller
+2. Close stop channel
+3. Cancel context
+4. Wait for all workers
+5. Remove the watch factory handlers and forget the network in the route import manager
 
 #### Cleanup Phase
 
 ```go
-func (oc *Layer3UserDefinedNetworkController) Cleanup() error {
-    // Call base cleanup
-    if err := oc.BaseUserDefinedNetworkController.cleanup(); err != nil {
-        return err
+func (oc *Layer3UserDefinedNetworkController) Cleanup(_ context.Context) error {
+    netName := oc.GetNetworkName()
+    oc.unregisterEgressIPNetwork()
+
+    // Cleanup-only (dummy) controller for a stale primary UDN: discover
+    // and delete gateway routers from the NB DB.
+    if oc.IsPrimaryNetwork() && oc.GetNetworkID() == types.InvalidID {
+        err = cleanupGatewayRoutersForNetworkFromDB(oc.nbClient, oc.GetNetInfo(),
+            oc.GetNetworkScopedClusterRouterName(), oc.GetNetworkScopedJoinSwitchName())
     }
-    
+
+    // Build ops deleting every logical switch owned by the network
+    ops, err = libovsdbops.DeleteLogicalSwitchesWithPredicateOps(oc.nbClient, ops, /* network external ID == netName */)
+
     // Cleanup gateway managers
     oc.gatewayManagers.Range(func(nodeName, value any) bool {
-        gwManager.Cleanup()
+        // value.(*GatewayManager).Cleanup(), errors are logged
         return true
     })
-    
+
+    // Build ops deleting every logical router, policy entity and QoS row owned by the network
+    ops, err = libovsdbops.DeleteLogicalRoutersWithPredicateOps(oc.nbClient, ops, /* network external ID == netName */)
+    ops, err = cleanupPolicyLogicalEntities(oc.nbClient, ops, oc.controllerName)
+    ops, err = libovsdbops.DeleteQoSesWithPredicateOps(oc.nbClient, ops, /* network external ID == netName */)
+    _, err = libovsdbops.TransactAndCheck(oc.nbClient, ops)
+
+    // Address sets, EgressIP address set, interconnect transit switch,
+    // load balancers, load balancer groups, no-overlay SNAT exemption address set
+    // ...
     return nil
 }
 ```
 
 **Cleanup Sequence**:
-1. Delete all logical switch ports (per node switch)
-2. Delete all node switches
-3. Delete all cluster router ports
-4. Delete cluster router routing table entries
-5. Delete cluster router
-6. Delete join switch (if exists)
-7. Delete gateway routers (per node)
-8. Delete port groups and ACLs
-9. Delete address sets
-10. Delete load balancer groups
+1. Unregister the network from the EgressIP controller
+2. For a cleanup-only controller of a stale primary UDN, delete gateway routers discovered in the NB DB
+3. Delete all logical switches of the network (their ports, including pod and management ports, are removed with them)
+4. Clean up the per-node gateway managers (gateway routers)
+5. Delete all logical routers of the network (cluster router and its ports/routes)
+6. Delete port groups and ACLs (`cleanupPolicyLogicalEntities`) and QoS rows
+7. Delete address sets (`AddressSetManager.CleanupForController`) and the EgressIP served-pods address set
+8. Clean up the zone interconnect transit switch (`zoneICHandler.Cleanup`)
+9. Delete load balancers owned by the network and the load balancer groups
+10. Delete the no-overlay SNAT exemption address set
 
 ---
 
@@ -805,3 +871,5 @@ Layer3 UDN controller integration coverage:
 **Document Version**: 1.0.0  
 **Last Validated**: 2026-04-29  
 **Source Code Version**: main branch
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

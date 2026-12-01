@@ -52,7 +52,7 @@ Defines which networks to connect and how.
 ```go
 type ClusterNetworkConnectSpec struct {
     // Network selectors to match UDNs/CUDNs
-    // Required: yes
+    // Required: yes (1-5 entries, at most one per networkSelectionType)
     NetworkSelectors types.NetworkSelectors `json:"networkSelectors"`
 
     // Connect subnets for interconnection
@@ -70,9 +70,9 @@ type ClusterNetworkConnectSpec struct {
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `networkSelectors` | `NetworkSelectors` | Yes | Selects which UDNs/CUDNs to connect. Can match ClusterUserDefinedNetworks or PrimaryUserDefinedNetworks. |
+| `networkSelectors` | `NetworkSelectors` | Yes | Selects which UDNs/CUDNs to connect. Only the `ClusterUserDefinedNetworks` and `PrimaryUserDefinedNetworks` selection types are accepted. The list is keyed by `networkSelectionType`, so it can hold at most one entry of each type. |
 | `connectSubnets` | `[]ConnectSubnet` | Yes | CIDR ranges for interconnection infrastructure. 1 for single-stack, 2 for dual-stack. **Immutable**. |
-| `connectivity` | `[]ConnectivityType` | Yes | Enabled connectivity: `"PodNetwork"` (pod-to-pod) and/or `"ClusterIPServiceNetwork"` (ClusterIP services). |
+| `connectivity` | `[]ConnectivityType` | Yes | Enabled connectivity: `"PodNetwork"` (pod-to-pod) and/or `"ServiceNetwork"` (ClusterIP services). |
 
 ### ConnectSubnet
 
@@ -82,7 +82,8 @@ Defines the subnet used for network interconnection.
 type ConnectSubnet struct {
     // CIDR for the connect subnet
     // Required: yes
-    CIDR string `json:"cidr"`
+    // Max length: 43
+    CIDR CIDR `json:"cidr"`
 
     // Prefix length per connected network
     // Required: yes
@@ -95,8 +96,8 @@ type ConnectSubnet struct {
 
 | Field | Type | Range | Description |
 |-------|------|-------|-------------|
-| `cidr` | `string` | `/16` max | CIDR range for connect subnet (e.g., `"192.168.0.0/16"`). Must be valid network address (host bits zero). Max `/16` due to OVN 32K tunnel key limit. |
-| `networkPrefix` | `int32` | 1-127 | Prefix length for each connected network's slice. Must be > CIDR prefix. Each Layer3 network gets /`networkPrefix` subnet. |
+| `cidr` | `CIDR` (string) | max length 43 | CIDR range for connect subnet (e.g., `"192.168.0.0/16"`). Must be valid network address (host bits zero). A range larger than `/16` is accepted by the schema but cannot be fully used because of the OVN 32K tunnel key limit per router. |
+| `networkPrefix` | `int32` | 1-127 | Prefix length for each connected network's slice. Must be > CIDR prefix and < 32 for an IPv4 CIDR. Each Layer3 network gets /`networkPrefix` subnet. |
 
 **Capacity Planning**:
 - **Layer3 networks**: Each gets a /`networkPrefix` subnet
@@ -125,7 +126,7 @@ const (
     PodNetwork ConnectivityType = "PodNetwork"
 
     // ClusterIP service access
-    ClusterIPServiceNetwork ConnectivityType = "ClusterIPServiceNetwork"
+    ServiceNetwork ConnectivityType = "ServiceNetwork"
 )
 ```
 
@@ -134,7 +135,7 @@ const (
 | Value | Description |
 |-------|-------------|
 | `PodNetwork` | Enables direct pod-to-pod communication across connected networks. Pods can reach each other using UDN IPs. |
-| `ClusterIPServiceNetwork` | Enables ClusterIP service access across connected networks. Pods can access services in other connected networks using ClusterIP. |
+| `ServiceNetwork` | Enables ClusterIP service access across connected networks. Pods can access services in other connected networks using ClusterIP. |
 
 **Note**: Both can be enabled simultaneously.
 
@@ -144,7 +145,7 @@ Reports the observed state (read-only).
 
 ```go
 type ClusterNetworkConnectStatus struct {
-    // Overall status: "Success" or "Failure"
+    // Overall status: "Success" or "Failure" (enum)
     Status StatusType `json:"status,omitempty"`
 
     // Detailed status conditions
@@ -152,14 +153,18 @@ type ClusterNetworkConnectStatus struct {
 }
 ```
 
-**Status Values**:
+**Status Values** (`status.status` enum):
 - `Success`: ClusterNetworkConnect successfully applied
 - `Failure`: ClusterNetworkConnect failed (check `conditions`)
 
+**Note**: The cluster manager controller currently writes only `status.conditions`; it does not populate `status.status`, so rely on the `Accepted` condition.
+
 **Condition Types**:
-- `NetworksReady`: All selected networks are ready
-- `RoutesInstalled`: Routes successfully installed between networks
-- `SubnetsAllocated`: Connect subnets successfully allocated
+
+| Type | Status | Reason | Meaning |
+|------|--------|--------|---------|
+| `Accepted` | `True` | `ResourceAllocationSucceeded` | Validation passed and connect subnets/tunnel keys were allocated. |
+| `Accepted` | `False` | `ResourceAllocationFailed` | Validation or allocation failed (for example a `connectSubnets` overlap); the message carries the error. |
 
 ---
 
@@ -177,13 +182,14 @@ metadata:
 spec:
   networkSelectors:
   - networkSelectionType: PrimaryUserDefinedNetworks
-    namespaceSelector:
-      matchLabels:
-        tenant: tenant-a
-  - networkSelectionType: PrimaryUserDefinedNetworks
-    namespaceSelector:
-      matchLabels:
-        tenant: tenant-b
+    primaryUserDefinedNetworkSelector:
+      namespaceSelector:
+        matchExpressions:
+        - key: tenant
+          operator: In
+          values:
+          - tenant-a
+          - tenant-b
 
   connectSubnets:
   - cidr: 192.168.0.0/16
@@ -194,7 +200,7 @@ spec:
 ```
 
 **Expected Behavior**:
-- Pods in `tenant-a` UDN can reach pods in `tenant-b` UDN via net1
+- Pods in `tenant-a` UDN can reach pods in `tenant-b` UDN over their primary UDN interface
 - Direct pod-to-pod communication using UDN IPs (e.g., 172.16.0.5 → 172.17.0.10)
 - Connect subnet `192.168.0.0/16` provides interconnection infrastructure
 - Each network gets a /24 slice from connect subnet
@@ -202,14 +208,14 @@ spec:
 **Before Network Connect**:
 ```bash
 # From tenant-a pod
-kubectl exec -n tenant-a pod-a -- ping -I net1 172.17.0.5
+kubectl exec -n tenant-a pod-a -- ping 172.17.0.5
 # Timeout (no route)
 ```
 
 **After Network Connect**:
 ```bash
 # From tenant-a pod
-kubectl exec -n tenant-a pod-a -- ping -I net1 172.17.0.5
+kubectl exec -n tenant-a pod-a -- ping 172.17.0.5
 # Success! ✅
 ```
 
@@ -226,14 +232,16 @@ metadata:
   name: tenant-a-to-shared-services
 spec:
   networkSelectors:
+  # One entry per networkSelectionType: select both namespaces with one selector
   - networkSelectionType: PrimaryUserDefinedNetworks
-    namespaceSelector:
-      matchLabels:
-        tenant: tenant-a
-  - networkSelectionType: PrimaryUserDefinedNetworks
-    namespaceSelector:
-      matchLabels:
-        role: shared-services
+    primaryUserDefinedNetworkSelector:
+      namespaceSelector:
+        matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values:
+          - tenant-a
+          - shared-services
 
   connectSubnets:
   - cidr: 192.168.0.0/16
@@ -241,7 +249,7 @@ spec:
 
   connectivity:
   - PodNetwork
-  - ClusterIPServiceNetwork
+  - ServiceNetwork
 ```
 
 **Expected Behavior**:
@@ -270,19 +278,20 @@ metadata:
 spec:
   networkSelectors:
   - networkSelectionType: PrimaryUserDefinedNetworks
-    namespaceSelector:
-      matchLabels:
-        tenant: tenant-a
-  - networkSelectionType: PrimaryUserDefinedNetworks
-    namespaceSelector:
-      matchLabels:
-        role: shared-services
+    primaryUserDefinedNetworkSelector:
+      namespaceSelector:
+        matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values:
+          - tenant-a
+          - shared-services
   connectSubnets:
   - cidr: 192.168.0.0/16
     networkPrefix: 24
   connectivity:
   - PodNetwork
-  - ClusterIPServiceNetwork
+  - ServiceNetwork
 ---
 # Connect tenant-b to shared-services
 apiVersion: k8s.ovn.org/v1
@@ -292,19 +301,20 @@ metadata:
 spec:
   networkSelectors:
   - networkSelectionType: PrimaryUserDefinedNetworks
-    namespaceSelector:
-      matchLabels:
-        tenant: tenant-b
-  - networkSelectionType: PrimaryUserDefinedNetworks
-    namespaceSelector:
-      matchLabels:
-        role: shared-services
+    primaryUserDefinedNetworkSelector:
+      namespaceSelector:
+        matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values:
+          - tenant-b
+          - shared-services
   connectSubnets:
   - cidr: 192.169.0.0/16
     networkPrefix: 24
   connectivity:
   - PodNetwork
-  - ClusterIPServiceNetwork
+  - ServiceNetwork
 ```
 
 **Topology**:
@@ -334,19 +344,20 @@ metadata:
 spec:
   networkSelectors:
   - networkSelectionType: PrimaryUserDefinedNetworks
-    namespaceSelector:
-      matchLabels:
-        tier: frontend
-  - networkSelectionType: PrimaryUserDefinedNetworks
-    namespaceSelector:
-      matchLabels:
-        tier: backend
+    primaryUserDefinedNetworkSelector:
+      namespaceSelector:
+        matchExpressions:
+        - key: tier
+          operator: In
+          values:
+          - frontend
+          - backend
 
   connectSubnets:
   - cidr: 192.168.0.0/16
-    networkPrefix: 24  # IPv4: /24 per network
+    networkPrefix: 24  # IPv4: /24 per network (8 host bits)
   - cidr: fd00:c0a8::/32
-    networkPrefix: 56  # IPv6: /56 per network
+    networkPrefix: 120 # IPv6: /120 per network (8 host bits)
 
   connectivity:
   - PodNetwork
@@ -384,13 +395,10 @@ metadata:
 spec:
   networkSelectors:
   - networkSelectionType: ClusterUserDefinedNetworks
-    networkSelector:
-      matchLabels:
-        environment: production
-  - networkSelectionType: ClusterUserDefinedNetworks
-    networkSelector:
-      matchLabels:
-        role: monitoring
+    clusterUserDefinedNetworkSelector:
+      networkSelector:
+        matchLabels:
+          connect-group: production-monitoring
 
   connectSubnets:
   - cidr: 192.170.0.0/16
@@ -398,11 +406,11 @@ spec:
 
   connectivity:
   - PodNetwork
-  - ClusterIPServiceNetwork
+  - ServiceNetwork
 ```
 
 **Expected Behavior**:
-- All cluster-scoped UDNs with label `environment: production` connected to monitoring UDN
+- All CUDNs labeled `connect-group: production-monitoring` (the production CUDNs and the monitoring CUDN) are connected to each other
 - Monitoring pods can access production pods for metrics collection
 
 ---
@@ -415,8 +423,12 @@ spec:
 
 | Type | Description |
 |------|-------------|
-| `ClusterUserDefinedNetworks` | Matches cluster-scoped UDNs by `networkSelector` (label selector). |
-| `PrimaryUserDefinedNetworks` | Matches namespace-scoped Primary UDNs by `namespaceSelector` (namespace labels). |
+| `ClusterUserDefinedNetworks` | Matches cluster-scoped UDNs by `clusterUserDefinedNetworkSelector.networkSelector` (label selector on the CUDN). |
+| `PrimaryUserDefinedNetworks` | Matches namespace-scoped Primary UDNs by `primaryUserDefinedNetworkSelector.namespaceSelector` (namespace labels). |
+
+The shared `NetworkSelector` type also defines `DefaultNetwork`, `SecondaryUserDefinedNetworks` and `NetworkAttachmentDefinitions`, but ClusterNetworkConnect rejects them.
+
+`networkSelectors` holds 1 to 5 entries and is a map list keyed by `networkSelectionType`: a second entry with the same type is rejected. To select several groups of the same type, use one selector with `matchExpressions` or a shared label. The selector field must match the type (for example `primaryUserDefinedNetworkSelector` is required with, and only allowed with, `PrimaryUserDefinedNetworks`).
 
 **Example NetworkSelectors**:
 
@@ -424,16 +436,18 @@ spec:
 # Select by namespace labels (PrimaryUserDefinedNetworks)
 networkSelectors:
 - networkSelectionType: PrimaryUserDefinedNetworks
-  namespaceSelector:
-    matchLabels:
-      tenant: tenant-a
+  primaryUserDefinedNetworkSelector:
+    namespaceSelector:
+      matchLabels:
+        tenant: tenant-a
 
 # Select by network labels (ClusterUserDefinedNetworks)
 networkSelectors:
 - networkSelectionType: ClusterUserDefinedNetworks
-  networkSelector:
-    matchLabels:
-      tier: frontend
+  clusterUserDefinedNetworkSelector:
+    networkSelector:
+      matchLabels:
+        tier: frontend
 ```
 
 **Matching Logic**:
@@ -472,7 +486,7 @@ Connected networks:
 | 10 | /26 | 64 | 1,024 |
 | 100 | /23 | 512 | 128 |
 | 1,000 | /20 | 4,096 | 16 |
-| 5,000 | /17 | 131,072 | 1 (use larger CIDR) |
+| 5,000 | /17 | 32,768 | 2 |
 
 **Formula**:
 - Each Layer3 network needs: `2 * max_nodes` IPs (for /31 per node)
@@ -553,14 +567,22 @@ connectSubnets:
 ### Network Selection Types
 
 ```yaml
-# ✅ Valid: Only allowed types
+# ✅ Valid: Only allowed types, one entry per type
 networkSelectors:
 - networkSelectionType: ClusterUserDefinedNetworks
+  clusterUserDefinedNetworkSelector:
+    networkSelector: {}
 - networkSelectionType: PrimaryUserDefinedNetworks
+  primaryUserDefinedNetworkSelector:
+    namespaceSelector: {}
 
 # ❌ Invalid: Other types not allowed
 networkSelectors:
 - networkSelectionType: SecondaryUserDefinedNetworks  # Not supported
+  secondaryUserDefinedNetworkSelector:
+    namespaceSelector: {}
+    networkSelector: {}
+# Error: Only ClusterUserDefinedNetworks or PrimaryUserDefinedNetworks can be selected
 ```
 
 ### Connectivity Types
@@ -569,7 +591,7 @@ networkSelectors:
 # ✅ Valid: 1-2 types, no duplicates
 connectivity:
 - PodNetwork
-- ClusterIPServiceNetwork
+- ServiceNetwork
 
 # ❌ Invalid: Duplicate values
 connectivity:
@@ -586,7 +608,7 @@ connectivity:
 **Symptom**: Pods cannot reach each other despite ClusterNetworkConnect.
 
 ```bash
-kubectl exec -n tenant-a pod-a -- ping -I net1 172.17.0.5
+kubectl exec -n tenant-a pod-a -- ping 172.17.0.5
 # Timeout
 ```
 
@@ -600,8 +622,9 @@ kubectl get clusternetworkconnect tenant-a-to-tenant-b -o yaml
 kubectl get clusternetworkconnect tenant-a-to-tenant-b -o jsonpath='{.status.conditions}'
 
 # Check routes in UDN routers
-ovn-nbctl lr-route-list tenant-a-network_ovn_cluster_router
-ovn-nbctl lr-route-list tenant-b-network_ovn_cluster_router
+# Router names are scoped by network: <namespace>_<udn-name> with '-' replaced by '.'
+ovn-nbctl lr-route-list tenant.a_tenant.a.network_ovn_cluster_router
+ovn-nbctl lr-route-list tenant.b_tenant.b.network_ovn_cluster_router
 ```
 
 **Fix**:
@@ -613,11 +636,11 @@ ovn-nbctl lr-route-list tenant-b-network_ovn_cluster_router
 
 ### Issue 2: Connect Subnet Overlap
 
-**Symptom**: ClusterNetworkConnect creation fails with overlap error.
+**Symptom**: ClusterNetworkConnect is created but reports `Accepted=False` with reason `ResourceAllocationFailed` and an overlap message. Overlaps are checked by the controller, not at admission.
 
-**Error**:
+**Error** (condition message, abbreviated):
 ```
-Error: connectSubnets overlap with pod subnets/join subnets/service CIDR
+selected networks overlap with cluster network connect subnets: ...
 ```
 
 **Debug**:
@@ -649,7 +672,7 @@ kubectl get nodes -o jsonpath='{.items[*].spec.podCIDR}'
 
 ```bash
 # Pod-to-pod works
-kubectl exec -n tenant-a pod-a -- ping -I net1 172.17.0.5
+kubectl exec -n tenant-a pod-a -- ping 172.17.0.5
 # Success ✅
 
 # Pod-to-service fails
@@ -660,19 +683,19 @@ kubectl exec -n tenant-a pod-a -- curl http://api.tenant-b.svc.cluster.local
 **Debug**:
 
 ```bash
-# Check connectivity includes ClusterIPServiceNetwork
+# Check connectivity includes ServiceNetwork
 kubectl get clusternetworkconnect -o jsonpath='{.spec.connectivity}'
 
 # Check service exists in target namespace
 kubectl get svc -n tenant-b api
 ```
 
-**Fix**: Add `ClusterIPServiceNetwork` to `connectivity`:
+**Fix**: Add `ServiceNetwork` to `connectivity`:
 
 ```yaml
 connectivity:
 - PodNetwork
-- ClusterIPServiceNetwork  # Add this
+- ServiceNetwork  # Add this
 ```
 
 ---
@@ -694,8 +717,8 @@ kubectl get clusternetworkconnect -o yaml | grep networkSelectors
 ```
 
 **Fix**:
-- Use larger CIDR (e.g., /15 instead of /16)
-- Use smaller networkPrefix if nodes < max planned
+- Use a longer `networkPrefix` (smaller per-network slice) if the planned node count allows it
+- A CIDR larger than /16 does not help: OVN's tunnel key limit means it cannot be fully used
 - **Note**: `connectSubnets` immutable, requires ClusterNetworkConnect recreation
 
 ---
@@ -707,8 +730,8 @@ kubectl get clusternetworkconnect -o yaml | grep networkSelectors
 ```yaml
 # ✅ Good: Large enough for growth
 connectSubnets:
-- cidr: 192.168.0.0/15  # 131,072 IPs
-  networkPrefix: 24      # 256 IPs per network → 512 networks
+- cidr: 192.168.0.0/16  # 65,536 IPs (largest fully usable size)
+  networkPrefix: 24      # 256 IPs per network → 256 networks
 
 # ❌ Risky: Tight capacity
 connectSubnets:
@@ -771,13 +794,14 @@ metadata:
 spec:
   networkSelectors:
   - networkSelectionType: PrimaryUserDefinedNetworks
-    namespaceSelector:
-      matchLabels:
-        tenant: tenant-a
-  - networkSelectionType: PrimaryUserDefinedNetworks
-    namespaceSelector:
-      matchLabels:
-        tenant: tenant-b
+    primaryUserDefinedNetworkSelector:
+      namespaceSelector:
+        matchExpressions:
+        - key: tenant
+          operator: In
+          values:
+          - tenant-a
+          - tenant-b
   connectSubnets:
   - cidr: 192.168.0.0/16
     networkPrefix: 24
@@ -857,3 +881,5 @@ kubectl get clusternetworkconnect -o yaml | \
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial ClusterNetworkConnect API reference (Phase 5, Week 21) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

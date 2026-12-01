@@ -59,6 +59,10 @@ type EgressIPSpec struct {
     // Label selector for pods (optional)
     // If not set, applies to all pods in matched namespaces
     PodSelector metav1.LabelSelector `json:"podSelector,omitempty"`
+
+    // Label selector for the nodes that can host these EgressIPs (optional)
+    // Default: {matchExpressions: [{key: k8s.ovn.org/egress-assignable, operator: Exists}]}
+    EgressNodeSelector *metav1.LabelSelector `json:"egressNodeSelector,omitempty"`
 }
 ```
 
@@ -69,6 +73,7 @@ type EgressIPSpec struct {
 | `egressIPs` | `[]string` | Yes | List of IP addresses to use for egress traffic. Can be IPv4 (`203.0.113.10`) or IPv6 (`2001:db8::1`). Multiple IPs provide HA and load distribution. |
 | `namespaceSelector` | `metav1.LabelSelector` | Yes | Selects namespaces whose pods should use these EgressIPs. Uses standard Kubernetes label selector syntax (`matchLabels`, `matchExpressions`). |
 | `podSelector` | `metav1.LabelSelector` | No | Further filters pods within selected namespaces. If omitted, applies to all pods in matched namespaces. Intersects with `namespaceSelector`. |
+| `egressNodeSelector` | `*metav1.LabelSelector` | No | Limits the nodes that can host the EgressIPs of this object. When omitted, the CRD default is applied: `{matchExpressions: [{key: k8s.ovn.org/egress-assignable, operator: Exists}]}`. An explicit selector replaces the default (the `egress-assignable` label is then not required). An empty selector (`{}`) matches all nodes, including control plane nodes. It does not reserve the matched nodes for this object. |
 
 ### EgressIPStatus
 
@@ -77,6 +82,7 @@ Reports the observed state of the EgressIP resource (read-only).
 ```go
 type EgressIPStatus struct {
     // List of assigned egress IPs and their node assignments
+    // Required (the CRD does not enable the status subresource)
     Items []EgressIPStatusItem `json:"items"`
 }
 
@@ -157,9 +163,9 @@ spec:
 ```
 
 **Expected Behavior**:
-- Three EgressIPs assigned to three different egress-assignable nodes
-- Pods distributed across nodes use their node's assigned EgressIP
-- If a node fails, its EgressIP is reassigned to another node (~30s)
+- Three EgressIPs assigned to three different egress-assignable nodes (when at least three are available)
+- Egress traffic of the matched pods is balanced across the assigned EgressIPs
+- If a node fails, its EgressIP is reassigned to another eligible node
 
 **Status**:
 ```bash
@@ -273,27 +279,19 @@ spec:
 
 For an EgressIP to be assigned to a node, the node must meet these criteria:
 
-### 1. Egress-Assignable Annotation
+### 1. Egress-Assignable Label
 
-Node must have the `k8s.ovn.org/egress-assignable` annotation:
-
-```bash
-kubectl annotate node node1 k8s.ovn.org/egress-assignable=""
-```
-
-**Without this annotation**, nodes will not be considered for EgressIP assignment.
-
-### 2. Capacity Limit (Optional)
-
-Limit the number of EgressIPs per node:
+By default, a node must have the `k8s.ovn.org/egress-assignable` label:
 
 ```bash
-kubectl annotate node node1 k8s.ovn.org/egress-ip-capacity="10"
+kubectl label node node1 k8s.ovn.org/egress-assignable=""
 ```
 
-**Default**: Unlimited (or platform-specific limit).
+**Without this label**, nodes are not considered for EgressIP assignment, unless the EgressIP sets its own `egressNodeSelector`.
 
-### 3. Node Selector (Optional in EgressIP)
+The node must also carry the `k8s.ovn.org/host-cidrs` annotation (set automatically at node bootstrap).
+
+### 2. Node Selector (Optional in EgressIP)
 
 ```yaml
 apiVersion: k8s.ovn.org/v1
@@ -306,12 +304,12 @@ spec:
   namespaceSelector:
     matchLabels:
       env: production
-  nodeSelector:
+  egressNodeSelector:
     matchLabels:
       egress-zone: us-east-1a
 ```
 
-**Effect**: EgressIP only assigned to nodes with label `egress-zone=us-east-1a`.
+**Effect**: EgressIP only assigned to nodes with label `egress-zone=us-east-1a`. The explicit selector replaces the default, so the `k8s.ovn.org/egress-assignable` label is not required on those nodes.
 
 ---
 
@@ -329,6 +327,8 @@ egressIPs:
 - 203.0.113.10/32   # ❌ Invalid: should not include CIDR notation
 ```
 
+The CRD schema types `egressIPs` as plain strings; invalid values are rejected by the controller (the IP is never assigned), not at admission.
+
 **Best Practices**:
 - Use public IPs or dedicated egress IP range
 - Avoid overlap with cluster pod network (e.g., `10.128.0.0/14`)
@@ -342,13 +342,10 @@ namespaceSelector:
   matchLabels:
     env: production   # ✅ Valid
 
-namespaceSelector: {} # ❌ Invalid: empty selector (would match all namespaces)
-
-namespaceSelector:
-  matchLabels: {}     # ❌ Invalid: empty matchLabels
+namespaceSelector: {} # ⚠️  Valid: empty selector matches all namespaces
 ```
 
-**Requirement**: `namespaceSelector` must match at least one label.
+**Requirement**: `namespaceSelector` is a required field. The schema does not restrict its content; standard label selector semantics apply.
 
 ### Multiple EgressIPs
 
@@ -406,9 +403,9 @@ status:
 ```
 
 **Possible Causes**:
-- No nodes with `k8s.ovn.org/egress-assignable` annotation
-- Node capacity exhausted
-- Node selector doesn't match any nodes
+- No nodes with `k8s.ovn.org/egress-assignable` label
+- Node capacity exhausted (cloud platforms)
+- `egressNodeSelector` doesn't match any nodes
 - All eligible nodes are down
 
 ---
@@ -455,16 +452,16 @@ kubectl get egressip production-egressip
 
 ```bash
 # Check egress-assignable nodes
-kubectl get nodes -o json | jq -r '.items[] | select(.metadata.annotations["k8s.ovn.org/egress-assignable"] != null) | .metadata.name'
+kubectl get nodes -l k8s.ovn.org/egress-assignable
 
-# If empty, annotate nodes
-kubectl annotate node node1 k8s.ovn.org/egress-assignable=""
+# If empty, label nodes
+kubectl label node node1 k8s.ovn.org/egress-assignable=""
 
 # Check cluster manager logs
 kubectl logs -n ovn-kubernetes ovnkube-cluster-manager-<pod> | grep EgressIP
 ```
 
-**Fix**: Annotate at least one node with `k8s.ovn.org/egress-assignable`.
+**Fix**: Label at least one node with `k8s.ovn.org/egress-assignable` (or set `egressNodeSelector` to match existing nodes).
 
 ---
 
@@ -489,8 +486,6 @@ kubectl get egressip production-egressip -o yaml
 # Check NAT rules on gateway router
 ovn-nbctl lr-nat-list GR_node1 | grep 203.0.113.10
 
-# Check if pod is in port group
-ovn-nbctl find port_group external_ids:egressip=production-egressip
 ```
 
 **Fix**: Verify namespace/pod labels match EgressIP selectors, check NAT rules exist.
@@ -508,7 +503,7 @@ ovn-nbctl find port_group external_ids:egressip=production-egressip
 ovn-nbctl show | grep transit
 
 # Check policy routes
-ovn-nbctl lr-route-list ovn_cluster_router | grep reroute
+ovn-nbctl lr-policy-list ovn_cluster_router | grep reroute
 
 # Check tunnel connectivity
 ovs-vsctl show | grep genev_sys
@@ -532,7 +527,7 @@ kubectl logs -n ovn-kubernetes ovnkube-cluster-manager-<pod> | grep "node.*down"
 kubectl get egressip -w
 ```
 
-**Expected**: ~30s for detection + reassignment.
+**Expected**: Detection time depends on the node health check (`--egressip-reachability-total-timeout`, default 1 second), followed by reassignment.
 
 **If slower**: Check cluster manager responsiveness, kube-apiserver latency.
 
@@ -559,11 +554,10 @@ spec:
 ```bash
 # ✅ Good: Explicitly label egress nodes
 kubectl label node node1 egress-zone=us-east-1a
-kubectl annotate node node1 k8s.ovn.org/egress-assignable=""
 
 # Use in EgressIP
 spec:
-  nodeSelector:
+  egressNodeSelector:
     matchLabels:
       egress-zone: us-east-1a
 ```
@@ -587,9 +581,6 @@ spec:
 ### 4. Monitor Capacity
 
 ```bash
-# ✅ Good: Set capacity limits
-kubectl annotate node node1 k8s.ovn.org/egress-ip-capacity="10"
-
 # Monitor current usage
 kubectl get egressip -o json | jq -r '.items[].status.items[] | select(.node == "node1")'
 ```
@@ -613,8 +604,6 @@ metadata:
 | **EgressIP assignment** | ~5s | Cluster manager + zone controller + interface config |
 | **SNAT latency (same-node)** | ~100µs | Gateway router NAT processing |
 | **SNAT latency (cross-node)** | ~2ms | Transit tunnel + NAT processing |
-| **Failover time** | ~30s | Node failure detection + reassignment |
-| **Max EgressIPs per node** | ~100 | Practical limit (interface capacity) |
 | **Max pods per EgressIP** | Unlimited | Limited by NAT port exhaustion (64k ports/IP) |
 
 ---
@@ -643,3 +632,5 @@ metadata:
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial EgressIP API reference (Phase 5, Week 21) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

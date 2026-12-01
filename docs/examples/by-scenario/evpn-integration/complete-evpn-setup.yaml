@@ -12,7 +12,7 @@ metadata:
 spec:
   cidrs:
   - "100.64.0.0/24"  # VTEP IP range
-  mode: Managed       # OVN-K manages VTEP IP allocation
+  mode: Unmanaged     # VTEP IPs are pre-configured on the nodes; Managed mode is not implemented yet
 
 ---
 # Step 2: Create EVPN-enabled ClusterUserDefinedNetwork
@@ -53,21 +53,27 @@ metadata:
   name: finance-dept
   labels:
     department: finance
+    # Required at namespace creation to use a primary (C)UDN
+    k8s.ovn.org/primary-user-defined-network: ""
 
 # Expected Result:
-# - VTEP IPs allocated to nodes (100.64.0.1, 100.64.0.2, ...)
+# - VTEP IPs discovered on the nodes (100.64.0.1, 100.64.0.2, ...)
 # - Finance network uses VXLAN (VNI 2000 for MAC-VRF, 2001 for IP-VRF)
 # - Finance pods can communicate with external EVPN network via BGP/EVPN
 # - Layer 2 stretching allows VM migration from external network
+
+# Prerequisites not shown here: an FRRConfiguration and a RouteAdvertisements
+# selecting the CUDN are required before the CUDN reports TransportAccepted=True.
+# See docs/features/bgp-integration/evpn.md.
 
 # Verification:
 # kubectl get vtep datacenter-vtep
 # kubectl get cudn finance-evpn-network
 # kubectl get namespace finance-dept --show-labels
 #
-# # On node, check VTEP IP:
-# ovs-vsctl get Open_vSwitch . external_ids:ovn-encap-ip
-# # Should show: "100.64.0.X"
+# # Check the VTEP IP recorded for a node:
+# kubectl get node <node> -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/vteps}'
+# # Should show: {"datacenter-vtep":{"ips":["100.64.0.X"]}}
 #
 # # Check FRR EVPN configuration:
-# kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp l2vpn evpn summary"
+# kubectl exec -n frr-k8s-system frr-k8s-daemon-<pod> -c frr -- vtysh -c "show bgp l2vpn evpn summary"

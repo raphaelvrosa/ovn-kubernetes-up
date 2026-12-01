@@ -596,3 +596,5 @@ Requires: Direct L2 access to physical ports
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-05-05 | Documentation Team | Localnet UDN traffic flow documentation |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

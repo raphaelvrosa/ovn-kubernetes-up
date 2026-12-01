@@ -215,14 +215,14 @@ stateDiagram-v2
 **Locking Pattern**:
 ```go
 // Node allocator cache access
-func (eIPC *egressIPClusterController) getSortedEgressData() ([]*egressNode, map[string]egressIPNodeStatus) {
+func (eIPC *egressIPClusterController) setNodeEgressReady(nodeName string, isReady bool) {
     eIPC.nodeAllocator.Lock()
     defer eIPC.nodeAllocator.Unlock()
     // ... access cache safely
 }
 
 // EgressIP assignment coordination
-func (eIPC *egressIPClusterController) reconcileEgressIP(old, new *egressipv1.EgressIP) error {
+func (eIPC *egressIPClusterController) reconcileEgressIP(ctx context.Context, old, new *egressipv1.EgressIP) (err error) {
     eIPC.egressIPAssignmentMutex.Lock()
     defer eIPC.egressIPAssignmentMutex.Unlock()
     // ... modify EgressIP status
@@ -375,23 +375,23 @@ kubectl exec -n ovn-kubernetes $(kubectl get pods -n ovn-kubernetes -l name=ovnk
 **Key Test Scenarios**:
 
 1. **EgressIP Assignment to Eligible Node**
-   - File: `egressip_controller_test.go:TestEgressIPAssignment`
+   - File: `egressip_controller_test.go` (Context "WatchEgressNodes running with WatchEgressIP")
    - Description: Tests assignment to labeled, ready, reachable node
 
 2. **EgressIP Reassignment on Node Failure**
-   - File: `egressip_controller_test.go:TestEgressIPReassignmentOnNodeUnreachable`
+   - File: `egressip_controller_test.go` (Context "WatchEgressNodes running with WatchEgressIP")
    - Description: Tests automatic reassignment when node becomes unreachable
 
 3. **Load Balancing Across Nodes**
-   - File: `egressip_controller_test.go:TestEgressIPLoadBalancing`
+   - File: `egressip_controller_test.go` (Contexts "IPv4 assignment", "IPv6 assignment", "Dual-stack assignment")
    - Description: Tests least-loaded node selection
 
 4. **Cloud Integration**
-   - File: `egressip_controller_test.go:TestCloudPrivateIPConfigCreation`
+   - File: `egressip_controller_test.go` (Context "CloudPrivateIPConfig operations")
    - Description: Tests CloudPrivateIPConfig creation/update/delete
 
 5. **Node Label Changes**
-   - File: `egressip_controller_test.go:TestEgressIPNodeLabelChange`
+   - File: `egressip_controller_test.go` (Context "On node ADD/UPDATE/DELETE")
    - Description: Tests reassignment when egress-assignable label removed
 
 **Example Test**:
@@ -483,20 +483,27 @@ make test-e2e GINKGO_FOCUS="Egress IP"
 **Code Flow**:
 ```go
 // 1. EgressIP created, triggers reconciliation
-func (h *egressIPClusterControllerEventHandler) AddResource(obj interface{}, _ bool) error {
-    eIP := obj.(*egressipv1.EgressIP)
-    return h.eIPC.reconcileEgressIP(nil, eIP)
+func (h *egressIPClusterControllerEventHandler) AddResource(ctx context.Context, obj interface{}, _ bool) error {
+    switch h.objType {
+    // ... EgressNodeType and CloudPrivateIPConfigType cases ...
+    case factory.EgressIPType:
+        eIP := obj.(*egressipv1.EgressIP)
+        return h.eIPC.reconcileEgressIP(ctx, nil, eIP)
+    }
+    return nil
 }
 
-// 2. Find eligible nodes
-func (eIPC *egressIPClusterController) getSortedEgressData() ([]*egressNode, map[string]egressIPNodeStatus) {
-    eIPC.nodeAllocator.Lock()
-    defer eIPC.nodeAllocator.Unlock()
-
+// 2. Find eligible nodes: matching the EgressIP's egressNodeSelector, with
+//    usable host-cidrs, ready and with a confirmed successful probe
+func (eIPC *egressIPClusterController) getSortedEgressData(selector labels.Selector) ([]*egressNode, map[string]egressIPNodeStatus) {
     assignableNodes := []*egressNode{}
+    allAllocations := make(map[string]egressIPNodeStatus)
     for _, eNode := range eIPC.nodeAllocator.cache {
-        if eNode.isEgressAssignable && eNode.isReady && eNode.isReachable {
+        if selector.Matches(eNode.labels) && eNode.isHostCIDRsReady && eNode.isReady && eNode.knownReachable() {
             assignableNodes = append(assignableNodes, eNode)
+        }
+        for ip, eipName := range eNode.allocations {
+            allAllocations[ip] = egressIPNodeStatus{Node: eNode.name, Name: eipName}
         }
     }
 
@@ -508,35 +515,37 @@ func (eIPC *egressIPClusterController) getSortedEgressData() ([]*egressNode, map
     return assignableNodes, allAllocations
 }
 
-// 3. Assign IP to least-loaded node
-func (eIPC *egressIPClusterController) reconcileEgressIP(old, new *egressipv1.EgressIP) error {
+// 3. Reconcile spec against status (non-cloud path shown, abbreviated)
+func (eIPC *egressIPClusterController) reconcileEgressIP(ctx context.Context, old, new *egressipv1.EgressIP) (err error) {
     eIPC.egressIPAssignmentMutex.Lock()
     defer eIPC.egressIPAssignmentMutex.Unlock()
 
-    assignableNodes, _ := eIPC.getSortedEgressData()
+    // ... compile and cache the egressNodeSelector, allocate the mark ...
 
-    // For each spec IP not yet assigned:
-    for _, specIP := range new.Spec.EgressIPs {
-        if !isAssigned(specIP, new.Status.Items) {
-            // Find node that can host this IP
-            for _, node := range assignableNodes {
-                if canHostIP(node, specIP) {
-                    // Assign IP to this node
-                    new.Status.Items = append(new.Status.Items, egressipv1.EgressIPStatusItem{
-                        Node:     node.name,
-                        EgressIP: specIP,
-                    })
+    validSpecIPs, err := eIPC.validateEgressIPSpec(name, newEIP.Spec.EgressIPs)
+    // ...
+    validStatus, invalidStatus := eIPC.validateEgressIPStatus(name, status, selector)
+    // ... derive ipsToAssign, statusToKeep, statusToRemove ...
 
-                    // Update allocator cache
-                    node.allocations[specIP] = new.Name
-                    break
-                }
-            }
-        }
+    if len(statusToRemove) > 0 {
+        eIPC.deleteAllocatorEgressIPAssignments(statusToRemove)
     }
+    if len(ipsToAssign) > 0 {
+        // assignEgressIPs picks nodes using getSortedEgressData
+        statusToAdd = eIPC.assignEgressIPs(name, ipsToAssign.UnsortedList(), selector)
+        statusToKeep = append(statusToKeep, statusToAdd...)
+    }
+    // Update allocator cache
+    eIPC.addAllocatorEgressIPAssignments(name, statusToKeep)
 
     // 4. Write status to Kubernetes API
-    return eIPC.kube.UpdateEgressIPStatus(new)
+    if len(statusToAdd) > 0 || (len(statusToRemove) > 0 && new != nil) {
+        if err := eIPC.patchEgressIP(ctx, name, eIPC.generateEgressIPPatches(name, new.Annotations, statusToKeep)...); err != nil {
+            return err
+        }
+    }
+    // ...
+    return nil
 }
 ```
 
@@ -676,37 +685,25 @@ I0526 08:33:06.311501 egressip_healthcheck.go:197] Connected to ovn-worker (10.2
 
 **Code Flow**:
 ```go
-// After assigning IP to node, create CloudPrivateIPConfig
-func (eIPC *egressIPClusterController) executeCloudPrivateIPConfigChange(
-    egressIPName string,
-    toAssign, toRemove []egressipv1.EgressIPStatusItem,
-) error {
-    ops := make(map[string]*cloudPrivateIPConfigOp)
-
+// After assigning IP to node, record the pending cloud operations and execute them
+func (eIPC *egressIPClusterController) executeCloudPrivateIPConfigChange(ctx context.Context, egressIPName string, toAssign, toRemove []egressipv1.EgressIPStatusItem) error {
+    eIPC.pendingCloudPrivateIPConfigsMutex.Lock()
+    defer eIPC.pendingCloudPrivateIPConfigsMutex.Unlock()
+    ops := make(map[string]*cloudPrivateIPConfigOp, len(toAssign)+len(toRemove))
     for _, assignment := range toAssign {
-        cloudPrivateIPConfigName := ipStringToCloudPrivateIPConfigName(assignment.EgressIP)
-
-        cloudPrivateIPConfig := &ocpcloudnetworkapi.CloudPrivateIPConfig{
-            ObjectMeta: metav1.ObjectMeta{
-                Name: cloudPrivateIPConfigName,  // e.g., "192.168.1.100"
-                Annotations: map[string]string{
-                    "k8s.ovn.org/egress-ip-owner": egressIPName,
-                },
-            },
-            Spec: ocpcloudnetworkapi.CloudPrivateIPConfigSpec{
-                Node: assignment.Node,  // e.g., "worker-1"
-            },
-        }
-
-        _, err := eIPC.kube.CreateCloudPrivateIPConfig(cloudPrivateIPConfig)
-        if err != nil {
-            return fmt.Errorf("cloud add request failed: %w", err)
+        ops[assignment.EgressIP] = &cloudPrivateIPConfigOp{
+            toAdd: assignment.Node,  // e.g., "worker-1"
         }
     }
-
-    return nil
+    for _, removal := range toRemove {
+        // ... set toDelete, merging with an add for the same IP (an update) ...
+    }
+    // ... merge ops into eIPC.pendingCloudPrivateIPConfigsOps[egressIPName] ...
+    return eIPC.executeCloudPrivateIPConfigOps(ctx, egressIPName, ops)
 }
 ```
+
+`executeCloudPrivateIPConfigOps` then creates, updates or deletes the `CloudPrivateIPConfig` named by `ipStringToCloudPrivateIPConfigName` for each operation and emits a warning event on the EgressIP (for example `CloudUpdateFailed`) when a cloud request fails.
 
 **Result**: CloudPrivateIPConfig created
 ```yaml
@@ -1206,10 +1203,10 @@ Tier 3: Node-Level (EgressIP Node Controller, per-node)
 **Main Controller Struct**:
 ```go
 type egressIPClusterController struct {
-    recorder                      record.EventRecorder
-    kube                          *kube.KubeOVN
-    stopChan                      chan struct{}
-    wg                            *sync.WaitGroup
+    recorder record.EventRecorder
+    stopChan chan struct{}
+    wg       *sync.WaitGroup
+    kube     *kube.KubeOVN
 
     // Synchronization mutexes
     egressIPAssignmentMutex           *sync.Mutex
@@ -1232,9 +1229,18 @@ type egressIPClusterController struct {
     egressIPNodeHealthCheckPort int
 
     // Retry frameworks
-    retryEgressNodes            *objretry.RetryFramework
-    retryEgressIPs              *objretry.RetryFramework
-    retryCloudPrivateIPConfig   *objretry.RetryFramework
+    retryEgressNodes          *objretry.RetryFramework
+    retryEgressIPs            *objretry.RetryFramework
+    retryCloudPrivateIPConfig *objretry.RetryFramework
+
+    // Each EgressIP's compiled egressNodeSelector
+    egressIPNodeSelectorsMu sync.RWMutex
+    egressIPNodeSelectors   map[string]labels.Selector
+
+    // Event handlers
+    egressNodeHandler           *factory.Handler
+    egressIPHandler             *factory.Handler
+    cloudPrivateIPConfigHandler *factory.Handler
 }
 ```
 
@@ -1242,18 +1248,19 @@ type egressIPClusterController struct {
 ```go
 type nodeAllocator struct {
     *sync.Mutex
-    cache map[string]*egressNode  // nodeName -> egressNode
+    cache map[string]*egressNode  // nodeName -> egressNode (all cluster nodes)
 }
 
 type egressNode struct {
-    egressIPConfig     *util.ParsedNodeEgressIPConfiguration
-    mgmtIPs            []net.IP
-    allocations        map[string]string  // egressIP -> egressIPName
-    healthClient       healthcheck.EgressIPHealthClient
-    isReady            bool
-    isReachable        bool
-    isEgressAssignable bool
-    name               string
+    egressIPConfig   *util.ParsedNodeEgressIPConfiguration
+    mgmtIPs          []net.IP
+    allocations      map[string]string  // egressIP -> egressIPName
+    healthClient     healthcheck.EgressIPHealthClient
+    isReady          bool
+    isReachable      *bool      // nil = unknown, true/false = last probe result
+    isHostCIDRsReady bool       // host-cidrs annotation present and usable
+    name             string
+    labels           labels.Set // matched against each EgressIP's egressNodeSelector
 }
 ```
 
@@ -1261,11 +1268,7 @@ type egressNode struct {
 
 #### `newEgressIPController()`
 ```go
-func newEgressIPController(
-    ovnClient *util.OVNClusterManagerClientset,
-    wf *factory.WatchFactory,
-    recorder record.EventRecorder,
-) *egressIPClusterController
+func newEgressIPController(ovnClient *util.OVNClusterManagerClientset, wf *factory.WatchFactory, recorder record.EventRecorder) *egressIPClusterController
 ```
 **Purpose**: Constructor, initializes node allocator and health checker
 
@@ -1284,30 +1287,27 @@ func (eIPC *egressIPClusterController) Start() error
 **Purpose**: Starts controller goroutines
 
 **Algorithm**:
-1. Start egress node watcher (nodes with egress-assignable label)
+1. Start egress node watcher (`WatchEgressNodes`; all nodes are tracked, eligibility is decided per EgressIP by its `egressNodeSelector`)
 2. Start EgressIP watcher (EgressIP CRDs)
 3. Start CloudPrivateIPConfig watcher (cloud platforms only)
 4. Log health check configuration
 
 ---
 
-#### `reconcileEgressIP(old, new *egressipv1.EgressIP)`
+#### `reconcileEgressIP(ctx, old, new *egressipv1.EgressIP)`
 ```go
-func (eIPC *egressIPClusterController) reconcileEgressIP(
-    old, new *egressipv1.EgressIP,
-) error
+func (eIPC *egressIPClusterController) reconcileEgressIP(ctx context.Context, old, new *egressipv1.EgressIP) (err error)
 ```
 **Purpose**: Main reconciliation logic for EgressIP assignment
 
 **Algorithm**:
 1. Lock egressIPAssignmentMutex (prevent concurrent status updates)
-2. Get sorted egress nodes (least-loaded first)
-3. For each spec IP:
-   - If not assigned: find eligible node, assign
-   - If assigned but node invalid: reassign to different node
-4. Remove stale assignments (IPs removed from spec)
-5. Update EgressIP status
-6. Execute cloud operations (create/update/delete CloudPrivateIPConfig)
+2. Compile the `egressNodeSelector` (`egressNodeSelectorFromSpec`); an invalid selector emits an `InvalidEgressNodeSelector` event and stops
+3. Validate spec IPs (`validateEgressIPSpec`) and current status items (`validateEgressIPStatus`)
+4. Remove invalid/stale assignments from the allocator cache
+5. Assign unassigned IPs with `assignEgressIPs` (uses `getSortedEgressData`, least-loaded first)
+6. Non-cloud platforms: patch EgressIP status (`patchEgressIP`)
+7. Cloud platforms: execute cloud operations (`executeCloudPrivateIPConfigChange`); status is written when the CloudPrivateIPConfig is reconciled
 
 ---
 
@@ -1315,28 +1315,24 @@ func (eIPC *egressIPClusterController) reconcileEgressIP(
 ```go
 func (eIPC *egressIPClusterController) checkEgressNodesReachability()
 ```
-**Purpose**: Periodic health check goroutine (runs every 5 seconds)
+**Purpose**: Periodic health check goroutine (ticks every `reachabilityCheckInterval`, calling `checkEgressNodesReachabilityIterate`)
 
 **Algorithm**:
-1. For each egress node:
-   - Check if assignable and ready
-   - Perform health check (gRPC or TCP dial)
-   - Track reachability state changes
-2. For unreachable nodes:
-   - Trigger reassignment of all EgressIPs
+1. For each node in the allocator cache:
+   - If it matches at least one EgressIP's node selector, has usable host-cidrs and is ready: probe it via `isReachable` (gRPC, or legacy dial when no health check port is set)
+   - Otherwise disconnect its health client and reset its reachability to unknown
+2. For nodes that became unreachable:
    - Increment unreachable metric
+   - Call `deleteEgressNode` to reassign their EgressIPs
 3. For newly reachable nodes:
-   - Trigger reconciliation (assign EgressIPs)
+   - Requeue the node through the egress node retry framework
+4. For nodes whose first probe failed: call `addEgressNode` to re-evaluate unassigned EgressIPs
 
 ---
 
 #### `isReachableViaGRPC()`
 ```go
-func isReachableViaGRPC(
-    mgmtIPs []net.IP,
-    healthClient healthcheck.EgressIPHealthClient,
-    healthCheckPort, totalTimeout int,
-) bool
+func isReachableViaGRPC(mgmtIPs []net.IP, healthClient healthcheck.EgressIPHealthClient, healthCheckPort, totalTimeout int) bool
 ```
 **Purpose**: gRPC-based health check
 
@@ -1350,21 +1346,17 @@ func isReachableViaGRPC(
 
 #### `executeCloudPrivateIPConfigChange()`
 ```go
-func (eIPC *egressIPClusterController) executeCloudPrivateIPConfigChange(
-    egressIPName string,
-    toAssign, toRemove []egressipv1.EgressIPStatusItem,
-) error
+func (eIPC *egressIPClusterController) executeCloudPrivateIPConfigChange(ctx context.Context, egressIPName string, toAssign, toRemove []egressipv1.EgressIPStatusItem) error
 ```
 **Purpose**: Manages CloudPrivateIPConfig lifecycle (cloud platforms)
 
 **Algorithm**:
-1. Compute diff (add/update/delete operations)
-2. For each operation:
+1. Compute per-IP operations (`cloudPrivateIPConfigOp` with `toAdd` / `toDelete`; both set means update)
+2. Merge them into `pendingCloudPrivateIPConfigsOps` so pending changes stay tracked
+3. Call `executeCloudPrivateIPConfigOps`, which for each operation:
    - **Add**: Create CloudPrivateIPConfig with spec.node=<assigned-node>
    - **Update**: Update CloudPrivateIPConfig spec.node (move to different node)
    - **Delete**: Delete CloudPrivateIPConfig
-3. Handle cloud errors (quota, permissions, conflicts)
-4. Cache pending operations for retry
 
 ---
 
@@ -1401,3 +1393,5 @@ func (eIPC *egressIPClusterController) executeCloudPrivateIPConfigChange(
 ---
 
 **Feedback**: [Open an issue](https://github.com/ovn-org/ovn-kubernetes/issues/new?labels=documentation&template=documentation-feedback.md) for documentation feedback
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

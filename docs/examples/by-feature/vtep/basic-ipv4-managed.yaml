@@ -8,15 +8,18 @@ kind: VTEP
 metadata:
   name: cluster-vtep
 spec:
-  # IPv4 CIDR for VTEP IP allocation
+  # IPv4 CIDR from which VTEP IPs are discovered (1-20 non-overlapping CIDRs)
   cidrs:
   - "100.64.0.0/24"
 
-  # Managed mode: OVN-Kubernetes assigns IPs automatically
-  mode: Managed
+  # Unmanaged mode: the VTEP IP is already configured on each node and
+  # OVN-Kubernetes discovers it. Managed mode (the API default, where
+  # OVN-Kubernetes would allocate the IPs) is not implemented yet: a Managed
+  # VTEP reports Accepted=False with reason ManagedModeNotSupported.
+  mode: Unmanaged
 
 # Expected Result:
-# - Each node gets a VTEP IP from 100.64.0.0/24
+# - Each node's address within 100.64.0.0/24 is discovered as its VTEP IP
 #   - Node 1: 100.64.0.1
 #   - Node 2: 100.64.0.2
 #   - Node 3: 100.64.0.3
@@ -24,25 +27,23 @@ spec:
 # - Enables EVPN-based UDNs to connect to external EVPN fabric
 
 # VTEP IP Allocation:
-# Mode: Managed
-#   - OVN-Kubernetes allocates one IP per node from CIDR
-#   - Automatic assignment, no manual configuration needed
+# Mode: Unmanaged
+#   - The administrator or an external provider configures the VTEP IP on
+#     each node, e.g.: ip link add vtep0 type dummy; ip addr add 100.64.0.1/32 dev vtep0
+#   - ovnkube-node discovers the address within the VTEP CIDRs and records it
+#     in the k8s.ovn.org/vteps node annotation
 #
-# Mode: Unmanaged (alternative)
-#   - External system assigns IPs (e.g., MetalLB, cloud provider)
-#   - OVN-Kubernetes discovers IPs via ovn-encap-ip configuration
+# Mode: Managed (not implemented yet)
+#   - OVN-Kubernetes would allocate one IP per node from the CIDRs
 
 # Verification:
 # # Check VTEP resource:
-# kubectl get vtep cluster-vtep -o yaml
+# kubectl get vtep cluster-vtep
+# # Should show: ACCEPTED True, REASON Allocated
 #
-# # On each node, check assigned VTEP IP:
-# ssh <node> "ovs-vsctl get Open_vSwitch . external_ids:ovn-encap-ip"
-# # Should show: "100.64.0.X"
-#
-# # Check VXLAN tunnel ports:
-# ssh <node> "ovs-vsctl show | grep -A5 vxlan"
-# # Should show VXLAN interfaces with local_ip=100.64.0.X
+# # Check the VTEP IP recorded for a node:
+# kubectl get node <node> -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/vteps}'
+# # Should show: {"cluster-vtep":{"ips":["100.64.0.X"]}}
 #
 # # Verify EVPN readiness:
 # # VTEP is ready for use with ClusterUserDefinedNetwork (EVPN transport)

@@ -268,7 +268,7 @@ Backend pod egress → SNAT to 203.0.113.20
 
 ### Mode 2: Network
 
-**Allocate new IP from network pool**:
+**Source IP decided by the host network the traffic is routed through**:
 
 ```yaml
 spec:
@@ -277,9 +277,10 @@ spec:
 ```
 
 **Behavior**:
-- OVN allocates new IP from network pool
-- IP assigned to node interface
-- SNAT to allocated IP
+- No IP is allocated and no node is selected: cluster-manager sets `status.host` to a special "no SNAT" value
+- Each node keeps its local endpoints' egress traffic on that node and does not SNAT it to the LoadBalancer IP
+- `network` names a host routing table (e.g. a VRF); ovnkube-node adds `ip rule` entries (priority 5000) so the endpoints' traffic is routed with that table, and the source IP is whatever that network's routing/masquerading yields
+- Only supported in local gateway mode
 
 **Advantages**:
 - Works with any service type (ClusterIP, NodePort, LoadBalancer)
@@ -325,28 +326,43 @@ snat             203.0.113.20       10.128.0.11           []                   [
 - **logical_ip**: Service backend pod IPs
 - **options.egressservice**: Reference to EgressService CR
 
-### NBDB Load_Balancer Reference
+### Identifying and Steering Service Backends
 
-**EgressService identifies backends via Service**:
+**EgressService identifies backends via the Service's EndpointSlices**. In ovnkube-controller (`go-controller/pkg/ovn/controller/egressservice/`), `Controller.syncEgressService` calls `allEndpointsFor`:
 
 ```go
-// Find service backends from Service object
-func (c *EgressServiceController) getServiceBackends(svc *corev1.Service) []string {
-    // Get EndpointSlice for service
-    endpointSlices := c.getEndpointSlicesForService(svc)
-
-    backendIPs := []string{}
+// go-controller/pkg/ovn/controller/egressservice/egressservice_zone_service.go
+// Returns cluster-networked endpoints for the given service grouped by IPv4/IPv6.
+// v[4|6]LocalEndpoints contains endpoints hosted in the local zone.
+// v[4|6]RemoteEndpoints contains endpoints hosted in remote zones.
+func (c *Controller) allEndpointsFor(svc *corev1.Service) (
+    v4LocalEndpoints, v6LocalEndpoints, v4RemoteEndpoints, v6RemoteEndpoints sets.Set[string],
+    err error) {
+    // Get the endpoint slices associated to the Service
+    // ...
+    endpointSlices, err := c.endpointSliceLister.EndpointSlices(svc.Namespace).List(esLabelSelector)
+    // ...
+    podIPs, err := util.EgressServicePodIPs(svc, c.podLister)
+    // ...
     for _, eps := range endpointSlices {
-        for _, endpoint := range eps.Endpoints {
-            if endpoint.Conditions.Ready {
-                backendIPs = append(backendIPs, endpoint.Addresses...)
+        // ... skip FQDN slices, pick the v4 or v6 sets
+        for _, ep := range eps.Endpoints {
+            // ... ignore endpoints without a node or with an unknown zone
+            for _, ip := range ep.Addresses {
+                ipStr := utilnet.ParseIPSloppy(ip).String()
+                if podIPs[ipStr] == *ep.NodeName && !services.IsHostEndpoint(ipStr, &util.DefaultNetInfo{}) {
+                    // ... insert into the local or remote set
+                }
             }
         }
     }
-
-    return backendIPs
+    return
 }
 ```
+
+Endpoint readiness is not checked. An endpoint address is only used if it belongs to a non-host-networked pod of the namespace that runs on the endpoint's node (`util.EgressServicePodIPs`).
+
+For each endpoint the zone controller then creates a reroute logical router policy on the cluster router (`createOrUpdateLogicalRouterPoliciesOps`): match `ip4.src == <endpoint IP>`, priority `EgressSVCReroutePriority` (101), next hop the management port IP of the node in `status.host` when that node is in the local zone, or that node's transit switch IP when it is in a remote zone. This steers the backend's egress traffic to the host network stack of the selected node, where ovnkube-node performs the SNAT to the LoadBalancer IP.
 
 ---
 
@@ -452,47 +468,55 @@ Backend pod egress traffic → SNAT to 203.0.113.20 (Service LoadBalancer IP)
 
 ### Assignment Logic
 
-**EgressService IP assigned to one node** (similar to EgressIP):
+**One node is selected as the egress host for each EgressService**. The selection is done centrally by cluster-manager (`go-controller/pkg/clustermanager/egressservice/`), in `Controller.syncEgressService`:
+
+1. The EgressService and the Service with the same namespace/name are fetched. If `sourceIPBy` is `Network`, no node is selected: the status host is set to the special "no SNAT" value (only supported in local gateway mode) and the function returns.
+2. If the Service has no LoadBalancer ingress IP, or has no cluster-networked endpoints (`backendNodesFor`), the status host is cleared.
+3. Otherwise the node selector from `spec.nodeSelector` is used (restricted to the endpoints' nodes when the Service has `externalTrafficPolicy: Local`) and a node is picked with `selectNodeFor`.
+4. The result is written to `status.host` (`setEgressServiceHost`) and the node is labelled for the service (`labelNodeForService`).
 
 ```go
-// Assign EgressService IP to node
-func (c *EgressServiceController) assignEgressServiceToNode(es *egressservicehv1.EgressService, svc *corev1.Service) error {
-    // Get eligible nodes
-    eligibleNodes := c.findEligibleNodes(es.Spec.NodeSelector)
-
-    // Select node (round-robin or based on capacity)
-    selectedNode := eligibleNodes[0]
-
-    // Get source IP
-    var sourceIP string
-    if es.Spec.SourceIPBy == "LoadBalancerIP" {
-        sourceIP = svc.Status.LoadBalancer.Ingress[0].IP
-    } else {
-        sourceIP = c.allocateIPFromNetwork(es.Spec.Network)
+// go-controller/pkg/clustermanager/egressservice/egressservice_cluster_node.go
+// Returns the most suitable nodeState of the node for the given selector -
+// The most suitable node being one that matches the selector with the
+// least amount of allocations and is not in a "draining" state.
+func (c *Controller) selectNodeFor(selector labels.Selector) (*nodeState, error) {
+    nodes, err := c.watchFactory.GetNodesBySelector(selector)
+    // ...
+    allReadyNodes := sets.New[string]()
+    for _, n := range nodes {
+        if nodeIsReady(n) {
+            allReadyNodes.Insert(n.Name)
+        }
     }
 
-    // Update EgressService status
-    es.Status.Host = selectedNode
-    _, err := c.egressServiceClient.UpdateStatus(context.TODO(), es, metav1.UpdateOptions{})
+    cachedNames, cachedStates := c.cachedNodesFor(selector)
 
-    // Configure IP on node (if assigned to this node)
-    if selectedNode == c.nodeName {
-        c.configureEgressServiceIP(sourceIP)
+    freeNodes := allReadyNodes.Difference(cachedNames)
+    if freeNodes.Len() > 0 {
+        // We have a matching node with 0 allocations, we can just use it
+        // instead of using one from the cache.
+        node, _ := freeNodes.PopAny()
+        return c.nodeStateFor(node)
     }
 
-    return err
+    // ... otherwise sort cachedStates by number of allocations and return
+    // the first node that is not draining
+
+    return nil, fmt.Errorf("no suitable node for selector: %s", selector.String())
 }
 ```
 
-**Node Interface Configuration**:
+**Node Configuration**:
+
+Cluster-manager does not configure any IP. The LoadBalancer ingress IP is not added to a node interface by OVN-Kubernetes; attracting return traffic for it to the selected node is left to the LoadBalancer implementation (the node label lets it announce the service only from that node). On the selected node, the ovnkube-node EgressService controller (`go-controller/pkg/node/controllers/egressservice/egressservice_node.go`, `Controller.syncEgressService`) programs the SNAT when `shouldConfigureEgressSVC` is true for this node:
 
 ```bash
-# On assigned node (node1)
-ip addr add 203.0.113.20/32 dev eth0
+# On assigned node (node1): endpoint IP -> LoadBalancer IP SNAT mappings
+nft list map inet ovn-kubernetes egress-service-snat-v4
 
-# Verify
-ip addr show eth0 | grep 203.0.113.20
-# inet 203.0.113.20/32 scope global eth0
+# ip rules created when spec.network is set (priority 5000)
+ip rule show | grep 5000
 ```
 
 ---
@@ -616,3 +640,5 @@ ip addr show eth0 | grep <egressservice-ip>
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | Documentation Team | Initial EgressService flow (Phase 4, Week 19) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

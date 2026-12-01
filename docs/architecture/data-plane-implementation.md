@@ -495,10 +495,22 @@ When a pod is scheduled to a node, the **ovnkube-node** CNI plugin (`/opt/cni/bi
 
 ```go
 // From: go-controller/pkg/cni/helper_linux.go
-func (defaultCNIPluginLibOps) SetupVeth(contVethName, hostVethName string, mtu int, contVethMac string, hostNS ns.NetNS) {
-    return ip.SetupVethWithName(contVethName, hostVethName, mtu, contVethMac, hostNS)
+func setupInterface(netns ns.NetNS, containerID, ifName string, ifInfo *PodInterfaceInfo) (*current.Interface, *current.Interface, error) {
+    // ...
+    err := netns.Do(func(hostNS ns.NetNS) error {
+        // create the veth pair in the container and move host end into host netns
+        // ...
+        contIface.Mac = ifInfo.MAC.String()
+        hostVeth, containerVeth, err := ip.SetupVethWithName(ifName, hostIface.Name, ifInfo.MTU, contIface.Mac, hostNS)
+        // ...
+        err = setupNetwork(link, ifInfo)
+        // ...
+    })
+    // ...
 }
 ```
+
+`ip.SetupVethWithName` comes from the CNI plugins library (`github.com/containernetworking/plugins/pkg/ip`).
 
 **Actual execution:**
 ```bash
@@ -1102,17 +1114,26 @@ ip neigh add 169.254.169.4 lladdr aa:bb:cc:00:00:01 dev breth0
 3. **Routing manager** (`go-controller/pkg/node/routemanager`) adds routes:
 
 ```go
-// From: go-controller/pkg/node/routemanager/link_route.go
-func (rl *LinkRoute) Add() error {
-    route := &netlink.Route{
-        LinkIndex: rl.link.Attrs().Index,
-        Dst:       rl.subnet,
-        Gw:        rl.gw,
-        MTU:       rl.mtu,
+// From: go-controller/pkg/node/routemanager/route_manager.go
+func (c *Controller) addRoute(r *netlink.Route) error {
+    r, err := validateAndNormalizeRoute(r)
+    if err != nil {
+        return err
     }
-    return netlink.RouteAdd(route)
+    if c.hasRouteInStore(r) {
+        // already managed - nothing to do
+        return nil
+    }
+    err = c.netlinkAddRoute(r)
+    if err != nil {
+        return err
+    }
+    c.addRouteToStore(r)
+    return nil
 }
 ```
+
+Callers build a `netlink.Route` and pass it to `Controller.Add()`. The controller keeps the route in its store and re-applies it on its periodic sync and on netlink route events.
 
 **Example: Adding pod subnet route**
 
@@ -1719,3 +1740,5 @@ The OVN-Kubernetes data plane implements the logical network topology defined in
 - Gateway modes: [gateway-modes.md](gateway-modes.md)
 - OVN architecture: [Architecture Overview](index.md)
 - Traffic flows: [/docs/traffic-flows/](/docs/traffic-flows/)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

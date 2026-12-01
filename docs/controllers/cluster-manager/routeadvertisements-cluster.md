@@ -27,8 +27,10 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 **API Version**: k8s.ovn.org/v1
 
 **Source Files**:
-- Primary: `go-controller/pkg/clustermanager/routeadvertisements/controller.go:1-1424`
-- EVPN Raw Config: `go-controller/pkg/clustermanager/routeadvertisements/evpn_rawconfig.go:1-141`
+- Primary: `go-controller/pkg/clustermanager/routeadvertisements/controller.go` (`Controller`, `reconcile`, `generateFRRConfigurations`, `updateFRRConfigurations`, `updateRAStatus`)
+- Raw Config (EVPN, VRF-Lite): `go-controller/pkg/clustermanager/routeadvertisements/rawconfig.go` (`generateRawConfig`)
+- Input Validation: `go-controller/pkg/clustermanager/routeadvertisements/validation.go` (`newVRFConfig`, `newIPVRFConfig`, `newFRRNeighbor`)
+- Own-write Tracking: `go-controller/pkg/clustermanager/routeadvertisements/pending_writes.go` (`pendingWrites`)
 - Tests: `go-controller/pkg/clustermanager/routeadvertisements/controller_test.go`
 
 **Metrics Endpoint**: :9109/metrics
@@ -325,16 +327,22 @@ stateDiagram-v2
 - **Thread Safety**:
   - Work queues are thread-safe (handle concurrent adds)
   - Listers are read-only caches (thread-safe)
-  - No controller-scoped mutable state
+  - `raNetworks` (networks selected per RouteAdvertisements) is guarded by `raNetworksLock`
+  - `pendingFRR` / `pendingNAD` (`pendingWrites`) track the controller's own writes until the informer cache shows them
 
 **Example**:
 ```go
-// Event handler pattern (all controllers use this)
-func (c *Controller) onRouteAdvertisementsUpdate(oldObj, newObj interface{}) {
-    if !raNeedsUpdate(oldObj.(*ratypes.RouteAdvertisements), newObj.(*ratypes.RouteAdvertisements)) {
-        return // Filter out unnecessary updates
+// Update filters are plugged into the shared controller framework through
+// ObjNeedsUpdate; secondary controllers requeue the affected RouteAdvertisements.
+func (c *Controller) raNeedsUpdate(oldObj, newObj *ratypes.RouteAdvertisements) bool {
+    if raSelectionChanged(oldObj, newObj) {
+        if util.IsEVPNEnabled() {
+            c.raController.ReconcileAll()
+        }
+        return true
     }
-    c.raController.Reconcile(newObj.(*ratypes.RouteAdvertisements).Name)
+    // ... also reconcile when the Accepted or Degraded condition flips ...
+    return false
 }
 ```
 
@@ -367,16 +375,27 @@ var (
 **Example**:
 ```go
 // Error handling with status update
-func (c *Controller) reconcile(name string) error {
+func (c *Controller) reconcile(ctx context.Context, name string) error {
+    // ...
     ra, err := c.raLister.Get(name)
     // ...
 
-    hadUpdates, err := c.reconcileRouteAdvertisements(name, ra)
-    if err != nil && !errors.Is(err, errConfig) && !errors.Is(err, errPending) {
+    generated := c.generateFRRConfigurations(ctx, ra)
+    hadUpdates, err := c.reconcileRouteAdvertisements(ctx, name, ra, &generated)
+    if err != nil {
         return fmt.Errorf("failed to reconcile RouteAdvertisements %q: %w", name, err)
     }
+    // ... errConfig / errPending in generated.failureError() only set the metric result ...
 
-    return c.updateRAStatus(ra, hadUpdates, err) // Convert err to status condition
+    // Convert the generation result to status conditions
+    if err := c.updateRAStatus(ctx, ra, hadUpdates, generated); err != nil {
+        return err
+    }
+    // Retry only when a node reported a retryable failure
+    if generated.hasRetryableNodeError() {
+        return &reportedReconcileError{generated.failureError()}
+    }
+    return nil
 }
 ```
 
@@ -700,57 +719,26 @@ kubectl get crd frrconfigurations.frrk8s.metallb.io
 **Key Test Scenarios**:
 
 1. **RouteAdvertisements Creation with PodNetwork Advertisement**
-   - File: `controller_test.go:100-250`
+   - File: `controller_test.go` (`TestController_reconcile`)
    - Description: Validates FRRConfiguration generation for pod network routes
 
 2. **RouteAdvertisements Creation with EgressIP Advertisement**
-   - File: `controller_test.go:300-450`
+   - File: `controller_test.go` (`TestController_reconcile`)
    - Description: Validates FRRConfiguration generation for EgressIP routes
 
 3. **Target VRF "auto" Mode**
-   - File: `controller_test.go:500-650`
+   - File: `controller_test.go` (`TestController_reconcile`)
    - Description: Verifies per-network VRF advertisement without imports
 
 4. **EVPN Raw Config Generation**
-   - File: `evpn_rawconfig_test.go:50-200`
+   - File: `rawconfig_test.go` (`TestGenerateRawConfig`)
    - Description: Tests global EVPN section, VRF VNI section, VRF EVPN section generation
 
 5. **FRRConfiguration Lifecycle Management**
-   - File: `controller_test.go:700-850`
+   - File: `controller_test.go` (`TestUpdates`, `TestController_updateRAStatus`)
    - Description: Tests create/update/delete of generated FRRConfigurations
 
-**Example Test**:
-```go
-Describe("Route Advertisements Controller", func() {
-    Context("when RouteAdvertisements is created with PodNetwork", func() {
-        It("should generate FRRConfiguration with node host subnets", func() {
-            ra := &ratypes.RouteAdvertisements{
-                ObjectMeta: metav1.ObjectMeta{Name: "test-ra"},
-                Spec: ratypes.RouteAdvertisementsSpec{
-                    Advertisements: []string{ratypes.PodNetwork},
-                    NetworkSelectors: apitypes.NetworkSelectors{
-                        {NetworkSelectionType: apitypes.DefaultNetwork},
-                    },
-                    FRRConfigurationSelector: metav1.LabelSelector{
-                        MatchLabels: map[string]string{"test": "frr"},
-                    },
-                    TargetVRF: "",
-                },
-            }
-
-            _, err := fakeClient.Create(context.TODO(), ra, metav1.CreateOptions{})
-            Expect(err).NotTo(HaveOccurred())
-
-            Eventually(func() int {
-                frrs, _ := fakeClient.List(context.TODO(), metav1.ListOptions{
-                    LabelSelector: "k8s.ovn.org/route-advertisements=test-ra",
-                })
-                return len(frrs.Items)
-            }).Should(BeNumerically(">", 0))
-        })
-    })
-})
-```
+The unit tests are table-driven Go tests (`TestController_reconcile`, `TestUpdates`, `TestController_reconcileOnNetworkActivity`, `TestCrossRASelectionEvents`), not Ginkgo specs. Each case lists the input RouteAdvertisements, FRRConfigurations, NADs and nodes and the FRRConfigurations and status expected after reconciliation.
 
 ### Integration Tests
 
@@ -760,7 +748,7 @@ Describe("Route Advertisements Controller", func() {
 
 ### E2E Tests
 
-**Test Files**: `test/e2e/e2e_route_advertisements.go`
+**Test Files**: `test/e2e/route_advertisements.go`, `test/e2e/route_advertisements_managed_peers.go`, `test/e2e/route_advertisements_partial_failure.go`, `test/e2e/route_advertisements_service_marks.go`
 
 **Scenarios Covered**:
 - Create RouteAdvertisements with DefaultNetwork, verify FRRConfiguration generated
@@ -1415,12 +1403,14 @@ type Controller struct {
     wf *factory.WatchFactory
 
     // Listers
-    eipLister       egressiplisters.EgressIPLister
-    frrLister       frrlisters.FRRConfigurationLister
-    nadLister       nadlisters.NetworkAttachmentDefinitionLister
-    nodeLister      corelisters.NodeLister
-    raLister        ralisters.RouteAdvertisementsLister
-    namespaceLister corelisters.NamespaceLister
+    eipLister         egressiplisters.EgressIPLister
+    frrLister         frrlisters.FRRConfigurationLister
+    nadLister         nadlisters.NetworkAttachmentDefinitionLister
+    nodeLister        corelisters.NodeLister
+    raLister          ralisters.RouteAdvertisementsLister
+    namespaceLister   corelisters.NamespaceLister
+    uplinkStateLister uplinklisters.UplinkStateLister
+    vtepLister        vteplisters.VTEPLister
 
     // Clients
     frrClient frrclientset.Interface
@@ -1428,15 +1418,25 @@ type Controller struct {
     raClient  raclientset.Interface
 
     // Sub-controllers
-    eipController  controllerutil.Controller
-    frrController  controllerutil.Controller
-    nadController  controllerutil.Controller
-    nodeController controllerutil.Controller
-    raController   controllerutil.Controller
-    nsController   controllerutil.Controller
+    eipController         controllerutil.Controller
+    frrController         controllerutil.Controller
+    nadController         controllerutil.Controller
+    nodeController        controllerutil.Controller
+    raController          controllerutil.Controller
+    nsController          controllerutil.Controller
+    uplinkStateController controllerutil.Controller
 
     // Dependencies
     nm networkmanager.Interface
+    // registration with the network manager for network activity changes
+    networkRefReconcilerID uint64
+
+    // networks each RouteAdvertisements selects
+    raNetworksLock sync.RWMutex
+    raNetworks     map[string]sets.Set[string]
+
+    // own writes not yet visible in the informer cache
+    pendingFRR, pendingNAD *pendingWrites
 }
 ```
 
@@ -1444,33 +1444,36 @@ type Controller struct {
 ```go
 type selectedNetworks struct {
     networks            []string                  // Ordered list of selected network names
+    networkInfo         map[string]util.NetInfo
     vrfs                []string                  // Ordered list of selected network VRFs
     networkVRFs         map[string]string         // VRF to network mapping
     subnets             []string                  // Ordered list of all network subnets
     hostSubnets         []string                  // Ordered list of node-specific subnets
     networkSubnets      map[string][]string       // Network to subnets mapping
+    vtepIPsByNode       map[string][]string       // Node to ordered VTEP IP prefixes (EVPN underlay)
+    vtepCIDRs           []string                  // Ordered VTEP CIDRs from referenced VTEP resources
     hostNetworkSubnets  map[string][]string       // Network to node-specific subnets mapping
-    prefixLength        map[string]uint32         // Subnet to host prefix length mapping
-    networkTopology     map[string]string         // Network to topology mapping
+    prefixLength        map[string]uint32         // Network to prefix length mapping
     macVRFConfigs       []*vrfConfig              // Ordered MAC-VRF EVPN configs
     ipVRFConfigs        []*ipVRFConfig            // Ordered IP-VRF EVPN configs
-    networkTransport    map[string]string         // Network to transport mode mapping
+    noOverlayPodSubnets []string                  // Pod subnets used for no-overlay receive filters
+    networkUplinks      map[string]string         // Network to Uplink name mapping
 }
 ```
 
-**EVPN Config Structs**:
+**EVPN Config Structs** (built only through `newVRFConfig` / `newIPVRFConfig` in `validation.go`, which validate every field):
 ```go
 type vrfConfig struct {
-    VNI         int32   // VXLAN Network Identifier
-    RouteTarget string  // BGP route target
+    networkName string  // Network this config belongs to
+    vni         int32   // VXLAN Network Identifier
+    routeTarget string  // BGP route target, empty means use FRR defaults
 }
 
 type ipVRFConfig struct {
     vrfConfig
-    NetworkName string  // Network this config belongs to
-    VRFName     string  // Linux VRF name
-    HasIPv4     bool    // Network has IPv4 subnets
-    HasIPv6     bool    // Network has IPv6 subnets
+    vrfName string  // Linux VRF name
+    hasIPv4 bool    // Network has IPv4 subnets
+    hasIPv6 bool    // Network has IPv6 subnets
 }
 ```
 
@@ -1484,7 +1487,7 @@ func NewController(
     ovnClient *util.OVNClusterManagerClientset,
 ) *Controller
 ```
-**Purpose**: Constructor, initializes six controllers with shared listers/clients
+**Purpose**: Constructor, initializes the RouteAdvertisements, FRRConfiguration, NAD, Node, EgressIP, Namespace and UplinkState controllers with shared listers/clients
 
 ---
 
@@ -1492,54 +1495,50 @@ func NewController(
 ```go
 func (c *Controller) Start() error
 ```
-**Purpose**: Starts all six controller goroutines
+**Purpose**: Registers a network activity reconciler with the network manager (`RegisterNetworkRefReconciler`) and starts the FRRConfiguration, NAD, Node and RouteAdvertisements controllers. The UplinkState controller is started only when Uplink support is enabled, the EgressIP and Namespace controllers only when EgressIP is enabled
 
 ---
 
-#### `reconcile(name string)`
+#### `reconcile(ctx, name)`
 ```go
-func (c *Controller) reconcile(name string) error
+func (c *Controller) reconcile(ctx context.Context, name string) error
 ```
 **Purpose**: Main reconciliation logic for RouteAdvertisements
 
 **Algorithm**:
-1. Get RouteAdvertisements from lister
-2. Call `reconcileRouteAdvertisements()` to generate and update FRRs/NADs
-3. Update RouteAdvertisements status based on errors
+1. If the informer cache does not yet show this RA's own last FRRConfiguration/NAD writes (`pendingWrites.waiting`), recheck later and return
+2. Get RouteAdvertisements from lister (a missing RA is reconciled as a deletion)
+3. Call `generateFRRConfigurations()` to compute the desired FRRConfigurations and selected NADs
+4. Call `reconcileRouteAdvertisements()` to update FRRConfigurations and NAD annotations
+5. Call `updateRAStatus()` and return an error for retry when a node has a retryable failure
 
 ---
 
-#### `generateFRRConfigurations(ra *RouteAdvertisements)`
+#### `generateFRRConfigurations(ctx, ra)`
 ```go
-func (c *Controller) generateFRRConfigurations(ra *ratypes.RouteAdvertisements) (
-    []*frrtypes.FRRConfiguration,
-    []*nadtypes.NetworkAttachmentDefinition,
-    error,
-)
+func (c *Controller) generateFRRConfigurations(ctx context.Context, ra *ratypes.RouteAdvertisements) (result frrGenerationResult)
 ```
-**Purpose**: Generate all FRRConfigurations for a RouteAdvertisements
+**Purpose**: Generate all FRRConfigurations for a RouteAdvertisements. The returned `frrGenerationResult` carries the generated FRRConfigurations (`frrConfigs`), the selected NADs (`nads`), an RA-wide error (`err`) and per-node errors (`nodeErrors`), so that a failure on one node or template does not prevent the others from being published
 
-**Algorithm**:
+**Algorithm** (high level):
 1. Validate advertisement types (PodNetwork/EgressIP) against targetVRF
-2. Select networks matching networkSelectors
+2. Select networks matching networkSelectors (`getSelectedNADs`)
 3. Validate networks (must be default/primary, layer2/layer3)
 4. Gather network metadata (VRFs, subnets, EVPN VNI/RT)
 5. Select FRRConfigurations and map to nodes
 6. Validate EVPN requirements
-7. For each node and FRRConfiguration, generate FRRConfiguration with node-specific prefixes
-8. Return generated FRRConfigurations and selected NADs
+7. For each node and FRRConfiguration template, call `generateFRRConfiguration` with node-specific prefixes
 
 ---
 
-#### `generateFRRConfiguration(ra, source, nodeName, selectedNetworks, matchedNetworks, frrRouterVRFs)`
+#### `generateFRRConfiguration(ra, template, node, selectedNetworks, covered)`
 ```go
 func (c *Controller) generateFRRConfiguration(
     ra *ratypes.RouteAdvertisements,
-    source *frrtypes.FRRConfiguration,
-    nodeName string,
+    template *frrTemplate,
+    node *corev1.Node,
     selectedNetworks *selectedNetworks,
-    matchedNetworks sets.Set[string],
-    frrRouterVRFs sets.Set[string],
+    covered sets.Set[string],
 ) (*frrtypes.FRRConfiguration, error)
 ```
 **Purpose**: Generate a single FRRConfiguration from source for a specific node
@@ -1551,27 +1550,22 @@ func (c *Controller) generateFRRConfiguration(
    - Filter neighbors by IP family, set ToAdvertise
    - For no-overlay networks, set ToReceive
 2. If targetVRF != "auto", generate reciprocal VRF imports
-3. Generate EVPN raw config if needed
+3. Generate raw config with `generateRawConfig` if needed
 4. Label and annotate generated FRRConfiguration
 5. Return generated FRRConfiguration
 
 ---
 
-#### `generateEVPNRawConfig(selectedNetworks, asn, neighbors, vrfASNs)`
+#### `generateRawConfig(selected, vrfNeighbors, vrfASNs)`
 ```go
-func generateEVPNRawConfig(
-    selected *selectedNetworks,
-    asn uint32,
-    neighbors []string,
-    vrfASNs map[string]uint32,
-) string
+func generateRawConfig(selected *selectedNetworks, vrfNeighbors map[string][]frrNeighbor, vrfASNs map[string]uint32) string
 ```
-**Purpose**: Generate raw FRR configuration for EVPN
+**Purpose**: Generate raw FRR configuration for features frr-k8s has no API for (EVPN, VRF-Lite `allowas-in`). Defined in `rawconfig.go`
 
 **Algorithm**:
-1. Generate global EVPN section (router bgp, address-family l2vpn evpn)
-2. Generate VRF VNI sections (vrf <name>, vni <id>)
-3. Generate VRF EVPN sections (router bgp <asn> vrf <name>, address-family l2vpn evpn)
+1. Generate the default VRF router section with neighbors sorted for determinism (`genDefaultVRFSection`)
+2. Generate one VRF to VNI mapping section per IP-VRF (`genVRFVNISection`)
+3. Generate one section per non-default VRF in sorted order (`genNonDefaultVRFSection`), including the `l2vpn evpn` address family when the network has an IP-VRF
 4. Return concatenated raw config string
 
 ---
@@ -1580,20 +1574,18 @@ func generateEVPNRawConfig(
 
 **RouteAdvertisements Update Filter**:
 ```go
-func raNeedsUpdate(oldObj, newObj *ratypes.RouteAdvertisements) bool {
+func raSelectionChanged(oldObj, newObj *ratypes.RouteAdvertisements) bool {
     return oldObj == nil || newObj == nil || oldObj.Generation != newObj.Generation
 }
 ```
+`raNeedsUpdate` (a `Controller` method) returns true when `raSelectionChanged` does, or when the `Accepted` or `Degraded` condition flips. With EVPN enabled a selection change also requeues all RouteAdvertisements.
 
 **FRRConfiguration Update Filter**:
 ```go
-func frrConfigurationNeedsUpdate(oldObj, newObj *frrtypes.FRRConfiguration) bool {
-    // Ignore self-updates
-    if newObj != nil && isOwnUpdate(newObj.ManagedFields) {
-        return false
-    }
-    return oldObj == nil || newObj == nil ||
-        oldObj.Generation != newObj.Generation ||
+func (c *Controller) frrConfigurationNeedsUpdate(oldObj, newObj *frrtypes.FRRConfiguration) bool {
+    // ... own writes (tracked in c.pendingFRR or identified by field manager)
+    // are ignored, requeuing the owning RA when it was waiting for the cache ...
+    return oldObj == nil || newObj == nil || oldObj.Generation != newObj.Generation ||
         !reflect.DeepEqual(oldObj.Labels, newObj.Labels) ||
         oldObj.Annotations[types.OvnRouteAdvertisementsKey] != newObj.Annotations[types.OvnRouteAdvertisementsKey]
 }
@@ -1601,18 +1593,18 @@ func frrConfigurationNeedsUpdate(oldObj, newObj *frrtypes.FRRConfiguration) bool
 
 **NAD Update Filter**:
 ```go
-func nadNeedsUpdate(oldObj, newObj *nadtypes.NetworkAttachmentDefinition) bool {
-    // Ignore self-updates
-    if newObj != nil && isOwnUpdate(newObj.ManagedFields) {
-        return false
-    }
-    // Ignore unsupported NADs
+func (c *Controller) nadNeedsUpdate(oldObj, newObj *nadtypes.NetworkAttachmentDefinition) bool {
+    // ... own annotation patches (tracked in c.pendingNAD or identified by
+    // field manager) are ignored, requeuing only other RAs whose entry changed ...
+
+    // ignore if we don't support this NAD (default network or primary layer2/layer3)
     if !nadSupported(oldObj) && !nadSupported(newObj) {
         return false
     }
     return oldObj == nil || newObj == nil ||
         !reflect.DeepEqual(oldObj.Labels, newObj.Labels) ||
-        oldObj.Annotations[types.OvnRouteAdvertisementsKey] != newObj.Annotations[types.OvnRouteAdvertisementsKey]
+        oldObj.Annotations[types.OvnRouteAdvertisementsKey] != newObj.Annotations[types.OvnRouteAdvertisementsKey] ||
+        oldObj.Annotations[types.OvnRouteAdvertisementsIntentKey] != newObj.Annotations[types.OvnRouteAdvertisementsIntentKey]
 }
 ```
 
@@ -1708,7 +1700,7 @@ status:
 
 ### Source Code
 - [GitHub: controller.go](https://github.com/ovn-org/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/routeadvertisements/controller.go)
-- [GitHub: evpn_rawconfig.go](https://github.com/ovn-org/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/routeadvertisements/evpn_rawconfig.go)
+- [GitHub: rawconfig.go](https://github.com/ovn-org/ovn-kubernetes/blob/master/go-controller/pkg/clustermanager/routeadvertisements/rawconfig.go)
 
 ---
 
@@ -1721,3 +1713,5 @@ status:
 ---
 
 **Feedback**: [ovn-kubernetes/issues](https://github.com/ovn-org/ovn-kubernetes/issues)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

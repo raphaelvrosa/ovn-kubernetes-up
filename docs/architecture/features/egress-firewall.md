@@ -804,3 +804,5 @@ OVN-Kubernetes EgressFirewall provides:
 - Enforce HTTPS-only egress
 
 For implementation details, see [EgressFirewall Controller documentation](../../controllers/ovn-controller/egressfirewall-controller.md) and [EgressFirewall API Specification](../../api-reference/egress-firewall-api-spec.md).
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

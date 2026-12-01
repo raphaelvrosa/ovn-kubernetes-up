@@ -27,7 +27,7 @@ EgressQoS applies Quality of Service (QoS) marking to egress traffic from pods. 
 apiVersion: k8s.ovn.org/v1
 kind: EgressQoS
 metadata:
-  name: backend-qos
+  name: default  # the controller only processes an EgressQoS named "default"
   namespace: backend
 spec:
   egress:
@@ -100,16 +100,16 @@ spec:
 │ │ NBDB               │                                           │
 │ │                    │                                           │
 │ │ QoS:               │                                           │
-│ │ priority=1002,     │                                           │
-│ │   match=outport==  │                                           │
-│ │     @backend_voip  │                                           │
-│ │     && ip4.dst==   │                                           │
+│ │ priority=1000,     │                                           │
+│ │   match=ip4.dst==  │                                           │
 │ │     198.51.100.0/24│                                           │
+│ │     && ip4.src==   │                                           │
+│ │     $<voip AS>     │                                           │
 │ │   action={dscp=46} │                                           │
 │ │                    │                                           │
-│ │ priority=1001,     │                                           │
-│ │   match=outport==  │                                           │
-│ │     @backend_video │                                           │
+│ │ priority=999,      │                                           │
+│ │   match=ip4.src==  │                                           │
+│ │     $<video AS>    │                                           │
 │ │   action={dscp=34} │                                           │
 │ └────────────────────┘                                           │
 └──────────────────────────────────────────────────────────────────┘
@@ -136,182 +136,217 @@ kubectl apply -f egressqos.yaml -n backend
 # Check EgressQoS
 kubectl get egressqos -n backend
 NAME          AGE
-backend-qos   5s
+default   5s
 ```
 
 ### Phase 2: Zone Controller Watches EgressQoS
 
 **Step 2.1**: EgressQoS controller receives event
 
+EgressQoS is implemented directly on the default network controller in ovnkube-controller (there is no separate controller package). `DefaultNetworkController.run` calls `initEgressQoSController` and then `runEgressQoSController`. The informer handlers only enqueue keys; the workers do the work.
+
 ```go
-// go-controller/pkg/ovn/controller/egressqos/egressqos.go
-func (c *EgressQoSController) WatchEgressQoS() {
-    c.watchFactory.AddEgressQoSHandler(
-        cache.ResourceEventHandlerFuncs{
-            AddFunc: func(obj interface{}) {
-                eq := obj.(*egressqosv1.EgressQoS)
-                c.syncEgressQoS(eq)
-            },
-        },
-    )
+// go-controller/pkg/ovn/egressqos.go
+func (oc *DefaultNetworkController) initEgressQoSController(
+    eqInformer egressqosinformer.EgressQoSInformer,
+    podInformer v1coreinformers.PodInformer,
+    nodeInformer v1coreinformers.NodeInformer) error {
+    // ...
+    _, err := eqInformer.Informer().AddEventHandler(factory.WithUpdateHandlingForObjReplace(cache.ResourceEventHandlerFuncs{
+        AddFunc:    oc.onEgressQoSAdd,
+        UpdateFunc: oc.onEgressQoSUpdate,
+        DeleteFunc: oc.onEgressQoSDelete,
+    }))
+    // ... pod handlers (onEgressQoSPodAdd/Update/Delete) feed the "egressqospods" queue
+    // ... node handler (onEgressQoSNodeAdd) feeds the "egressqosnodes" queue
+    return nil
 }
 ```
+
+The EgressQoS worker (`processNextEgressQoSWorkItem`) reads the object from the lister and calls `syncEgressQoS`, which always removes the namespace's existing QoS state first (`cleanEgressQoSNS`) and then, if the object still exists, calls `addEgressQoS`. An EgressQoS whose name is not `default` is ignored.
 
 ### Phase 3: Build QoS Entries from Rules
 
 **Step 3.1**: Parse rules and assign priorities
 
 ```go
-// Build QoS entries from EgressQoS rules
-func (c *EgressQoSController) buildQoSEntries(eq *egressqosv1.EgressQoS) []*nbdb.QoS {
-    qosEntries := []*nbdb.QoS{}
-    basePriority := 1000
-
-    // Process rules in order (first rule gets highest priority)
-    for i, rule := range eq.Spec.Egress {
-        priority := basePriority + (len(eq.Spec.Egress) - i)
-
-        qos := &nbdb.QoS{
-            Priority:  priority,
-            Direction: nbdb.QoSDirectionFromLport,  // Egress from pod
-            Match:     c.buildMatch(rule, eq.Namespace),
-            Action:    map[string]int{
-                "dscp": rule.DSCP,
-            },
-            ExternalIDs: map[string]string{
-                "egressqos": eq.Name,
-                "namespace": eq.Namespace,
-            },
-        }
-
-        qosEntries = append(qosEntries, qos)
+// shallow copies the EgressQoS object provided.
+func (oc *DefaultNetworkController) cloneEgressQoS(raw *egressqosapi.EgressQoS) (*egressQoS, error) {
+    eq := &egressQoS{
+        name:      raw.Name,
+        namespace: raw.Namespace,
+        rules:     make([]*egressQoSRule, 0),
     }
 
-    return qosEntries
+    if len(raw.Spec.Egress) > EgressQoSFlowStartPriority {
+        return nil, fmt.Errorf("cannot create EgressQoS with %d rules - maximum is %d", len(raw.Spec.Egress), EgressQoSFlowStartPriority)
+    }
+
+    var errs []error
+    for i, rule := range raw.Spec.Egress {
+        eqr, err := oc.cloneEgressQoSRule(rule, EgressQoSFlowStartPriority-i)
+        // ... collect err and continue
+        eq.rules = append(eq.rules, eqr)
+    }
+
+    return eq, utilerrors.Join(errs...)
 }
 ```
 
-**Priority Assignment**:
+**Priority Assignment** (`EgressQoSFlowStartPriority` is 1000, the first rule gets the highest priority):
 ```
-Rule 1 (VoIP, dscp=46):     priority=1003 (highest)
-Rule 2 (Video, dscp=34):    priority=1002
-Rule 3 (Backup, dscp=8):    priority=1001 (lowest)
+Rule 1 (VoIP, dscp=46):     priority=1000 (highest)
+Rule 2 (Video, dscp=34):    priority=999
+Rule 3 (Backup, dscp=8):    priority=998 (lowest)
 ```
 
 **Step 3.2**: Build match expression
 
 ```go
-// Build QoS match expression
-func (c *EgressQoSController) buildMatch(rule egressqosv1.EgressQoSRule, namespace string) string {
-    match := ""
+func generateEgressQoSMatch(eq *egressQoSRule, hashedAddressSetNameIPv4, hashedAddressSetNameIPv6 string) string {
+    var src string
+    var dst string
 
-    // Match pods via port group
-    portGroupName := fmt.Sprintf("%s_%s_qos", namespace, getLabelHash(rule.PodSelector))
-    match += fmt.Sprintf("outport == @%s", portGroupName)
-
-    // Match destination (if specified)
-    if rule.DstCIDR != "" && rule.DstCIDR != "0.0.0.0/0" {
-        match += fmt.Sprintf(" && ip4.dst == %s", rule.DstCIDR)
+    switch {
+    case config.IPv4Mode && config.IPv6Mode:
+        src = fmt.Sprintf("(ip4.src == $%s || ip6.src == $%s)", hashedAddressSetNameIPv4, hashedAddressSetNameIPv6)
+    case config.IPv4Mode:
+        src = fmt.Sprintf("ip4.src == $%s", hashedAddressSetNameIPv4)
+    case config.IPv6Mode:
+        src = fmt.Sprintf("ip6.src == $%s", hashedAddressSetNameIPv6)
     }
 
-    return match
+    dst = "ip4.dst == 0.0.0.0/0 || ip6.dst == ::/0" // if the dstCIDR field was not set we treat it as "any" destination
+    if eq.destination != "" {
+        dst = fmt.Sprintf("ip4.dst == %s", eq.destination)
+        if utilnet.IsIPv6CIDRString(eq.destination) {
+            dst = fmt.Sprintf("ip6.dst == %s", eq.destination)
+        }
+    }
+
+    return fmt.Sprintf("(%s) && %s", dst, src)
 }
 ```
 
-**Example Match Expressions**:
+Pods are matched by source IP through an address set, not by a port group.
+
+**Example Match Expressions** (IPv4 single-stack; `$<as-N>` is the hashed address set name of rule N):
 
 ```
 Rule 1 (VoIP):
-  match: "outport == @backend_voip_qos && ip4.dst == 198.51.100.0/24"
+  match: "(ip4.dst == 198.51.100.0/24) && ip4.src == $<as-1>"
 
 Rule 2 (Video):
-  match: "outport == @backend_video_qos"
+  match: "(ip4.dst == 0.0.0.0/0) && ip4.src == $<as-2>"
 
-Rule 3 (Backup):
-  match: "outport == @backend_backup_qos"
+Rule 3 (Backup, no dstCIDR):
+  match: "(ip4.dst == 0.0.0.0/0 || ip6.dst == ::/0) && ip4.src == $<as-3>"
 ```
 
-### Phase 4: Create Port Groups for Pod Selectors
+### Phase 4: Create Address Sets for Pod Selectors
 
-**Step 4.1**: Create port group for each rule
+**Step 4.1**: Create an address set for each rule
 
 ```go
-// Create port group for pods matching selector
-func (c *EgressQoSController) createQoSPortGroup(namespace string, podSelector *metav1.LabelSelector, ruleName string) error {
-    pgName := fmt.Sprintf("%s_%s_qos", namespace, ruleName)
-
-    // Find matching pods
-    selector, _ := metav1.LabelSelectorAsSelector(podSelector)
-    pods, _ := c.podLister.Pods(namespace).List(selector)
-
-    // Build LSP list
-    lsps := []string{}
+func (oc *DefaultNetworkController) createASForEgressQoSRule(podSelector metav1.LabelSelector, namespace string, priority int) (addressset.AddressSet, *sync.Map, error) {
+    // ...
+    podsCache := sync.Map{}
+    asIndex := getEgressQosAddrSetDbIDs(namespace, fmt.Sprintf("%d", priority), oc.controllerName)
+    addrSet, err = oc.addressSetFactory.EnsureAddressSet(asIndex)
+    // ...
+    pods, err := oc.watchFactory.GetPodsBySelector(namespace, podSelector)
+    // ...
+    podsIps := []net.IP{}
     for _, pod := range pods {
-        lspName := fmt.Sprintf("%s_%s", pod.Namespace, pod.Name)
-        lsps = append(lsps, lspName)
+        // we don't handle HostNetworked or completed pods or not-scheduled pods or remote-zone pods
+        if !util.PodWantsHostNetwork(pod) && !util.PodCompleted(pod) && util.PodScheduled(pod) && oc.isPodScheduledOnLocalNode(pod) {
+            podIPs, err := util.GetPodIPsOfNetwork(pod, oc.GetNetInfo(), nil)
+            // ...
+            podsCache.Store(pod.Name, podIPs)
+            podsIps = append(podsIps, podIPs...)
+        }
     }
-
-    // Create port group
-    pg := &nbdb.PortGroup{
-        Name:  pgName,
-        Ports: lsps,
-        ExternalIDs: map[string]string{
-            "egressqos": namespace,
-            "rule":      ruleName,
-        },
-    }
-
-    ops, err := libovsdbops.CreateOrUpdatePortGroupsOps(c.nbClient, nil, pg)
-    _, err = libovsdbops.TransactAndCheck(c.nbClient, ops)
-
-    return nil
+    err = addrSet.SetAddresses(util.StringSlice(podsIps))
+    // ...
+    return addrSet, &podsCache, nil
 }
 ```
+
+The address set is keyed by namespace and rule priority and holds the IPs of the matching pods that are local to this zone. Later pod add/update/delete events are handled by `syncEgressQoSPod`, which adds or removes the pod's IPs in the address set of every rule whose selector it matches.
 
 ### Phase 5: Program QoS in NBDB
 
-**Step 5.1**: Add QoS to logical switch
+**Step 5.1**: Add QoS to logical switches
 
 ```go
-// Add QoS to logical switch
-func (c *EgressQoSController) programQoS(namespace string, qosEntries []*nbdb.QoS) error {
-    switchName := c.nodeName
+func (oc *DefaultNetworkController) addEgressQoS(eqObj *egressqosapi.EgressQoS) error {
+    eq, err := oc.cloneEgressQoS(eqObj)
+    // ...
+    for _, rule := range eq.rules {
+        rule.addrSet, rule.pods, err = oc.createASForEgressQoSRule(rule.podSelector, eq.namespace, rule.priority)
+        // ...
+    }
 
-    // Add QoS to switch
-    ops, err := libovsdbops.AddQoSToLogicalSwitchOps(c.nbClient, nil, switchName, qosEntries...)
-    _, err = libovsdbops.TransactAndCheck(c.nbClient, ops)
+    logicalSwitches, err := oc.egressQoSSwitches()
+    // ...
+    allOps := []ovsdb.Operation{}
+    qoses := []*nbdb.QoS{}
+    for _, r := range eq.rules {
+        hashedIPv4, hashedIPv6 := r.addrSet.GetASHashNames()
+        match := generateEgressQoSMatch(r, hashedIPv4, hashedIPv6)
+        qos := &nbdb.QoS{
+            Direction:   nbdb.QoSDirectionToLport,
+            Match:       match,
+            Priority:    r.priority,
+            Action:      map[string]int{nbdb.QoSActionDSCP: r.dscp},
+            ExternalIDs: getEgressQoSRuleDbIDs(eq.namespace, r.priority).GetExternalIDs(),
+        }
+        qoses = append(qoses, qos)
+    }
 
-    return nil
+    ops, err := libovsdbops.CreateOrUpdateQoSesOps(oc.nbClient, nil, qoses...)
+    // ...
+    for _, sw := range logicalSwitches {
+        ops, err := libovsdbops.AddQoSesToLogicalSwitchOps(oc.nbClient, nil, sw, qoses...)
+        // ...
+    }
+
+    if _, err := libovsdbops.TransactAndCheck(oc.nbClient, allOps); err != nil {
+        return fmt.Errorf("failed to create qos, err: %s", err)
+    }
+    // ...
 }
 ```
+
+`egressQoSSwitches` returns every logical switch in the zone's NBDB except the join, transit and external switches, so the same QoS rows are referenced from each local node switch. When a node switch appears later, `syncEgressQoSNode` attaches the existing QoS rows to it.
 
 **Step 5.2**: NBDB QoS state
 
 ```bash
-# Show QoS on node switch
+# Show EgressQoS rows for the namespace
 kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl find QoS external_ids:egressqos=backend-qos
+  ovn-nbctl find QoS external_ids:\"k8s.ovn.org/owner-type\"=EgressQoS external_ids:\"k8s.ovn.org/name\"=backend
 
 # QoS 1: VoIP (dscp=46)
 _uuid               : qos1-uuid
 action              : {dscp=46}
-direction           : from-lport
-match               : "outport == @backend_voip_qos && ip4.dst == 198.51.100.0/24"
-priority            : 1003
+direction           : to-lport
+match               : "(ip4.dst == 198.51.100.0/24) && ip4.src == $<as-1>"
+priority            : 1000
 
 # QoS 2: Video (dscp=34)
 _uuid               : qos2-uuid
 action              : {dscp=34}
-direction           : from-lport
-match               : "outport == @backend_video_qos"
-priority            : 1002
+direction           : to-lport
+match               : "(ip4.dst == 0.0.0.0/0) && ip4.src == $<as-2>"
+priority            : 999
 
 # QoS 3: Backup (dscp=8)
 _uuid               : qos3-uuid
 action              : {dscp=8}
-direction           : from-lport
-match               : "outport == @backend_backup_qos"
-priority            : 1001
+direction           : to-lport
+match               : "(ip4.dst == 0.0.0.0/0 || ip6.dst == ::/0) && ip4.src == $<as-3>"
+priority            : 998
 ```
 
 ---
@@ -334,7 +369,7 @@ kubectl exec -n backend voip-pod -- curl http://198.51.100.50
 | 1 | Pod netns | 10.128.0.10:54321 | 198.51.100.50:80 | 0 | Pod sends (default DSCP) |
 | 2 | OVS br-int | 10.128.0.10:54321 | 198.51.100.50:80 | 0 | Enter switch |
 | 3 | Node switch (QoS table) | 10.128.0.10:54321 | 198.51.100.50:80 | 0 | **Evaluate QoS rules** |
-| 4 | QoS priority=1003 | 10.128.0.10:54321 | 198.51.100.50:80 | **46** | **Match! Set DSCP=46** |
+| 4 | QoS priority=1000 | 10.128.0.10:54321 | 198.51.100.50:80 | **46** | **Match! Set DSCP=46** |
 | 5 | Node switch (routing) | 10.128.0.10:54321 | 198.51.100.50:80 | 46 | Route to GR |
 | 6 | Gateway router (SNAT) | <SNAT IP>:12345 | 198.51.100.50:80 | 46 | SNAT (DSCP preserved) |
 | 7 | eth0 | <SNAT IP>:12345 | 198.51.100.50:80 | 46 | Exit node |
@@ -356,23 +391,23 @@ kubectl exec -n backend voip-pod -- curl http://198.51.100.50
 kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
   ovn-sbctl lflow-list node1 | grep "ls_out_qos"
 
-# VoIP QoS (priority=1003, dscp=46)
-table=6(ls_out_qos_mark), priority=2003, match=(outport == @backend_voip_qos && ip4.dst == 198.51.100.0/24),
+# VoIP QoS (priority=1000, dscp=46)
+table=6(ls_out_qos_mark), priority=1000, match=((ip4.dst == 198.51.100.0/24) && ip4.src == $<as-1>),
     action=(ip.dscp = 46; next;)
 
-# Video QoS (priority=1002, dscp=34)
-table=6(ls_out_qos_mark), priority=2002, match=(outport == @backend_video_qos),
+# Video QoS (priority=999, dscp=34)
+table=6(ls_out_qos_mark), priority=999, match=((ip4.dst == 0.0.0.0/0) && ip4.src == $<as-2>),
     action=(ip.dscp = 34; next;)
 
-# Backup QoS (priority=1001, dscp=8)
-table=6(ls_out_qos_mark), priority=2001, match=(outport == @backend_backup_qos),
+# Backup QoS (priority=998, dscp=8)
+table=6(ls_out_qos_mark), priority=998, match=((ip4.dst == 0.0.0.0/0 || ip6.dst == ::/0) && ip4.src == $<as-3>),
     action=(ip.dscp = 8; next;)
 ```
 
 **Flow Breakdown**:
 - **table=6**: `ls_out_qos_mark` (Logical Switch Egress QoS Mark)
-- **priority**: NBDB priority + 1000
-- **match**: Port group + destination
+- **priority**: same as the NBDB QoS priority
+- **match**: Destination + pod source address set
 - **action**: `ip.dscp = <value>; next;` - Set DSCP and continue
 
 ---
@@ -386,11 +421,11 @@ table=6(ls_out_qos_mark), priority=2001, match=(outport == @backend_backup_qos),
 ovs-ofctl dump-flows br-int table=6 | grep "set_field.*ip_dscp"
 
 # VoIP QoS (dscp=46)
-table=6, priority=2003, reg15=0x1,ip,nw_dst=198.51.100.0/24
+table=6, priority=1000, ip,nw_src=10.128.0.10,nw_dst=198.51.100.0/24
     actions=set_field:46->ip_dscp,resubmit(,7)
 
 # Video QoS (dscp=34)
-table=6, priority=2002, reg15=0x2,ip
+table=6, priority=999, ip,nw_src=10.128.0.20
     actions=set_field:34->ip_dscp,resubmit(,7)
 ```
 
@@ -480,7 +515,7 @@ DSCP=34 (AF41):
 kubectl get egressqos -n backend
 
 # Show rules
-kubectl get egressqos -n backend backend-qos -o yaml | grep -A50 egress
+kubectl get egressqos -n backend default -o yaml | grep -A50 egress
 ```
 
 ### Check QoS in NBDB
@@ -488,23 +523,23 @@ kubectl get egressqos -n backend backend-qos -o yaml | grep -A50 egress
 ```bash
 # List QoS entries
 kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl find QoS external_ids:egressqos=backend-qos
+  ovn-nbctl find QoS external_ids:\"k8s.ovn.org/owner-type\"=EgressQoS external_ids:\"k8s.ovn.org/name\"=backend
 
 # Show QoS details
 kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
   ovn-nbctl list QoS <qos-uuid>
 ```
 
-### Check Port Groups
+### Check Address Sets
 
 ```bash
-# Show port group for rule
+# Show address sets for the namespace's rules (one per rule priority and IP family)
 kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl find port_group external_ids:egressqos=backend
+  ovn-nbctl find address_set external_ids:\"k8s.ovn.org/owner-type\"=EgressQoS external_ids:\"k8s.ovn.org/name\"=backend
 
-# List ports in port group
+# List pod IPs in an address set
 kubectl exec -n ovn-kubernetes ovnkube-node-node1 -c northd -- \
-  ovn-nbctl get port_group <pg-name> ports
+  ovn-nbctl get address_set <as-name> addresses
 ```
 
 ### Test DSCP Marking
@@ -530,7 +565,7 @@ tcpdump -i eth0 -nn -v -c 10 host <destination> | grep "tos"
 **Possible Causes**:
 1. Pod doesn't match QoS rule selector
 2. QoS entry not created in NBDB
-3. Port group empty
+3. Address set empty (pod not local to the zone, host-networked, or completed)
 
 **Debug**:
 
@@ -540,10 +575,10 @@ kubectl get pod <pod> --show-labels
 kubectl get egressqos <name> -o yaml | grep -A5 podSelector
 
 # Check QoS entry exists
-ovn-nbctl find QoS external_ids:egressqos=<name>
+ovn-nbctl find QoS external_ids:\"k8s.ovn.org/owner-type\"=EgressQoS external_ids:\"k8s.ovn.org/name\"=<namespace>
 
-# Check port group has pods
-ovn-nbctl get port_group <pg-name> ports
+# Check address set has the pod IPs
+ovn-nbctl get address_set <as-name> addresses
 ```
 
 **Fix**: Verify pod labels, restart EgressQoS controller.
@@ -560,10 +595,10 @@ ovn-nbctl get port_group <pg-name> ports
 
 ```bash
 # Check QoS rule priorities
-ovn-nbctl find QoS external_ids:egressqos=<name> | grep priority
+ovn-nbctl find QoS external_ids:\"k8s.ovn.org/owner-type\"=EgressQoS external_ids:\"k8s.ovn.org/name\"=<namespace> | grep priority
 
 # Check which rule is matching
-ovn-sbctl lflow-list node1 | grep "ls_out_qos" | grep <pod-port>
+ovn-sbctl lflow-list node1 | grep "ls_out_qos" | grep <address-set-name>
 ```
 
 **Fix**: Verify rule priorities (first match wins), check DSCP values.
@@ -650,3 +685,5 @@ tcpdump -i eth0 -nn -v -c 20 | grep "tos" | sort | uniq -c
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | Documentation Team | Initial EgressQoS flow (Phase 4, Week 19) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

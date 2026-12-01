@@ -41,20 +41,20 @@ The **Network Policy Controller** implements the standard Kubernetes [NetworkPol
 - Namespace-scoped pod selection (podSelector within namespace)
 - Ingress and egress traffic filtering
 - Peer selection via pod/namespace selectors and IP blocks (CIDR)
-- Named port resolution for ingress/egress rules
+- Numeric port and port range (`endPort`) matching for ingress/egress rules (named ports are not resolved)
 - Default deny behavior (implicit isolation when any policy selects a pod)
 - ACL logging via namespace annotations
-- Stateless ACL support via policy annotation
+- Stateless ACL support via policy annotation (requires `--enable-stateless-netpol`)
 
 **Relationship to Other Policy Types**:
 ```
-Policy Evaluation Order:
-1. AdminNetworkPolicy (priority 0-99 → OVN 30000-20100)
-2. NetworkPolicy (namespace-scoped → OVN 1000-2000 range)  ← This controller
-3. BaselineAdminNetworkPolicy (cluster default → OVN 20000)
+Policy Evaluation Order (OVN ACL tiers, lower tier is evaluated first):
+1. AdminNetworkPolicy          → ACL tier 1 (DefaultANPACLTier)
+2. NetworkPolicy               → ACL tier 2 (DefaultACLTier), priorities 1001 (allow) and 1000 (default deny)  ← This controller
+3. BaselineAdminNetworkPolicy  → ACL tier 3 (DefaultBANPACLTier)
 ```
 
-NetworkPolicy rules have **lower priority** than AdminNetworkPolicy but **higher priority** than BaselineAdminNetworkPolicy.
+The ordering between the three policy types comes from the ACL **tier**, not from the ACL priority number: NetworkPolicy ACLs are evaluated **after** AdminNetworkPolicy ACLs and **before** BaselineAdminNetworkPolicy ACLs. The tiers are defined in `go-controller/pkg/types/const.go`.
 
 **Default Deny Semantics**:
 - If **no NetworkPolicy** selects a pod, all traffic is allowed (implicit allow-all)
@@ -66,7 +66,7 @@ NetworkPolicy rules have **lower priority** than AdminNetworkPolicy but **higher
 **Pod**: `ovnkube-node` (DaemonSet)
 **Container**: `ovnkube-controller` (shared with other zone controllers)
 **Replicas**: 1 per node (zone-scoped)
-**Metrics Port**: 9108
+**Metrics Port**: set with `--metrics-bind-address`; the image entrypoint script `ovnkube.sh` uses port 9410 for the combined ovnkube-controller/ovnkube-node process
 **Leader Election**: No (zone-local reconciliation)
 
 ### API Versions
@@ -80,15 +80,12 @@ NetworkPolicy rules have **lower priority** than AdminNetworkPolicy but **higher
 **Primary Files**:
 ```
 go-controller/pkg/ovn/
-├── base_network_controller_policy.go            # Core policy logic, default deny port groups
-├── network_controller_policy_event_handler.go   # Event handlers for dynamic watchers
-├── default_network_controller_policy.go         # NetworkPolicy CRUD operations
+├── base_network_controller_policy.go            # Core policy logic, default deny port groups, local pod membership
+├── default_network_controller_policy.go         # WatchNetworkPolicy for the default network
 ├── gress_policy.go                              # Ingress/egress rule management
-├── address_set.go                               # Peer address set management
+├── addresssetmanager/addressset_manager.go      # Shared peer address set management (AddressSetManager)
 └── base_network_controller_multipolicy.go       # Multi-network policy support
 ```
-
-**Lines of Code**: ~4500 lines across 6 files
 
 ---
 
@@ -107,9 +104,9 @@ graph TB
     subgraph "ovnkube-controller (per-node)"
         subgraph "Network Policy Controller"
             NPQ[NetworkPolicy<br/>RetryFramework]
-            LOCALQ[LocalPodSelector<br/>Handlers per policy]
-            PEERQ[PeerSelector<br/>Handlers per rule]
-            NSQ[Namespace Handlers<br/>per namespace selector]
+            LOCALQ[Pod handler<br/>reconcileNetworkPolicyPortGroups]
+            PEERQ[AddressSetManager<br/>pod reconcile]
+            NSQ[AddressSetManager<br/>namespace reconcile]
             CACHE[Policy Cache<br/>+ localPods map]
         end
     end
@@ -125,13 +122,13 @@ graph TB
     NP -->|Watch| NPQ
     NS -->|Watch ACL Logging| NPQ
 
-    NPQ -->|Create Policy| LOCALQ
-    NPQ -->|Create Dynamic Watchers| PEERQ
-    NPQ -->|Create Dynamic Watchers| NSQ
+    NPQ -->|Publish podSelector index| LOCALQ
+    NPQ -->|EnsureAddressSet| PEERQ
+    NPQ -->|EnsureAddressSet| NSQ
 
-    LOCALQ -->|Watch Pods<br/>Matching podSelector| POD
-    PEERQ -->|Watch Pods<br/>Matching peer selectors| POD
-    NSQ -->|Watch Namespaces<br/>Matching peer selectors| NS
+    LOCALQ -->|Pod events<br/>matched against podSelector| POD
+    PEERQ -->|Pod events<br/>matched against peer selectors| POD
+    NSQ -->|Namespace events<br/>matched against peer selectors| NS
 
     LOCALQ -->|Update| CACHE
     PEERQ -->|Update| CACHE
@@ -150,7 +147,7 @@ graph TB
 
 ### Watches
 
-The controller uses both **static** and **dynamic** watches:
+The controller only uses **static** watches. No watcher is created per NetworkPolicy:
 
 #### Static Watches
 
@@ -158,15 +155,14 @@ The controller uses both **static** and **dynamic** watches:
 |----------|---------------|--------------|
 | `NetworkPolicy` | Add/Update/Delete | Create/update/delete policy infrastructure |
 | `Namespace` | Update (annotations) | Update ACL logging levels for all policies in namespace |
+| `Pod` (network controller pod handler) | Add/Update/Delete | `reconcileNetworkPolicyPortGroups` / `deletePodNetworkPolicyMembership` add or remove the pod's port from the port groups of the policies in its namespace |
 
-#### Dynamic Watches (Per NetworkPolicy)
+#### Selector Evaluation (Per NetworkPolicy)
 
-| Watcher Type | Purpose | Lifecycle |
-|--------------|---------|-----------|
-| `LocalPodSelectorType` | Watches pods matching policy's `podSelector` | Created on policy add, deleted on policy delete |
-| `PeerNamespaceSelectorType` | Watches namespaces matching peer's `namespaceSelector` | Created per rule with namespace selector |
-| `AddressSetPodSelectorType` | Watches pods matching peer's `podSelector` (namespace-agnostic) | Created per rule with pod selector only |
-| `AddressSetNamespaceAndPodSelectorType` | Watches namespaces for rules with both namespace and pod selectors | Created per rule with both selectors |
+| Selector | How it is evaluated | Lifecycle |
+|----------|---------------------|-----------|
+| Policy `podSelector` | Stored as `np.localPodSelector`; matched against pods on every pod event and once when the policy is created | Indexed on policy add, removed on policy delete |
+| Peer `namespaceSelector` / `podSelector` | Registered with the shared `AddressSetManager` through `EnsureAddressSet`; the manager's own pod, namespace and node reconcilers keep the address set contents up to date | Reference added per rule peer, released with `DeleteAddressSet` on policy delete |
 
 **Example**:
 ```yaml
@@ -177,12 +173,12 @@ metadata:
   namespace: prod
 spec:
   podSelector:
-    matchLabels: {app: web}  # LocalPodSelectorType watches pods in "prod" namespace
+    matchLabels: {app: web}  # np.localPodSelector, matched against pods in "prod" namespace
   ingress:
   - from:
-    - namespaceSelector:      # PeerNamespaceSelectorType watches all namespaces
+    - namespaceSelector:      # peer selectors are handed to AddressSetManager.EnsureAddressSet,
         matchLabels: {tier: frontend}
-      podSelector:            # AddressSetNamespaceAndPodSelectorType watches pods in matching namespaces
+      podSelector:            # which maintains one address set for this selector pair
         matchLabels: {app: client}
 ```
 
@@ -192,13 +188,17 @@ spec:
 
 | NBDB Object | Purpose | Naming | Lifecycle |
 |-------------|---------|--------|-----------|
-| `Port_Group` (per namespace) | Default deny for pods selected by any policy | `<network>_<namespace>_<ingress|egress>` | Created on first policy in namespace |
-| `Port_Group` (per policy) | Groups LSPs matching policy's podSelector | `<network>_<namespace>_<policy-name>` | Per NetworkPolicy |
-| `ACL` (default deny) | Drop unmatched traffic for isolated pods | `<namespace>_<direction>_defaultDeny` | Per namespace (ingress/egress) |
-| `ACL` (ARP allow) | Allow ARP/ND for isolated pods | `<namespace>_<direction>_arpAllow` | Per namespace (ingress/egress) |
-| `ACL` (per rule) | Allow traffic matching policy rules | `<namespace>_<policy-name>_<direction>_<rule-idx>_<protocol>` | Per ingress/egress rule |
-| `Address_Set` | Peer IP addresses for rule matching | `<namespace>.<policy-name>.<direction>.<rule-idx>.<hash>` | Per peer selector |
+| `Port_Group` (per namespace and direction) | Default deny for pods selected by any policy | Hashed name; `external_ids`: `k8s.ovn.org/owner-type=NetpolNamespace`, `k8s.ovn.org/name=<namespace>`, `direction=Ingress\|Egress` | Created with the first policy in the namespace, deleted with the last |
+| `Port_Group` (per policy) | Groups LSPs matching policy's podSelector | Hashed name; `external_ids`: `k8s.ovn.org/owner-type=NetworkPolicy`, `k8s.ovn.org/name=<namespace>:<policy-name>` | Per NetworkPolicy |
+| `ACL` (default deny) | Drop unmatched traffic for isolated pods | ACL name `NP:<namespace>:<Ingress\|Egress>`; `external_ids`: owner type `NetpolNamespace`, `direction`, `type=defaultDeny` | Per namespace (ingress/egress) |
+| `ACL` (ARP allow) | Allow ARP/ND for isolated pods | Same as default deny with `type=arpAllow` | Per namespace (ingress/egress) |
+| `ACL` (ICMP allow) | Allow ICMP/ICMPv6 for isolated pods | Same as default deny with `type=icmpAllow` | Per namespace (ingress/egress), only with `--allow-icmp-network-policy` |
+| `ACL` (per rule) | Allow traffic matching policy rules | ACL name `NP:<namespace>:<policy-name>:<Ingress\|Egress>:<rule-idx>`; `external_ids`: owner type `NetworkPolicy`, `direction`, `gress-index`, `port-policy-protocol`, `ip-block-index` | Per ingress/egress rule and protocol |
+| `ACL` (hairpin allow) | Allow service hairpin traffic | `external_ids`: owner type `NetpolDefault`, `k8s.ovn.org/name=allow-hairpinning`, `direction`; attached to the cluster port group | Two per network (ingress/egress), created at sync |
+| `Address_Set` | Peer IP addresses for rule matching | Hashed name; `external_ids`: `k8s.ovn.org/owner-type=PodSelector`, `k8s.ovn.org/name=<selector key>`, `ip-family` | Owned by the shared `AddressSetManager`, shared by all users of the same selector |
 | `Logical_Switch_Port` | Referenced for policy subjects and peers | (existing LSPs) | Referenced only (not managed) |
+
+Port group and address set names are hashes (`a<number>`, `util.HashForOVN`) of the object's primary ID, so objects are looked up by `external_ids`, not by a readable name. The ID types are defined in `go-controller/pkg/libovsdb/ops/db_object_types.go`.
 
 **Kubernetes Status Updates**:
 - None (NetworkPolicy v1 API has no status field)
@@ -221,9 +221,10 @@ spec:
 
 ### Main Reconciliation Algorithm
 
-The controller uses a **hybrid architecture**:
+The controller combines three pieces:
 - **Static retry framework** for NetworkPolicy CRUD operations
-- **Dynamic watchers** (per policy) for pod/namespace changes
+- **Pod-driven membership**: the network controller's pod handler adds/removes local pods to/from policy port groups
+- **Shared `AddressSetManager`** for peer selectors (pod/namespace changes only update Address_Set contents)
 
 ```mermaid
 stateDiagram-v2
@@ -236,8 +237,8 @@ stateDiagram-v2
     BuildGressPolicies --> CreateAddressSets: For peer selectors
     CreateAddressSets --> CreateDefaultDenyPG: If first policy in namespace
     CreateDefaultDenyPG --> CreatePolicyPG: With ACLs attached
-    CreatePolicyPG --> StartPeerWatchers: For namespace/pod selectors
-    StartPeerWatchers --> StartLocalPodWatcher: For podSelector
+    CreatePolicyPG --> StartPeerWatchers: Peer address sets ensured (AddressSetManager)
+    StartPeerWatchers --> StartLocalPodWatcher: Publish podSelector index, sync existing pods
     StartLocalPodWatcher --> [*]
 
     StartLocalPodWatcher --> LocalPodAdd: Pod matches podSelector
@@ -252,19 +253,19 @@ stateDiagram-v2
 
     StartPeerWatchers --> PeerPodAdd: Pod matches peer selector
     PeerPodAdd --> AddToAddressSet: Add pod IPs to Address_Set
-    AddToAddressSet --> UpdateACLs: Rebuild ACLs with updated Address_Set refs
+    AddToAddressSet --> UpdateACLs: ACLs unchanged (reference Address_Set by name)
     UpdateACLs --> [*]
 
     StartPeerWatchers --> PeerNamespaceAdd: Namespace matches selector
-    PeerNamespaceAdd --> CreateNamespaceAddressSet: Create Address_Set for namespace
-    CreateNamespaceAddressSet --> WatchPodsInNamespace: Start pod watcher for namespace
+    PeerNamespaceAdd --> CreateNamespaceAddressSet: AddressSetManager reconciles affected Address_Sets
+    CreateNamespaceAddressSet --> WatchPodsInNamespace: Pod IPs of the namespace added
     WatchPodsInNamespace --> [*]
 
-    PolicyDelete --> StopWatchers: Stop all dynamic watchers
+    PolicyDelete --> StopWatchers: Mark deleted, remove from namespace index
     StopWatchers --> DeletePolicyPG: Delete policy Port_Group and ACLs
     DeletePolicyPG --> RemoveFromDefaultDenyPG2: Remove policy's pods from default deny
     RemoveFromDefaultDenyPG2 --> DeleteDefaultDenyPG: If last policy in namespace
-    DeleteDefaultDenyPG --> DeleteAddressSets: Delete all Address_Sets for policy
+    DeleteDefaultDenyPG --> DeleteAddressSets: Release peer Address_Set references
     DeleteAddressSets --> [*]
 
     NamespaceUpdate --> UpdateDefaultDenyACLs: Update ACL logging for default deny
@@ -274,285 +275,291 @@ stateDiagram-v2
 
 ### NetworkPolicy Reconciliation Logic
 
-**Entry Point**: Triggered by NetworkPolicy watch events
+**Entry Point**: Triggered by NetworkPolicy watch events. The network controller's event handler calls `addNetworkPolicy` for add events and `deleteNetworkPolicy` for delete events (`go-controller/pkg/ovn/base_network_controller_policy.go`).
 
 ```go
-// Simplified reconciliation flow
-func (bnc *BaseNetworkController) handleNetworkPolicyAdd(policy *knet.NetworkPolicy) error {
+// Abbreviated reconciliation flow
+func (bnc *BaseNetworkController) addNetworkPolicy(policy *knet.NetworkPolicy) error {
+    // 1. Save the namespace ACL logging config, then release the namespace lock
     npKey := getPolicyKey(policy)  // "namespace/name"
-
-    // Get ACL logging config from namespace
-    nsInfo, err := bnc.waitForNamespaceLocked(policy.Namespace)
+    nsInfo, nsUnlock := bnc.getNamespaceLocked(policy.Namespace, true)
+    if nsInfo == nil {
+        return fmt.Errorf("unable to get namespace for network policy %s: namespace doesn't exist", npKey)
+    }
     aclLogging := nsInfo.aclLogging
+    nsUnlock()
 
-    // Create network policy infrastructure
-    np, err := bnc.createNetworkPolicy(policy, &aclLogging)
+    // 2. Create the network policy without the namespace lock.
+    //    On failure, cleanupNetworkPolicy is attempted straight away (deferred).
+    _, err := bnc.createNetworkPolicy(policy, &aclLogging)
+    if err != nil {
+        return fmt.Errorf("failed to create Network Policy %s: %v", npKey, err)
+    }
 
-    // Track policy in namespace
+    // 3. Lock the namespace again
+    nsInfo, nsUnlock = bnc.getNamespaceLocked(policy.Namespace, false)
+    // ... (error if the namespace was deleted meanwhile)
+    defer nsUnlock()
+
+    // 4. If the ACL logging levels changed while the policy was being created,
+    //    update the default deny ACLs and/or the policy ACLs
+    // ...
+
+    // 5. Subscribe the policy to namespace update events
     nsInfo.relatedNetworkPolicies[npKey] = true
+    return nil
+}
+```
+
+`createNetworkPolicy` runs under the per-policy key lock of `bnc.networkPolicies` and performs the steps below. Allow ACLs are created before pods are added to the default deny port groups, to avoid disrupting existing connections.
+
+**Step 1: Build Gress Policies**
+
+The controller parses ingress and egress rules into `gressPolicy` objects (`go-controller/pkg/ovn/gress_policy.go`). This is done inline in `createNetworkPolicy`:
+
+```go
+// Inside createNetworkPolicy (abbreviated)
+for i, ingressJSON := range policy.Spec.Ingress {
+    ingress := newGressPolicy(knet.PolicyTypeIngress, i, policy.Namespace, policy.Name, bnc.controllerName, statelessNetPol, bnc.GetNetInfo())
+    np.ingressPolicies = append(np.ingressPolicies, ingress)
+
+    // Each ingress rule can have multiple ports to which we allow traffic.
+    for _, portJSON := range ingressJSON.Ports {
+        ingress.addPortPolicy(&portJSON)
+    }
+
+    for _, fromJSON := range ingressJSON.From {
+        err := bnc.setupGressPolicy(np, ingress, fromJSON)
+        if err != nil {
+            return err
+        }
+    }
+}
+
+// Egress rules are handled the same way with knet.PolicyTypeEgress and egressJSON.To
+// ...
+```
+
+`setupGressPolicy` handles one peer of a rule:
+
+```go
+func (bnc *BaseNetworkController) setupGressPolicy(np *networkPolicy, gp *gressPolicy,
+    peer knet.NetworkPolicyPeer) error {
+    // IP blocks are stored for direct ACL matching
+    if peer.IPBlock != nil {
+        gp.addIPBlock(peer.IPBlock)
+        return nil
+    }
+    // ...
+    // nil pod selector is equivalent to empty pod selector, which selects all
+    podSelector := peer.PodSelector
+    if podSelector == nil {
+        podSelector = &metav1.LabelSelector{}
+    }
+    // Ask the shared AddressSetManager for the address set of this selector
+    asKey, ipv4as, ipv6as, err := bnc.addressSetManager.EnsureAddressSet(
+        podSelector, peer.NamespaceSelector, nil, np.namespace, np.getKeyWithKind(), bnc.controllerName, bnc.GetNetInfo(), useNamespaceAddrSet(peer))
+    // The key is recorded even on error, for later cleanup or retry
+    np.peerAddressSets = append(np.peerAddressSets, asKey)
+    if err != nil {
+        return fmt.Errorf("failed to ensure pod selector address set %s: %v", asKey, err)
+    }
+    gp.addPeerAddressSets(ipv4as, ipv6as)
 
     return nil
 }
 ```
 
-**Step 1: Build Gress Policies**
-
-The controller parses ingress and egress rules into `gressPolicy` objects:
-
-```go
-func (bnc *BaseNetworkController) buildNetworkPolicyGressPolicies(
-    policy *knet.NetworkPolicy, statelessNetPol bool) ([]*gressPolicy, []*gressPolicy, []*policyHandler, error) {
-
-    ingressPolicies := []*gressPolicy{}
-    egressPolicies := []*gressPolicy{}
-    policyHandlers := []*policyHandler{}
-
-    // Build ingress policies
-    for i, ingressJSON := range policy.Spec.Ingress {
-        // Create gressPolicy object
-        gp := newGressPolicy(knet.PolicyTypeIngress, i, policy.Namespace, policy.Name, bnc.controllerName, statelessNetPol)
-
-        // Parse ports
-        gp.portPolicies = convertPorts(ingressJSON.Ports)
-
-        // Parse peers (pod/namespace selectors, IP blocks)
-        for _, peer := range ingressJSON.From {
-            if peer.NamespaceSelector != nil || peer.PodSelector != nil {
-                // Create address set for peer
-                asIndex := bnc.GetNetworkPolicyPeerAddrSetDbIDs(...)
-                as, err := bnc.addressSetFactory.NewAddressSet(asIndex, nil)
-
-                // Store address set reference
-                gp.addPeerAddressSet(as)
-                gp.hasPeerSelector = true
-
-                // Track handler for dynamic watches
-                policyHandlers = append(policyHandlers, &policyHandler{
-                    gress: gp,
-                    namespaceSelector: peer.NamespaceSelector,
-                })
-            }
-
-            if peer.IPBlock != nil {
-                // Store IP block for direct ACL matching
-                gp.ipBlocks = append(gp.ipBlocks, peer.IPBlock)
-            }
-        }
-
-        ingressPolicies = append(ingressPolicies, gp)
-    }
-
-    // Build egress policies (similar logic)
-    // ...
-
-    return ingressPolicies, egressPolicies, policyHandlers, nil
-}
-```
+Peer address sets are owned by the shared `AddressSetManager` (`go-controller/pkg/ovn/addresssetmanager/addressset_manager.go`), not by the policy. Policies with the same peer selector share one address set; the policy only holds a reference (`np.peerAddressSets`).
 
 **Step 2: Create Default Deny Port Groups**
 
-If this is the first NetworkPolicy in the namespace, create default deny infrastructure:
+`addPolicyToDefaultPortGroups` registers the policy in the namespace's shared `defaultDenyPortGroups` entry. If this is the first NetworkPolicy in the namespace, it creates the default deny infrastructure:
 
 ```go
+// must be called with defaultDenyPortGroups lock
 func (bnc *BaseNetworkController) createDefaultDenyPGAndACLs(namespace, policy string, aclLogging *libovsdbutil.ACLLoggingLevels) error {
-    // Create ingress default deny Port_Group
-    ingressPGName := bnc.defaultDenyPortGroupName(namespace, libovsdbutil.ACLIngress)
-    ingressDenyACL := &nbdb.ACL{
-        Priority: 1000,  // types.DefaultDenyPriority
-        Match: fmt.Sprintf("inport == @%s", ingressPGName),
-        Action: nbdb.ACLActionDrop,
-        Severity: aclLogging.Deny,
-    }
-    ingressAllowACL := &nbdb.ACL{
-        Priority: 1001,  // types.DefaultAllowPriority
-        Match: fmt.Sprintf("inport == @%s && (arp || nd)", ingressPGName),
-        Action: nbdb.ACLActionAllow,
-    }
-
-    ingressPG := &nbdb.PortGroup{
-        Name: ingressPGName,
-        ACLs: []*nbdb.ACL{ingressDenyACL, ingressAllowACL},
-        Ports: []string{},  // Populated by local pod handlers
-    }
-
-    // Create egress default deny Port_Group (similar)
+    ingressPGIDs := bnc.getDefaultDenyPolicyPortGroupIDs(namespace, libovsdbutil.ACLIngress)
+    ingressPGName := libovsdbutil.GetPortGroupName(ingressPGIDs)
+    ingressACLs := bnc.buildDenyACLs(namespace, ingressPGName, aclLogging, libovsdbutil.ACLIngress)
+    egressPGIDs := bnc.getDefaultDenyPolicyPortGroupIDs(namespace, libovsdbutil.ACLEgress)
+    egressPGName := libovsdbutil.GetPortGroupName(egressPGIDs)
+    egressACLs := bnc.buildDenyACLs(namespace, egressPGName, aclLogging, libovsdbutil.ACLEgress)
+    allACLs := append(ingressACLs, egressACLs...)
+    ops, err := libovsdbops.CreateOrUpdateACLsOps(bnc.nbClient, nil, bnc.GetSamplingConfig(), allACLs...)
     // ...
 
-    ops, err := libovsdbops.CreateOrUpdatePortGroupsOps(bnc.nbClient, nil, ingressPG, egressPG)
+    // Port groups start without ports; ports are added when local pods are selected
+    ingressPG := libovsdbutil.BuildPortGroup(ingressPGIDs, nil, ingressACLs)
+    egressPG := libovsdbutil.BuildPortGroup(egressPGIDs, nil, egressACLs)
+    ops, err = libovsdbops.CreateOrUpdatePortGroupsOps(bnc.nbClient, ops, ingressPG, egressPG)
+    // ...
     _, err = libovsdbops.TransactAndCheck(bnc.nbClient, ops)
-    return err
+    // ...
+    return nil
 }
 ```
 
+`buildDenyACLs` builds, per direction, a drop ACL at `types.DefaultDenyPriority`, an ARP/ND allow ACL (`(arp || nd)`) at `types.DefaultAllowPriority`, and, when `config.OVNKubernetesFeature.AllowICMPNetworkPolicy` is set, an ICMP allow ACL (`(icmp || icmp6)`).
+
 **Step 3: Create Policy Port Group and ACLs**
 
-Create a Port_Group for pods matching the policy's podSelector:
+Still inside `createNetworkPolicy`, a Port_Group for pods matching the policy's podSelector is created together with the policy ACLs. The port group is created without ports:
 
 ```go
-func (bnc *BaseNetworkController) createNetworkPolicy(policy *knet.NetworkPolicy, aclLogging *libovsdbutil.ACLLoggingLevels) (*networkPolicy, error) {
-    // Build gress policies (from Step 1)
-    ingressPolicies, egressPolicies, policyHandlers, err := bnc.buildNetworkPolicyGressPolicies(policy, statelessNetPol)
+// Inside createNetworkPolicy (abbreviated)
+pgDbIDs := bnc.getNetworkPolicyPortGroupDbIDs(policy.Namespace, policy.Name)
+np.portGroupName = libovsdbutil.GetPortGroupName(pgDbIDs)
+ops := []ovsdb.Operation{}
 
-    // Create port group for this policy
-    np.portGroupName = bnc.getNetworkPolicyPGName(policy.Namespace, policy.Name)
+acls := bnc.buildNetworkPolicyACLs(np, aclLogging)
+ops, err = libovsdbops.CreateOrUpdateACLsOps(bnc.nbClient, ops, bnc.GetSamplingConfig(), acls...)
+// ...
 
-    // Build ACLs for all rules
-    acls := []*nbdb.ACL{}
-    for _, gp := range ingressPolicies {
-        acls = append(acls, gp.buildACLs(np.portGroupName, aclLogging)...)
-    }
-    for _, gp := range egressPolicies {
-        acls = append(acls, gp.buildACLs(np.portGroupName, aclLogging)...)
-    }
+pg := libovsdbutil.BuildPortGroup(pgDbIDs, nil, acls)
+ops, err = libovsdbops.CreateOrUpdatePortGroupsOps(bnc.nbClient, ops, pg)
+// ...
 
-    // Create Port_Group with ACLs
-    pg := &nbdb.PortGroup{
-        Name: np.portGroupName,
-        ACLs: acls,
-        Ports: []string{},  // Populated by local pod handlers
-    }
-
-    ops, err := libovsdbops.CreateOrUpdatePortGroupsOps(bnc.nbClient, nil, pg)
-    _, err = libovsdbops.TransactAndCheck(bnc.nbClient, ops)
-
-    return np, nil
-}
+_, err = libovsdbops.TransactAndCheck(bnc.nbClient, ops)
 ```
 
 **Step 4: ACL Generation**
 
-Each ingress/egress rule generates ACLs based on ports and peers:
+`buildNetworkPolicyACLs` calls `buildLocalPodACLs` on every ingress and egress `gressPolicy`. Each rule generates ACLs based on ports and peers:
 
 ```go
-func (gp *gressPolicy) buildACLs(pgName string, aclLogging *libovsdbutil.ACLLoggingLevels) []*nbdb.ACL {
-    acls := []*nbdb.ACL{}
-
-    // Base match: traffic to/from policy's Port_Group
-    lportMatch := libovsdbutil.GetACLMatch(pgName, "", gp.aclDirection())
-
-    // Build L3 match from peer selectors and IP blocks
-    l3Matches := []string{}
-
-    // Add matches for peer address sets
-    gp.peerV4AddressSets.Range(func(key, value interface{}) bool {
-        asName := value.(string)
-        l3Matches = append(l3Matches, fmt.Sprintf("ip4.src == $%s", asName))
-        return true
-    })
-
-    // Add matches for IP blocks
-    for _, ipBlock := range gp.ipBlocks {
-        cidrMatch := buildCIDRMatch(ipBlock.CIDR, ipBlock.Except)
-        l3Matches = append(l3Matches, cidrMatch)
+func (gp *gressPolicy) buildLocalPodACLs(portGroupName string, aclLogging *libovsdbutil.ACLLoggingLevels) (createdACLs []*nbdb.ACL,
+    skippedACLs []*nbdb.ACL) {
+    // Base match: traffic to/from the policy's Port_Group
+    var lportMatch string
+    if gp.policyType == knet.PolicyTypeIngress {
+        lportMatch = fmt.Sprintf("outport == @%s", portGroupName)
+    } else {
+        lportMatch = fmt.Sprintf("inport == @%s", portGroupName)
     }
-
-    // If no peers specified, allow from anywhere
-    if len(l3Matches) == 0 && !gp.hasPeerSelector {
-        l3Matches = []string{"ip4", "ip6"}
+    action := nbdb.ACLActionAllowRelated
+    if gp.isNetPolStateless {
+        action = nbdb.ACLActionAllowStateless
     }
-
-    // Build ACLs for each protocol
+    // One set of ACLs per protocol
     for protocol, l4Match := range libovsdbutil.GetL4MatchesFromNetworkPolicyPorts(gp.portPolicies) {
-        for _, l3Match := range l3Matches {
-            match := fmt.Sprintf("%s && %s && %s", lportMatch, l3Match, l4Match)
-
-            acl := &nbdb.ACL{
-                Priority: 1001,  // types.DefaultAllowPriority (higher than default deny)
-                Match: match,
-                Action: nbdb.ACLActionAllowRelated,  // or ACLActionAllow for stateless
-                Severity: aclLogging.Allow,
-                Direction: gp.aclPipeline,
+        if len(gp.ipBlocks) > 0 {
+            // A single combined ACL for all IP blocks of the rule
+            ipBlockMatch := gp.getMatchFromIPBlock(lportMatch, l4Match)
+            aclIDs := gp.getNetpolACLDbIDs(ipBlockCombinedIdx, protocol)
+            acl := libovsdbutil.BuildACLWithDefaultTier(aclIDs, types.DefaultAllowPriority, ipBlockMatch, action,
+                aclLogging, gp.aclPipeline)
+            createdACLs = append(createdACLs, acl)
+        }
+        // If there are pod/namespace selectors, allow packets from/to those address sets;
+        // if the rule has no peers at all, allow from all sources or to all destinations.
+        if gp.hasPeerSelector || gp.isEmpty() {
+            var l3Match, addrSetMatch string
+            if gp.isEmpty() {
+                l3Match = gp.allIPsMatch()
+            } else {
+                l3Match = gp.getL3MatchFromAddressSet()
             }
-            acls = append(acls, acl)
+            // addrSetMatch = "<l3Match> [&& <l4Match>] && <lportMatch>"
+            // ...
+            aclIDs := gp.getNetpolACLDbIDs(emptyIdx, protocol)
+            acl := libovsdbutil.BuildACLWithDefaultTier(aclIDs, types.DefaultAllowPriority, addrSetMatch, action,
+                aclLogging, gp.aclPipeline)
+            // An ACL with an empty l3Match is returned in skippedACLs instead
+            // ...
         }
     }
-
-    return acls
+    return
 }
 ```
 
 **Example ACL Matches**:
 ```
-// Ingress rule: Allow TCP port 80 from namespace "frontend"
-inport == @prod_web-policy &&
-ip4.src == $prod.web-policy.ingress.0.hash123 &&
-tcp && tcp.dst == 80
+// Ingress rule: Allow TCP port 80 from a peer selector (IPv4 single stack)
+ip4.src == {$a1234567890} && tcp && tcp.dst==80 && outport == @a9876543210
 
 // Egress rule: Allow to 10.0.0.0/8 except 10.1.0.0/16
-outport == @prod_web-policy &&
-(ip4.dst == 10.0.0.0/8 && ip4.dst != 10.1.0.0/16)
+(ip4.dst == 10.0.0.0/8 && ip4.dst != {10.1.0.0/16}) && inport == @a9876543210
 
-// Action: allow-related (stateful) or allow (stateless)
+// Port group and address set names are hashed names derived from their DB IDs
+// Action: allow-related (stateful) or allow-stateless (stateless)
 // Priority: 1001 (higher than default deny at 1000)
 ```
 
-**Step 5: Start Dynamic Watchers**
+**Step 5: Publish the Local Pod Selector and Sync Existing Pods**
 
-Create dynamic watchers for pod/namespace selectors:
+There are no per-policy pod or namespace watchers. After the port group exists, `createNetworkPolicy` stores the parsed `podSelector` in `np.localPodSelector`, indexes the policy by namespace, and adds the pods that already match:
 
 ```go
-// Start peer namespace watchers
-for _, handler := range policyHandlers {
-    if handler.namespaceSelector != nil {
-        sel, _ := metav1.LabelSelectorAsSelector(handler.namespaceSelector)
+// Inside createNetworkPolicy (abbreviated)
+sel, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
+// ...
+np.localPodSelector = sel
+bnc.addNetworkPolicyToNamespaceIndex(np)
 
-        retryFramework := bnc.newNetpolRetryFramework(
-            factory.PeerNamespaceSelectorType,
-            nil,  // No sync function
-            &NetworkPolicyExtraParameters{np: np, gp: handler.gress},
-            np.cancelableContext.Done(),
-        )
-
-        nsHandler, err := retryFramework.WatchResourceFiltered("", sel)
-        np.reconcilePeerNamespaces = append(np.reconcilePeerNamespaces, &peerNamespacesRetry{
-            retryFramework: retryFramework,
-            handler: nsHandler,
-        })
-    }
+// Pod events observing the published policy wait on the policy lock until
+// this initial snapshot is committed.
+pods, err := bnc.watchFactory.GetPodsBySelector(policy.Namespace, policy.Spec.PodSelector)
+// ...
+if err := bnc.addLocalPodsToNetworkPolicy(np, objs...); err != nil {
+    return fmt.Errorf("failed to sync local pods for network policy %s/%s: %w", policy.Namespace, policy.Name, err)
 }
-
-// Start local pod watcher
-sel, _ := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
-retryLocalPods := bnc.newNetpolRetryFramework(
-    factory.LocalPodSelectorType,
-    syncFunc,
-    &NetworkPolicyExtraParameters{np: np},
-    np.cancelableContext.Done(),
-)
-podHandler, err := retryLocalPods.WatchResourceFiltered(policy.Namespace, sel)
-np.localPodHandler = podHandler
 ```
 
 **Step 6: Local Pod Event Handling**
 
-When a pod matching the policy's podSelector is added:
+Local pod membership is driven by the network controller's regular pod handler. After a pod add/update is processed, the controller calls `reconcileNetworkPolicyPortGroups`, which checks the pod against every policy indexed for the pod's namespace:
 
 ```go
-func (bnc *BaseNetworkController) handleLocalPodSelectorAddFunc(np *networkPolicy, objs ...interface{}) error {
-    np.RLock()
-    defer np.RUnlock()
-    if np.deleted {
-        return nil
+func (bnc *BaseNetworkController) reconcileNetworkPolicyPortGroups(pod *corev1.Pod) error {
+    var errs []error
+    for _, npKey := range bnc.getNetworkPolicyKeysForNamespace(pod.Namespace) {
+        err := bnc.networkPolicies.DoWithLock(npKey, func(npKey string) error {
+            np, ok := bnc.networkPolicies.Load(npKey)
+            if !ok || np.deleted || np.localPodSelector == nil {
+                return nil
+            }
+            if np.localPodSelector.Matches(labels.Set(pod.Labels)) {
+                return bnc.addLocalPodsToNetworkPolicy(np, pod)
+            }
+            return bnc.deleteLocalPodsFromNetworkPolicy(np, pod)
+        })
+        // ... (errors are collected)
     }
+    return utilerrors.Join(errs...)
+}
+```
 
-    // Get LSP UUIDs for new pods
+On pod delete, `deletePodNetworkPolicyMembership` removes the pod from every policy of its namespace. Adding pods to a policy:
+
+```go
+func (bnc *BaseNetworkController) addLocalPodsToNetworkPolicy(np *networkPolicy, objs ...interface{}) error {
+    // Get LSP UUIDs for new pods that are not listed in np.localPods
+    // (only pods scheduled on a local zone node with a port in the logical port cache)
     portNamesToUUIDs, policyPortUUIDs, errs := bnc.getNewLocalPolicyPorts(np, objs...)
 
     if len(portNamesToUUIDs) > 0 {
-        ops := []ovsdb.Operation{}
-
+        var err error
         // Add pods to policy port group
-        ops, err := libovsdbops.AddPortsToPortGroupOps(bnc.nbClient, ops, np.portGroupName, policyPortUUIDs...)
-
-        // Add pods to default deny port groups (ingress and/or egress)
-        err = bnc.denyPGAddPorts(np, portNamesToUUIDs, ops)
-
-        // Update np.localPods cache
+        var ops []ovsdb.Operation
+        if !PortGroupHasPorts(bnc.nbClient, np.portGroupName, policyPortUUIDs) {
+            ops, err = libovsdbops.AddPortsToPortGroupOps(bnc.nbClient, nil, np.portGroupName, policyPortUUIDs...)
+            // ...
+        }
+        // Add pods to default deny port groups (ingress and/or egress);
+        // ops are transacted by denyPGAddPorts
+        if err = bnc.denyPGAddPorts(np, portNamesToUUIDs, ops); err != nil {
+            return fmt.Errorf("unable to add new pod to default deny port group: %v", err)
+        }
+        // All operations were successful, update np.localPods
         for portName, portUUID := range portNamesToUUIDs {
             np.localPods.Store(portName, portUUID)
         }
     }
 
+    if len(errs) > 0 {
+        return utilerrors.Join(errs...)
+    }
     return nil
 }
 ```
@@ -562,15 +569,20 @@ func (bnc *BaseNetworkController) handleLocalPodSelectorAddFunc(np *networkPolic
 The controller uses reference counting to manage default deny port groups:
 
 ```go
+// defaultDenyPortGroups is a shared object and should be used by only 1 thread at a time
 type defaultDenyPortGroups struct {
     // ingressPortToPolicies maps port name → set of policy keys
     ingressPortToPolicies map[string]sets.Set[string]
     egressPortToPolicies  map[string]sets.Set[string]
-    // policies is a map of all policies using this port group
+    // policies is a map of policies that use this port group
     policies map[string]bool
 }
 
-func (sharedPGs *defaultDenyPortGroups) addPortsForPolicy(np *networkPolicy, portNamesToUUIDs map[string]string) (ingressDenyPorts, egressDenyPorts []string) {
+func (sharedPGs *defaultDenyPortGroups) addPortsForPolicy(np *networkPolicy,
+    portNamesToUUIDs map[string]string) (ingressDenyPorts, egressDenyPorts []string) {
+    ingressDenyPorts = []string{}
+    egressDenyPorts = []string{}
+
     if np.isIngress {
         for portName, portUUID := range portNamesToUUIDs {
             // Only add to port group if this is the first policy selecting this pod
@@ -594,64 +606,48 @@ func (sharedPGs *defaultDenyPortGroups) addPortsForPolicy(np *networkPolicy, por
 
 **Step 7: Peer Event Handling**
 
-When a pod matching a peer selector is added:
-
-```go
-func (bnc *BaseNetworkController) handlePodAddUpdate(peerAS *PodSelectorAddrSetHandlerInfo, obj interface{}) error {
-    pod := obj.(*corev1.Pod)
-
-    // Get pod IPs
-    podIPs, err := util.GetPodIPsOfNetwork(pod, &util.DefaultNetInfo{}, nil)
-
-    // Add IPs to address set
-    err = peerAS.addressSet.AddIPs(podIPs)
-
-    // Update gress policy's cached address set
-    peerAS.gp.addPeerAddressSet(peerAS.addressSet)
-
-    // Rebuild ACLs with updated address set references
-    err = bnc.updateACLsForPolicy(peerAS.np, peerAS.gp)
-
-    return nil
-}
-```
+The NetworkPolicy code does not handle peer pod or namespace events itself. The shared `AddressSetManager` watches pods, namespaces and nodes (`reconcilePod`, `reconcileNamespace`, `reconcileNode`) and recomputes the affected address sets in `reconcileAddressSet`. Because the policy ACLs reference the address sets by name, peer changes update only the Address_Set contents; the ACLs are not rebuilt.
 
 ### Policy Deletion Logic
 
-When a NetworkPolicy is deleted:
+When a NetworkPolicy is deleted, `deleteNetworkPolicy` first removes the policy from `nsInfo.relatedNetworkPolicies` and then, under the policy key lock, calls `cleanupNetworkPolicy`:
 
 ```go
+// cleanupNetworkPolicy should be retriable
+// It updates bnc.networkPolicies on success, should be called with bnc.networkPolicies key locked.
 func (bnc *BaseNetworkController) cleanupNetworkPolicy(np *networkPolicy) error {
-    np.Lock()
-    defer np.Unlock()
-
-    // 1. Mark as deleted to signal handlers to stop
+    npKey := np.getKey()
+    // 1. Prevent pod updates from using a policy whose cleanup is still pending
     np.deleted = true
+    bnc.deleteNetworkPolicyFromNamespaceIndex(np)
 
-    // 2. Stop all dynamic watchers
-    np.cancelableContext.Cancel()
+    // 2. Delete the policy port group (ACLs are garbage collected with it), idempotent
+    ops, err := libovsdbops.DeletePortGroupsOps(bnc.nbClient, nil, np.portGroupName)
+    // ...
 
-    // 3. Wait for handlers to finish
-    // (handlers check np.deleted and return immediately)
+    // 3. Remove the policy's pods from the default deny port groups;
+    //    this also transacts the port group deletion ops
+    err = bnc.denyPGDeletePorts(np, nil, true, ops)
+    // ...
+    np.localPods = sync.Map{}
 
-    // 4. Delete all peer address sets
-    for _, asKey := range np.peerAddressSets {
-        err := bnc.addressSetFactory.DestroyAddressSet(asKey)
-    }
-
-    // 5. Delete policy port group (ACLs auto-deleted)
-    err := libovsdbops.DeletePortGroups(bnc.nbClient, np.portGroupName)
-
-    // 6. Remove ports from default deny port groups
-    err = bnc.denyPGDeletePorts(np, nil, true, nil)
-
-    // 7. Check if this was the last policy in namespace
+    // 4. Unregister the policy from the namespace default deny port groups.
+    //    This deletes the default deny port groups if no policies remain.
     err = bnc.delPolicyFromDefaultPortGroups(np)
-    // This deletes default deny port groups if no policies remain
+    // ...
 
-    // 8. Remove from bnc.networkPolicies cache
-    bnc.networkPolicies.Delete(np.getKey())
+    // 5. Release the peer address sets. This may delete an address set, so it is
+    //    done after the ACLs are deleted to avoid ovn-controller errors.
+    for i, asKey := range np.peerAddressSets {
+        if err := bnc.addressSetManager.DeleteAddressSet(asKey, np.getKeyWithKind()); err != nil {
+            // ... (keeps the remaining keys for retry)
+            return fmt.Errorf("failed to delete network policy from peer address set %s: %v", asKey, err)
+        }
+    }
+    np.peerAddressSets = nil
 
+    // 6. Remove from bnc.networkPolicies cache; this is the signal that cleanup was successful
+    bnc.networkPolicies.Delete(npKey)
     return nil
 }
 ```
@@ -662,14 +658,18 @@ NetworkPolicy ACLs use fixed priorities:
 
 | ACL Type | Priority | Purpose | OVN Action |
 |----------|----------|---------|------------|
-| Policy Allow Rules | 1001 (`DefaultAllowPriority`) | Allow matching traffic | `allow-related` (stateful) or `allow` (stateless) |
+| Policy Allow Rules | 1001 (`DefaultAllowPriority`) | Allow matching traffic | `allow-related` (stateful) or `allow-stateless` (stateless) |
 | Default Deny | 1000 (`DefaultDenyPriority`) | Drop unmatched traffic for isolated pods | `drop` |
 | ARP Allow | 1001 (`DefaultAllowPriority`) | Allow ARP/ND for isolated pods | `allow` |
+| ICMP Allow (optional) | 1001 (`DefaultAllowPriority`) | Allow ICMP/ICMPv6 for isolated pods when `--allow-icmp-network-policy` is set | `allow` |
+| Hairpin Allow | 1001 (`DefaultAllowPriority`) | Allow service hairpin traffic (cluster port group) | `allow-related` |
+
+All of these ACLs are built with `BuildACLWithDefaultTier`, i.e. in ACL tier 2 (`DefaultACLTier`).
 
 **Comparison with Other Policy Types**:
-- **AdminNetworkPolicy** (ANP): 30000-20100 (much higher priority)
-- **NetworkPolicy**: 1000-2000 range
-- **BaselineAdminNetworkPolicy** (BANP): 20000 (between ANP and NetworkPolicy)
+- **AdminNetworkPolicy** (ANP): tier 1 (`DefaultANPACLTier`), evaluated before NetworkPolicy
+- **NetworkPolicy**: tier 2 (`DefaultACLTier`), priorities 1000 and 1001
+- **BaselineAdminNetworkPolicy** (BANP): tier 3 (`DefaultBANPACLTier`), evaluated after NetworkPolicy
 
 **Why This Matters**:
 - ANP rules are evaluated first, can override NetworkPolicy
@@ -702,15 +702,18 @@ Scenario 3: Two NetworkPolicies select pod A
 - Pods are added to default deny PG when first policy selects them
 - Pods are removed from default deny PG when last policy unselects them
 
-**Default Deny ACLs**:
+**Default Deny ACLs** (`buildDenyACLs`; `<ingress-pg>` / `<egress-pg>` are the hashed names of the namespace's default deny port groups):
 ```
-// Ingress default deny
-inport == @prod_ingress && (arp || nd)  → allow (priority 1001)
-inport == @prod_ingress → drop (priority 1000)
+// Ingress default deny (direction to-lport)
+outport == @<ingress-pg> && (arp || nd)  → allow (priority 1001)
+outport == @<ingress-pg>                 → drop  (priority 1000)
 
-// Egress default deny
-outport == @prod_egress && (arp || nd) → allow (priority 1001)
-outport == @prod_egress → drop (priority 1000)
+// Egress default deny (direction from-lport, options apply-after-lb=true)
+inport == @<egress-pg> && (arp || nd)    → allow (priority 1001)
+inport == @<egress-pg>                   → drop  (priority 1000)
+
+// Only with --allow-icmp-network-policy, per direction
+<outport|inport> == @<pg> && (icmp || icmp6) → allow (priority 1001)
 ```
 
 ### Hairpin Traffic Allowance
@@ -719,32 +722,40 @@ The controller creates special ACLs to allow service hairpin traffic (pod access
 
 ```go
 func (bnc *BaseNetworkController) addHairpinAllowACL() error {
-    match := fmt.Sprintf("ip4.src == %s || ip6.src == %s",
-        config.Gateway.MasqueradeIPs.V4OVNServiceHairpinMasqueradeIP,
-        config.Gateway.MasqueradeIPs.V6OVNServiceHairpinMasqueradeIP)
+    // match is "ip4.src == <V4 hairpin masquerade IP>", "ip6.src == <V6 hairpin masquerade IP>",
+    // or both joined with "||", depending on config.IPv4Mode / config.IPv6Mode
+    // ...
 
-    ingressACL := &nbdb.ACL{
-        Priority: 1001,  // DefaultAllowPriority
-        Match: match,
-        Action: nbdb.ACLActionAllowRelated,
-        Direction: libovsdbutil.LportIngress,
-    }
+    ingressACLIDs := bnc.getNetpolDefaultACLDbIDs(string(knet.PolicyTypeIngress))
+    ingressACL := libovsdbutil.BuildACLWithDefaultTier(ingressACLIDs, types.DefaultAllowPriority, match,
+        nbdb.ACLActionAllowRelated, nil, libovsdbutil.LportIngress)
+
+    egressACLIDs := bnc.getNetpolDefaultACLDbIDs(string(knet.PolicyTypeEgress))
+    egressACL := libovsdbutil.BuildACLWithDefaultTier(egressACLIDs, types.DefaultAllowPriority, match,
+        nbdb.ACLActionAllowRelated, nil, libovsdbutil.LportEgressAfterLB)
+
+    ops, err := libovsdbops.CreateOrUpdateACLsOps(bnc.nbClient, nil, nil, ingressACL, egressACL)
+    // ...
 
     // Attach to cluster-wide port group
-    ops, err := libovsdbops.AddACLsToPortGroupOps(bnc.nbClient, ops, "clusterPortGroup", ingressACL)
+    ops, err = libovsdbops.AddACLsToPortGroupOps(bnc.nbClient, ops, bnc.getClusterPortGroupName(types.ClusterPortGroupNameBase),
+        ingressACL, egressACL)
+    // ...
+
     _, err = libovsdbops.TransactAndCheck(bnc.nbClient, ops)
-    return err
+    // ...
+    return nil
 }
 ```
 
 **Why Hairpin Allowance?**
-- Without it, pod→service→same-pod traffic would be blocked by egress rules
-- Hairpin masquerade IP is used as source IP for return traffic
-- This ACL bypasses NetworkPolicy egress filtering for hairpin traffic
+- Hairpinned service traffic (pod→service→same pod) is SNATed to the OVN service hairpin masquerade IP, so it no longer carries the pod's own source IP
+- Without these ACLs that traffic would hit the default deny ACLs of an isolated pod
+- The ACLs match only on the masquerade source IP and are attached to the cluster port group, so they apply to every pod of the network
 
 ### Stateless NetworkPolicy Support
 
-The controller supports **stateless** ACLs via annotation:
+The controller supports **stateless** ACLs via annotation. The annotation is only honoured when the feature is enabled with `--enable-stateless-netpol` (`config.OVNKubernetesFeature.EnableStatelessNetPol`); otherwise it is ignored and the ACLs stay stateful:
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -760,15 +771,10 @@ spec:
 **Stateful vs Stateless**:
 - **Stateful** (default): `allow-related` action, connection tracking enabled
   - Return traffic automatically allowed
-  - Higher overhead (conntrack state)
-- **Stateless**: `allow` action, no connection tracking
+- **Stateless**: `allow-stateless` action, no connection tracking
   - Both directions must be explicitly allowed
-  - Lower overhead, better performance
 
-**When to Use Stateless**:
-- High packet rate scenarios (e.g., UDP streaming)
-- Bidirectional policies where both ingress and egress are defined
-- Performance-critical workloads
+Changing the annotation value on an existing policy is treated like a spec change: the policy is deleted and added again.
 
 ### ACL Logging
 
@@ -785,17 +791,27 @@ metadata:
 
 **Log Levels**: `alert`, `warning`, `notice`, `info`, `debug`
 
+The `deny` severity is applied to the default deny (`drop`) ACLs of the namespace, the `allow` severity to the policy allow ACLs. The ARP, ICMP and hairpin allow ACLs are never logged. An unparsable annotation or an invalid severity disables the corresponding logging and is reported as a warning in the ovnkube-controller log. Logged ACLs use the `acl-logging` meter (`types.OvnACLLoggingMeter`), whose rate is set with `--acl-logging-rate-limit` (default 20).
+
 **Update Logic**:
 ```go
 func (bnc *BaseNetworkController) handleNetPolNamespaceUpdate(namespace string, nsInfo *namespaceInfo) error {
     // Update default deny ACLs
-    err := bnc.updateACLLoggingForDefaultACLs(namespace, nsInfo)
-
+    if err := bnc.updateACLLoggingForDefaultACLs(namespace, nsInfo); err != nil {
+        return fmt.Errorf("failed to update default deny ACLs for namespace %s: %v", namespace, err)
+    }
     // Update all network policy ACLs in namespace
     for npKey := range nsInfo.relatedNetworkPolicies {
-        np, found := bnc.networkPolicies.Load(npKey)
-        if found {
-            err = bnc.updateACLLoggingForPolicy(np, &nsInfo.aclLogging)
+        err := bnc.networkPolicies.DoWithLock(npKey, func(_ string) error {
+            np, found := bnc.networkPolicies.Load(npKey)
+            if !found {
+                // ... (logged, not an error)
+                return nil
+            }
+            return bnc.updateACLLoggingForPolicy(np, &nsInfo.aclLogging)
+        })
+        if err != nil {
+            return fmt.Errorf("unable to update ACL for network policy %s: %v", npKey, err)
         }
     }
     return nil
@@ -804,7 +820,7 @@ func (bnc *BaseNetworkController) handleNetPolNamespaceUpdate(namespace string, 
 
 ### Named Port Resolution
 
-Named ports work identically to AdminNetworkPolicy controller:
+Unlike the AdminNetworkPolicy controller, the NetworkPolicy implementation does not resolve named ports. `gressPolicy.addPortPolicy` only reads the numeric value of a rule port (`portJSON.Port.IntVal`) together with the optional `EndPort`; a port given by name, as in the following policy, is not translated to the container port number:
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -819,19 +835,27 @@ spec:
     - podSelector:
         matchLabels: {app: monitoring}
     ports:
-    - port: metrics  # References container port named "metrics"
+    - port: metrics  # Named port: not resolved by this controller
       protocol: TCP
 ```
 
-**Resolution**:
+**Port handling** (`go-controller/pkg/ovn/gress_policy.go`):
 ```go
-// For each pod matching peer selector
-for _, container := range pod.Spec.Containers {
-    for _, port := range container.Ports {
-        if port.Name == "metrics" {
-            // Add to ACL match: (ip4.src == <podIP> && tcp && tcp.src == <port.ContainerPort>)
-        }
+// If the port is not specified, it implies all ports for that protocol
+func (gp *gressPolicy) addPortPolicy(portJSON *knet.NetworkPolicyPort) {
+    var pp *libovsdbutil.NetworkPolicyPort
+    protocol := corev1.ProtocolTCP
+    if portJSON.Protocol != nil {
+        protocol = *portJSON.Protocol
     }
+    if portJSON.Port != nil && portJSON.EndPort != nil {
+        pp = libovsdbutil.GetNetworkPolicyPort(protocol, portJSON.Port.IntVal, *portJSON.EndPort)
+    } else if portJSON.Port != nil {
+        pp = libovsdbutil.GetNetworkPolicyPort(protocol, portJSON.Port.IntVal, 0)
+    } else {
+        pp = libovsdbutil.GetNetworkPolicyPort(protocol, 0, 0)
+    }
+    gp.portPolicies = append(gp.portPolicies, pp)
 }
 ```
 
@@ -840,7 +864,9 @@ for _, container := range pod.Spec.Containers {
 Like AdminNetworkPolicy controller, NetworkPolicy controller only manages pods in its local zone:
 
 ```go
-func (bnc *BaseNetworkController) getNewLocalPolicyPorts(np *networkPolicy, objs ...interface{}) (map[string]string, []string, []error) {
+func (bnc *BaseNetworkController) getNewLocalPolicyPorts(np *networkPolicy,
+    objs ...interface{}) (policyPortsToUUIDs map[string]string, policyPortUUIDs []string, errs []error) {
+    // ...
     for _, obj := range objs {
         pod := obj.(*corev1.Pod)
 
@@ -849,20 +875,28 @@ func (bnc *BaseNetworkController) getNewLocalPolicyPorts(np *networkPolicy, objs
             continue
         }
 
-        // Skip pods in other zones
-        if !bnc.isPodScheduledinLocalZone(pod) {
+        // Skip pods that are not on a local zone node
+        if !bnc.isPodScheduledOnLocalNode(pod) {
             continue
         }
 
-        // Skip host-networked pods, completed pods
+        // Skip host-networked pods, overlay node pods, completed pods
         if !bnc.podExpectedInLogicalCache(pod) {
             continue
         }
 
-        // Get LSP from local cache
-        portInfo, err := bnc.logicalPortCache.get(pod, nadKey)
-        // ...
+        for _, nadKey := range bnc.getPodNADKeys(pod) {
+            // Skip ports already recorded in np.localPods
+            // ...
+
+            // Get LSP from local cache; an error (or an LSP scheduled for
+            // removal) is returned so the pod is retried
+            portInfo, err := bnc.logicalPortCache.get(pod, nadKey)
+            // ...
+        }
     }
+
+    return
 }
 ```
 
@@ -879,30 +913,36 @@ func (bnc *BaseNetworkController) getNewLocalPolicyPorts(np *networkPolicy, objs
 // NetworkPolicy controller is embedded in BaseNetworkController
 // No separate initialization, uses shared infrastructure
 
-// Add static NetworkPolicy watcher
-bnc.retryNetworkPolicies = bnc.newNetpolRetryFramework(
-    factory.NetworkPolicyType,
-    bnc.syncNetworkPolicies,
-    nil,
-    bnc.stopChan,
-)
-_, err = bnc.retryNetworkPolicies.WatchResource()
+// The retry framework for NetworkPolicy objects is created with the other
+// retry frameworks of the network controller
+oc.retryNetworkPolicies = oc.newRetryFramework(factory.PolicyType)
+
+// go-controller/pkg/ovn/default_network_controller_policy.go
+func (oc *DefaultNetworkController) WatchNetworkPolicy() error {
+    _, err := oc.retryNetworkPolicies.WatchResource()
+    return err
+}
 ```
 
-**Worker Threads**: Shared with other controllers in ovnkube-controller.
+**Update handling**: NetworkPolicy has no dedicated update function in the retry framework. An update is ignored unless the `spec` or the `k8s.ovn.org/acl-stateless` annotation changed (`areResourcesEqual` in `go-controller/pkg/ovn/base_event_handler.go`); otherwise the old policy is deleted and the new one is added.
 
 ### CLI Flags & Environment Variables
 
-**Feature Flags**:
-- `--enable-stateless-netpol`: Enable stateless NetworkPolicy support (default: enabled)
+**Feature Flags** (`go-controller/pkg/config/config.go`):
+- `--enable-stateless-netpol`: Honour the `k8s.ovn.org/acl-stateless` policy annotation (`config.OVNKubernetesFeature.EnableStatelessNetPol`)
+- `--allow-icmp-network-policy`: Allow ICMP/ICMPv6 traffic to bypass the NetworkPolicy default deny ACLs (`config.OVNKubernetesFeature.AllowICMPNetworkPolicy`)
+- `--acl-logging-rate-limit`: Rate limit of the ACL logging meter, default 20 (`config.Logging.ACLLoggingRateLimit`)
 
 **Global Flags** (inherited):
-- `--metrics-bind-address=:9108`: Metrics port
-- `--nbdb-address=unix:/var/run/ovn/ovnnb_db.sock`: NBDB socket
+- `--metrics-bind-address`: Address and port of the ovnkube metrics server
+- `--metrics-enable-scale`: Register the scale metrics, including the NetworkPolicy latency histograms (`config.Metrics.EnableScaleMetrics`)
 
-**Environment Variables**:
+**Environment Variables** (read by the image entrypoint script `ovnkube.sh` and translated to the flags above):
 - `OVNKUBE_LOGLEVEL`: Log verbosity
-- `ENABLE_SCALE_METRICS`: Enable detailed performance metrics
+- `OVN_STATELESS_NETPOL_ENABLE`: Adds `--enable-stateless-netpol`
+- `OVN_ALLOW_ICMP_NETPOL`: Adds `--allow-icmp-network-policy`
+- `OVN_ACL_LOGGING_RATE_LIMIT`: Sets `--acl-logging-rate-limit`
+- `OVNKUBE_METRICS_SCALE_ENABLE`: Adds `--metrics-enable-scale`
 
 ### Admission Control
 
@@ -914,7 +954,7 @@ No custom webhooks. NetworkPolicy validation is handled by the Kubernetes API se
 
 ### Unit Tests
 
-**Location**: `go-controller/pkg/ovn/*_test.go`
+**Location**: `go-controller/pkg/ovn/policy_test.go`, `go-controller/pkg/ovn/policy_stale_test.go`, `go-controller/pkg/ovn/gress_policy_test.go`
 
 **Test Coverage**:
 - NetworkPolicy reconciliation with various podSelector/peer combinations
@@ -923,71 +963,29 @@ No custom webhooks. NetworkPolicy validation is handled by the Kubernetes API se
 - Address set management
 - Ingress/egress rule processing
 - IP block CIDR matching
-- Named port resolution
+- Pod-driven local pod membership
 - Stateless policy support
 
-**Run Unit Tests**:
+**Run Unit Tests** (from `go-controller/`):
 ```bash
-make test GINKGO_FOCUS="NetworkPolicy"
+make check PKGS=./pkg/ovn GINKGO_FOCUS="OVN NetworkPolicy Operations"
 ```
 
-**Example Test**:
-```go
-var _ = Describe("OVN NetworkPolicy", func() {
-    It("should create default deny port groups for first policy in namespace", func() {
-        policy := &knet.NetworkPolicy{
-            ObjectMeta: metav1.ObjectMeta{Name: "test-policy", Namespace: "default"},
-            Spec: knet.NetworkPolicySpec{
-                PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
-                Ingress: []knet.NetworkPolicyIngressRule{{
-                    From: []knet.NetworkPolicyPeer{{
-                        PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "client"}},
-                    }},
-                }},
-            },
-        }
-
-        err := fakeOvn.controller.WatchNetworkPolicy()
-        Eventually(fakeOvn.nbClient).Should(libovsdbtest.HaveData(
-            &nbdb.PortGroup{
-                Name: "default_ingress",
-                ACLs: []*nbdb.ACL{
-                    {Priority: 1000, Action: nbdb.ACLActionDrop},  // Default deny
-                    {Priority: 1001, Action: nbdb.ACLActionAllow}, // ARP allow
-                },
-            },
-            &nbdb.PortGroup{
-                Name: "default_test-policy",
-                ACLs: []*nbdb.ACL{
-                    {Priority: 1001, Action: nbdb.ACLActionAllowRelated},  // Policy allow
-                },
-            },
-        ))
-    })
-})
-```
+**Example Tests**: the main suite is `ginkgo.Describe("OVN NetworkPolicy Operations", ...)` in `go-controller/pkg/ovn/policy_test.go`. Its specs include "creates default hairpinning ACLs", "deletes stale port groups", "correctly creates and deletes a networkpolicy allowing a port to a local pod", "pod reconcile updates existing network policy local pod membership" and "reconciles a deleted networkpolicy". Each spec starts a fake OVN controller on a libovsdb test harness, creates the namespaces, pods and policies through a fake clientset, starts `WatchNetworkPolicy()`, and compares the NBDB contents (port groups, ACLs, address sets) with the expected data using `libovsdbtest.HaveData`. `gress_policy_test.go` (`TestGetMatchFromIPBlock`) covers IP block match generation, and `policy_stale_test.go` ("OVN Stale NetworkPolicy Operations") covers the cleanup of ACLs and address sets left by older versions.
 
 ### Integration Tests
 
-**E2E Test File**: `test/e2e/e2e.go` (various NetworkPolicy scenarios scattered throughout)
+**E2E Test Files** (in `test/e2e/`):
+- `acl_logging.go`: "ACL Logging for NetworkPolicy"
+- `network_policy_icmp.go`: "Network Policy: ICMP bypass" (`--allow-icmp-network-policy`)
+- `network_segmentation_policy.go`: NetworkPolicy on user defined networks
 
-**Test Scenarios**:
-- Basic ingress/egress allow
-- Default deny behavior (isolated vs non-isolated pods)
-- Multiple policies selecting same pod (union semantics)
-- Namespace selector peers
-- IP block peers with exceptions
-- Named ports
-- Policy update/delete
-- ACL logging
+The generic NetworkPolicy behaviour (allow rules, default deny, namespace and pod selectors, IP blocks) is covered by the upstream Kubernetes NetworkPolicy e2e specs. The shard script `test/scripts/e2e-kind.sh` selects upstream specs with the `[sig-network]` focus. That script skips the upstream named port specs (`named port.+\[Feature:NetworkPolicy\]`), because named ports are not implemented.
 
-**Run E2E Tests**:
+**Run E2E Tests** (from `test/`, against a KinD cluster created with `contrib/kind.sh`):
 ```bash
-# Local Kind cluster
-make test-e2e GINKGO_FOCUS="should enforce network policy"
-
-# OpenShift cluster
-make test-e2e-openshift GINKGO_FOCUS="NetworkPolicy"
+# OVN-Kubernetes specific specs in test/e2e
+make control-plane WHAT="ACL Logging for NetworkPolicy"
 ```
 
 ### Manual Testing
@@ -1033,51 +1031,46 @@ spec:
 
 **Verify Port Groups**:
 ```bash
-# List default deny port groups
-ovn-nbctl find Port_Group external_ids:owner-type=NetpolNamespace external_ids:namespace=prod
+# Port group names are hashes, so look the port groups up by external_ids.
 
-# Check policy port group
-ovn-nbctl find Port_Group external_ids:owner-type=NetworkPolicy external_ids:name=prod/web-allow-frontend
+# List default deny port groups (one with direction=Ingress, one with direction=Egress)
+ovn-nbctl find Port_Group 'external_ids:"k8s.ovn.org/owner-type"=NetpolNamespace' 'external_ids:"k8s.ovn.org/name"=prod'
 
-# Check ports in port groups
-ovn-nbctl get Port_Group prod_ingress ports
-ovn-nbctl get Port_Group prod_web-allow-frontend ports
+# Check policy port group (the "ports" column lists the selected LSP UUIDs)
+ovn-nbctl find Port_Group 'external_ids:"k8s.ovn.org/owner-type"=NetworkPolicy' 'external_ids:"k8s.ovn.org/name"="prod:web-allow-frontend"'
 ```
 
 **Verify ACLs**:
 ```bash
 # List ACLs for policy
-ovn-nbctl find ACL external_ids:name=prod/web-allow-frontend
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=NetworkPolicy' 'external_ids:"k8s.ovn.org/name"="prod:web-allow-frontend"'
 
-# Example output:
-# _uuid               : abcd-1234-5678
+# Example output for the ingress rule (abbreviated, hashes are placeholders):
 # action              : allow-related
-# direction           : from-lport
-# match               : "inport == @prod_web-allow-frontend && ip4.src == $prod.web-allow-frontend.ingress.0.hash && tcp && tcp.dst == 80"
+# direction           : to-lport
+# match               : "ip4.src == {$a1234567890} && tcp && tcp.dst==80 && outport == @a9876543210"
+# name                : "NP:prod:web-allow-frontend:Ingress:0"
 # priority            : 1001
+# tier                : 2
 
 # Check default deny ACLs
-ovn-nbctl find ACL external_ids:owner-type=NetpolNamespace external_ids:namespace=prod
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=NetpolNamespace' 'external_ids:"k8s.ovn.org/name"=prod'
 ```
 
 **Verify Address Sets**:
 ```bash
-# List address sets for policy
-ovn-nbctl find Address_Set external_ids:name=prod/web-allow-frontend
+# Peer address sets belong to the shared AddressSetManager and are keyed by selector, not by policy.
+# List all of them and pick the one whose name is referenced in the ACL match:
+ovn-nbctl find Address_Set 'external_ids:"k8s.ovn.org/owner-type"=PodSelector'
 
-# Check addresses
-ovn-nbctl get Address_Set "prod.web-allow-frontend.ingress.0.hash123" addresses
-# Output: ["10.244.1.5", "10.244.2.10"]
+# Check addresses of the address set referenced as $a1234567890 in the ACL match
+ovn-nbctl get Address_Set a1234567890 addresses
 ```
 
-**Check Metrics**:
+**Check Metrics** (only registered with `--metrics-enable-scale`):
 ```bash
-# Query Prometheus metrics
-curl -s localhost:9108/metrics | grep netpol
-
-# Example output:
-# ovnkube_controller_netpol_local_pod_event_duration_seconds_sum{event="add"} 2.5
-# ovnkube_controller_netpol_local_pod_event_duration_seconds_count{event="add"} 150
+# Query Prometheus metrics on the address given with --metrics-bind-address
+curl -s <metrics-bind-address>/metrics | grep network_policy
 ```
 
 ---
@@ -1099,21 +1092,24 @@ kubectl get networkpolicy -n prod web-allow-frontend
 # 2. Check if pod matches podSelector
 kubectl get pods -n prod -l app=web
 
+# Run the ovn-nbctl commands in the ovnkube-node pod of the node hosting the pod
+# (each zone has its own NBDB and only contains the ports of its local pods).
+
 # 3. Check policy port group in NBDB
-ovn-nbctl find Port_Group external_ids:name=prod/web-allow-frontend
+ovn-nbctl find Port_Group 'external_ids:"k8s.ovn.org/owner-type"=NetworkPolicy' 'external_ids:"k8s.ovn.org/name"="prod:web-allow-frontend"'
 # Expected: Port_Group with LSP UUIDs
 
-# 4. Check if pod's LSP is in port group
-POD_LSP=$(ovn-nbctl find Logical_Switch_Port external_ids:pod="true" external_ids:namespace=prod external_ids:pod_name=web-abc | grep name | awk '{print $3}')
-ovn-nbctl get Port_Group prod_web-allow-frontend ports | grep $POD_LSP
+# 4. Check if pod's LSP is in port group (the LSP of a default network pod is named <namespace>_<pod>)
+POD_LSP=$(ovn-nbctl --bare --columns=_uuid find Logical_Switch_Port name=prod_web-abc)
+ovn-nbctl --bare --columns=ports find Port_Group 'external_ids:"k8s.ovn.org/owner-type"=NetworkPolicy' 'external_ids:"k8s.ovn.org/name"="prod:web-allow-frontend"' | grep $POD_LSP
 # Expected: Pod's LSP UUID should be present
 
 # 5. Check ACLs
-ovn-nbctl find ACL external_ids:name=prod/web-allow-frontend
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=NetworkPolicy' 'external_ids:"k8s.ovn.org/name"="prod:web-allow-frontend"'
 # Expected: ACLs with priority 1001, action allow-related
 
 # 6. Check default deny port group
-ovn-nbctl get Port_Group prod_ingress ports | grep $POD_LSP
+ovn-nbctl --bare --columns=ports find Port_Group 'external_ids:"k8s.ovn.org/owner-type"=NetpolNamespace' 'external_ids:"k8s.ovn.org/name"=prod' external_ids:direction=Ingress | grep $POD_LSP
 # Expected: Pod's LSP UUID should be present
 ```
 
@@ -1122,7 +1118,7 @@ ovn-nbctl get Port_Group prod_ingress ports | grep $POD_LSP
 2. **Pod not scheduled yet**: LSP not created
 3. **Pod is host-networked**: NetworkPolicy doesn't apply to host-network pods
 4. **Policy is ingress-only but testing egress**: Check `policyTypes` field
-5. **Zone mismatch**: Pod in different zone (should still work, verify logs)
+5. **Wrong zone inspected**: The pod's port is only added to the port groups in the NBDB of the zone hosting the pod
 
 **Resolution**:
 ```bash
@@ -1156,41 +1152,35 @@ kubectl get networkpolicy -n prod web-allow-frontend -o jsonpath='{.spec.policyT
 **Diagnosis**:
 ```bash
 # 1. Check if pod is in default deny port group
-POD_LSP=$(ovn-nbctl find Logical_Switch_Port external_ids:pod="true" external_ids:namespace=prod external_ids:pod_name=web-abc | grep name | awk '{print $3}')
-ovn-nbctl get Port_Group prod_ingress ports | grep $POD_LSP
+POD_LSP=$(ovn-nbctl --bare --columns=_uuid find Logical_Switch_Port name=prod_web-abc)
+ovn-nbctl --bare --columns=ports find Port_Group 'external_ids:"k8s.ovn.org/owner-type"=NetpolNamespace' 'external_ids:"k8s.ovn.org/name"=prod' external_ids:direction=Ingress | grep $POD_LSP
 # Expected: Pod LSP should be present
 
 # 2. Check default deny ACLs
-ovn-nbctl find ACL external_ids:owner-type=NetpolNamespace external_ids:namespace=prod external_ids:direction=Ingress
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=NetpolNamespace' 'external_ids:"k8s.ovn.org/name"=prod' external_ids:direction=Ingress external_ids:type=defaultDeny
 # Expected: ACL with priority 1000, action drop
 
-# 3. Check reference counting
-# (Requires controller logs)
+# 3. Check controller logs for errors adding the pod
 kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "default deny port group"
 ```
 
 **Common Causes**:
-1. **Local pod handler failed**: LSP not added to policy or default deny port groups
-2. **Reference counting bug**: Port added to policy PG but not default deny PG
-3. **NBDB transaction failure**: Add to port group failed silently
-4. **Port group doesn't exist**: Default deny PG not created
+1. **Policy does not isolate that direction**: A pod is only added to the ingress (egress) default deny port group by policies whose `policyTypes` include `Ingress` (`Egress`)
+2. **Pod's logical port not ready**: `getNewLocalPolicyPorts` returns an error when the LSP is not in the logical port cache yet; the pod event is retried
+3. **NBDB transaction failure**: The error is returned to the retry framework and logged; the pod is not recorded in `np.localPods` until the transaction succeeds
 
 **Resolution**:
 ```bash
-# Restart controller to trigger repair
-kubectl delete pod -n ovn-kubernetes ovnkube-node-<node>
-
-# Manually add pod to default deny port group (temporary fix)
-ovn-nbctl add Port_Group prod_ingress ports $POD_LSP
-
 # Re-create policy to force reconciliation
 kubectl delete networkpolicy -n prod web-allow-frontend
 kubectl apply -f policy.yaml
+
+# Restart the ovnkube-node pod; on startup all policies are added again
+kubectl delete pod -n ovn-kubernetes ovnkube-node-<node>
 ```
 
 **Prevention**:
-- Monitor `workqueue_depth{name="LocalPodSelector"}` for backlog
-- Enable scale metrics to track local pod event latency
+- Enable scale metrics (`--metrics-enable-scale`) to track local pod event latency
 - Check for NBDB errors in controller logs
 
 ---
@@ -1204,27 +1194,24 @@ kubectl apply -f policy.yaml
 
 **Diagnosis**:
 ```bash
-# 1. Check address set contents
-ovn-nbctl find Address_Set external_ids:name=prod/web-allow-frontend
-ovn-nbctl get Address_Set "prod.web-allow-frontend.ingress.0.hash123" addresses
+# 1. Find the address set referenced by the policy ACL and check its contents
+ovn-nbctl --columns=match find ACL 'external_ids:"k8s.ovn.org/owner-type"=NetworkPolicy' 'external_ids:"k8s.ovn.org/name"="prod:web-allow-frontend"'
+# The match contains the address set name, e.g. ip4.src == {$a1234567890}
+ovn-nbctl get Address_Set a1234567890 addresses
 # Expected: Should include new pod IP
 
 # 2. Check pod status
 kubectl get pod frontend-abc -n frontend -o yaml | grep podIP
 
-# 3. Check controller logs for peer handler events
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "AddressSetPodSelectorType"
-
-# 4. Verify dynamic watcher is running
-# (Check for watcher creation log)
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "WatchResourceFiltered.*AddressSetPodSelectorType"
+# 3. Check which peer address sets the policy was added to
+kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "added to peer address sets"
 ```
 
 **Common Causes**:
 1. **Pod not running**: IP not allocated yet
 2. **Namespace selector doesn't match**: Both namespace and pod selectors must match (if both specified)
-3. **Dynamic watcher not started**: Policy creation failed partway
-4. **Peer handler retry loop stuck**: Check retry framework logs
+3. **Policy creation failed partway**: `setupGressPolicy` returned an error; the policy is cleaned up and retried
+4. **Address set reconcile failing**: The `AddressSetManager` reconciles pods, namespaces and nodes itself; check its errors in the controller log
 
 **Resolution**:
 ```bash
@@ -1237,14 +1224,14 @@ kubectl get namespace frontend --show-labels
 # Restart controller
 kubectl delete pod -n ovn-kubernetes ovnkube-node-<node>
 
-# Manually trigger policy update
-kubectl annotate networkpolicy -n prod web-allow-frontend dummy=trigger --overwrite
+# Re-create the policy (an annotation-only change does not trigger reconciliation)
+kubectl delete networkpolicy -n prod web-allow-frontend
+kubectl apply -f policy.yaml
 ```
 
 **Prevention**:
 - Test peer selectors with `kubectl get pods -A -l <selector>`
-- Use namespace selectors carefully (empty selector = match none, not match all)
-- Monitor `workqueue_depth{name="AddressSetPodSelector"}` for backlog
+- Use namespace selectors carefully (an empty `namespaceSelector: {}` matches all namespaces)
 
 ---
 
@@ -1262,36 +1249,31 @@ kubectl get namespace prod -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/acl
 # Expected: {"deny":"alert", "allow":"info"}
 
 # 2. Check ACL log settings in NBDB
-ovn-nbctl find ACL external_ids:name=prod/web-allow-frontend
-# Expected: log=true, severity=<level>
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=NetworkPolicy' 'external_ids:"k8s.ovn.org/name"="prod:web-allow-frontend"'
+# Expected: log=true, severity=<allow level>, meter=acl-logging
 
 # 3. Check default deny ACL logging
-ovn-nbctl find ACL external_ids:owner-type=NetpolNamespace external_ids:namespace=prod
-# Expected: log=true for default deny ACLs
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=NetpolNamespace' 'external_ids:"k8s.ovn.org/name"=prod' external_ids:type=defaultDeny
+# Expected: log=true, severity=<deny level> (the arpAllow/icmpAllow ACLs are never logged)
 
-# 4. Check OVN controller logs
+# 4. Check for annotation parsing warnings
+kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "ACL logging contained malformed annotation"
+
+# 5. Check OVN controller logs
 ssh <node>
-tail -f /var/log/ovn/ovn-controller.log | grep ACL
+tail -f /var/log/ovn/ovn-controller.log | grep acl_log
 ```
 
 **Common Causes**:
-1. **Invalid JSON in annotation**: Parsing failed silently
-2. **Namespace update not triggering reconciliation**: Namespace controller issue
-3. **ACLs created before annotation**: Annotation only applies to new ACLs
-4. **Log level not supported**: Invalid severity level
+1. **Invalid JSON in annotation**: Logging is disabled and a warning is logged by ovnkube-controller
+2. **Log level not supported**: An invalid severity disables logging for that verdict
+3. **Only one verdict configured**: `deny` only affects the default deny ACLs, `allow` only the policy allow ACLs
+4. **Rate limited**: Log messages above `--acl-logging-rate-limit` are dropped by the `acl-logging` meter
 
 **Resolution**:
 ```bash
-# Fix annotation JSON
+# Fix annotation JSON; existing ACLs are updated in place when the annotation changes
 kubectl annotate namespace prod k8s.ovn.org/acl-logging='{"deny":"alert", "allow":"info"}' --overwrite
-
-# Trigger policy ACL update
-kubectl delete networkpolicy -n prod web-allow-frontend
-kubectl apply -f policy.yaml
-
-# Verify OVN controller is logging
-ssh <node>
-ovs-appctl vlog/set ovn-controller:acl:dbg
 ```
 
 **Prevention**:
@@ -1315,57 +1297,37 @@ kubectl get networkpolicy -n prod web-allow-frontend
 # Expected: Error from server (NotFound)
 
 # 2. Check for stale policy port group
-ovn-nbctl find Port_Group external_ids:name=prod/web-allow-frontend
+ovn-nbctl find Port_Group 'external_ids:"k8s.ovn.org/owner-type"=NetworkPolicy' 'external_ids:"k8s.ovn.org/name"="prod:web-allow-frontend"'
 # Expected: No results
 
 # 3. Check for stale default deny port group
 kubectl get networkpolicy -n prod
 # If no policies exist, default deny PG should not exist
-ovn-nbctl find Port_Group external_ids:owner-type=NetpolNamespace external_ids:namespace=prod
+ovn-nbctl find Port_Group 'external_ids:"k8s.ovn.org/owner-type"=NetpolNamespace' 'external_ids:"k8s.ovn.org/name"=prod'
 
 # 4. Check for stale ACLs
-ovn-nbctl find ACL external_ids:name=prod/web-allow-frontend
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=NetworkPolicy' 'external_ids:"k8s.ovn.org/name"="prod:web-allow-frontend"'
 # Expected: No results
 
 # 5. Check controller logs for deletion
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "cleanupNetworkPolicy.*web-allow-frontend"
+kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "Cleaning up network policy prod/web-allow-frontend"
 ```
 
 **Common Causes**:
-1. **Controller not running during deletion**: Policy deleted while controller down
-2. **NBDB transaction failure**: Delete operation failed
-3. **Dynamic watchers not stopped**: Handlers still updating address sets
-4. **Reference counting error**: Default deny PG not deleted when last policy removed
+1. **Controller not running during deletion**: Policy deleted while controller down; cleaned up by `syncNetworkPolicies` at the next start
+2. **NBDB transaction failure**: `cleanupNetworkPolicy` returned an error; the delete is retried by the retry framework
+3. **Other policies still exist in the namespace**: The default deny port groups are only deleted with the last policy of the namespace
 
 **Resolution**:
 ```bash
-# Manual cleanup of stale policy port group
-ovn-nbctl destroy Port_Group prod_web-allow-frontend
-
-# Manual cleanup of stale ACLs
-for acl_uuid in $(ovn-nbctl find ACL external_ids:name=prod/web-allow-frontend | grep _uuid | awk '{print $3}'); do
-    ovn-nbctl destroy ACL $acl_uuid
-done
-
-# Manual cleanup of stale address sets
-for as_uuid in $(ovn-nbctl find Address_Set external_ids:name=prod/web-allow-frontend | grep _uuid | awk '{print $3}'); do
-    ovn-nbctl destroy Address_Set $as_uuid
-done
-
-# Manually delete default deny port group if no policies remain
-kubectl get networkpolicy -n prod
-# If empty:
-ovn-nbctl destroy Port_Group prod_ingress
-ovn-nbctl destroy Port_Group prod_egress
-
-# Restart controller to trigger repair
+# Restart the ovnkube-node pod. At startup syncNetworkPolicies deletes the policy port groups
+# (with their ACLs) of policies that no longer exist and the default deny port groups of
+# namespaces without policies; the AddressSetManager removes unreferenced peer address sets.
 kubectl delete pod -n ovn-kubernetes ovnkube-node-<node>
 ```
 
 **Prevention**:
-- Ensure controller is healthy before deleting policies
-- Monitor NBDB for orphaned objects periodically
-- Use `kubectl delete networkpolicy --wait` to ensure deletion completes
+- Check the controller log for failed deletions
 
 ---
 
@@ -1373,39 +1335,24 @@ kubectl delete pod -n ovn-kubernetes ovnkube-node-<node>
 
 ### Prometheus Metrics
 
-The controller exposes performance metrics when `ENABLE_SCALE_METRICS=true`:
+The NetworkPolicy latency histograms are defined in `go-controller/pkg/metrics/ovnkube_controller.go` and are only registered when scale metrics are enabled (`--metrics-enable-scale`, `config.Metrics.EnableScaleMetrics`):
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `ovnkube_controller_netpol_local_pod_event_duration_seconds` | Histogram | `event` | Duration of local pod add/delete events |
-| `workqueue_depth` | Gauge | `name="LocalPodSelector"` | Number of local pod events queued |
-| `workqueue_depth` | Gauge | `name="AddressSetPodSelector"` | Number of peer pod events queued |
-| `workqueue_depth` | Gauge | `name="PeerNamespaceSelector"` | Number of peer namespace events queued |
-| `workqueue_adds_total` | Counter | `name` | Total number of events added to queue |
-| `workqueue_retries_total` | Counter | `name` | Total number of event retries |
+| `ovnkube_controller_network_policy_event_latency_seconds` | Histogram | `event` | Latency of full network policy event handling (`add`, `delete`). Recorded by `addNetworkPolicy` / `deleteNetworkPolicy` for the default network and primary user defined networks |
+| `ovnkube_controller_network_policy_local_pod_event_latency_seconds` | Histogram | `event` | Latency of local pod handling (`add`, `delete`). Recorded by `addLocalPodsToNetworkPolicy` / `deleteLocalPodsFromNetworkPolicy` for the default network |
 
-**Metric Labels**:
-- `event`: `add` or `delete`
-- `name`: Queue name (e.g., `LocalPodSelector`, `AddressSetPodSelector`)
+The peer-side histograms `ovnkube_controller_network_policy_peer_namespace_event_latency_seconds`, `ovnkube_controller_pod_selector_address_set_pod_event_latency_seconds` and `ovnkube_controller_pod_selector_address_set_namespace_event_latency_seconds` are still registered, but no non-test code calls their recorders (`RecordNetpolPeerNamespaceEvent`, `RecordPodSelectorAddrSetPodEvent`, `RecordPodSelectorAddrSetNamespaceEvent`), so they stay empty.
 
 **Example Queries**:
 ```promql
 # Average local pod event latency
-rate(ovnkube_controller_netpol_local_pod_event_duration_seconds_sum[5m]) /
-rate(ovnkube_controller_netpol_local_pod_event_duration_seconds_count[5m])
+rate(ovnkube_controller_network_policy_local_pod_event_latency_seconds_sum[5m]) /
+rate(ovnkube_controller_network_policy_local_pod_event_latency_seconds_count[5m])
 
-# Local pod event backlog
-workqueue_depth{name="LocalPodSelector"}
-
-# Peer pod handler retry rate
-rate(workqueue_retries_total{name="AddressSetPodSelectorType"}[5m])
+# 99th percentile of network policy add latency
+histogram_quantile(0.99, rate(ovnkube_controller_network_policy_event_latency_seconds_bucket{event="add"}[5m]))
 ```
-
-### Common Metrics
-
-**Work Queue Metrics** (inherited from Kubernetes client-go):
-
-Shared infrastructure with Admin Network Policy controller. See ANP controller documentation for common workqueue metrics.
 
 ### Logs
 
@@ -1413,16 +1360,18 @@ Shared infrastructure with Admin Network Policy controller. See ANP controller d
 
 | Log Level | Message Pattern | Meaning |
 |-----------|-----------------|---------|
-| `V(3)` | `Adding network policy %s/%s` | NetworkPolicy created |
-| `V(3)` | `Updating network policy %s/%s` | NetworkPolicy spec updated |
-| `V(3)` | `Deleting network policy %s/%s` | NetworkPolicy deleted |
-| `V(4)` | `ACL logging for network policy %s in namespace %s set to deny=%s, allow=%s` | ACL logging configured |
+| `Info` | `Adding network policy %s for network %s` | NetworkPolicy add started |
+| `Info` | `Policy %s added to peer address sets %v` | Peer address sets ensured for all rules |
+| `Info` | `Create network policy %s resources completed, update namespace loglevel` | Port group, ACLs and local pods created |
+| `Info` | `Create network policy %s failed, try to cleanup` | Creation failed, immediate cleanup attempted |
+| `Info` | `Cleaning up network policy %s` | NetworkPolicy deleted (or cleanup after failed create) |
+| `Info` | `ACL logging for network policy %s in namespace %s set to deny=%s, allow=%s` | ACL logging levels used for the new policy |
+| `Info` | `ACL for network policy: %s, updated to new log level: %s` | Policy ACLs updated after a namespace annotation change |
 | `V(5)` | `Setting network policy ACLs for ns: %s` | Namespace ACL logging update |
-| `V(5)` | `Processing NetworkPolicy %s/%s to add %d local pods...` | Local pod add event |
-| `V(5)` | `Processing NetworkPolicy %s/%s to delete %d local pods...` | Local pod delete event |
+| `Info` | `Processing NetworkPolicy %s/%s to delete %d local pods...` | Local pod removal |
 | `V(5)` | `Fresh LSP %s for network policy %s found in cache` | LSP successfully retrieved for policy |
 | `Warning` | `Stale LSP %s for network policy %s found in cache` | LSP scheduled for deletion, will retry |
-| `Error` | `Failed to get get LSP for pod %s/%s for networkPolicy %s` | LSP not found in cache |
+| `Warning` | `Failed to get get LSP for pod %s/%s NAD key %s for networkPolicy %s, err: %v` | LSP not found in cache, will retry |
 | `Error` | `Netpol was deleted from cache, but not from namespace related objects` | Inconsistent state (should not happen) |
 
 **Log Query Examples**:
@@ -1430,34 +1379,20 @@ Shared infrastructure with Admin Network Policy controller. See ANP controller d
 # Check for policy reconciliation errors
 kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep -i "error.*network policy"
 
-# Check for slow local pod events
+# Check local pod removals
 kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "Processing NetworkPolicy.*local pods"
 
-# Check for default deny port group operations
+# Check for default deny port group errors
 kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "default deny port group"
-
-# Debug dynamic watcher creation
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "WatchResourceFiltered"
 ```
 
 ### Events
 
-The controller does **not** emit Kubernetes events (NetworkPolicy v1 API has no status field for event reporting).
+The NetworkPolicy code in `base_network_controller_policy.go` does **not** emit Kubernetes events or update any status; failures are only visible in the ovnkube-controller log.
 
 ### Health Checks
 
-**Readiness**:
-- Controller has no explicit readiness probe
-- Considered ready when NetworkPolicy informer cache is synced
-- Check via controller startup logs:
-  ```
-  I0417 10:00:00.123456 1 base_network_controller_policy.go:210] Waiting for informer caches to sync
-  I0417 10:00:01.234567 1 base_network_controller_policy.go:235] Network policy controller ready
-  ```
-
-**Liveness**:
-- No explicit liveness probe
-- If controller crashes, ovnkube-controller container restarts
+There is no NetworkPolicy-specific readiness or liveness check. NetworkPolicy handling starts with the network controller (`WatchNetworkPolicy`) and runs inside the `ovnkube-controller` container, so its health is the health of that container.
 
 **Manual Health Check**:
 ```bash
@@ -1476,8 +1411,8 @@ spec:
 EOF
 
 # Check if port group created
-ovn-nbctl find Port_Group external_ids:name=default/health-check
-# Expected: Port_Group with name default_health-check
+ovn-nbctl find Port_Group 'external_ids:"k8s.ovn.org/owner-type"=NetworkPolicy' 'external_ids:"k8s.ovn.org/name"="default:health-check"'
+# Expected: one Port_Group (with a hashed name)
 
 # Clean up
 kubectl delete networkpolicy -n default health-check
@@ -1487,65 +1422,15 @@ kubectl delete networkpolicy -n default health-check
 
 ## Performance
 
-### Resource Requirements
+### NBDB Footprint
 
-**CPU Usage**:
-- **Idle**: 5-10 mCPU (no policy churn)
-- **Steady State**: 20-50 mCPU (periodic pod add/delete)
-- **Peak**: 500-1000 mCPU (bulk pod creation, policy with 1000s of matching pods)
+The repository contains no measured CPU, memory, latency or throughput figures for this controller; use the scale metrics above to measure a given cluster. The number of NBDB objects follows directly from the code:
 
-**Memory Usage**:
-- **Baseline**: 100-150 MB (controller overhead)
-- **Per NetworkPolicy**: 2-10 MB (cache for local pods, peer address sets, dynamic watchers)
-- **Per Dynamic Watcher**: 500KB-2MB (informer cache, retry framework)
-- **Typical Cluster** (50 policies, 200 dynamic watchers): 500-700 MB
-
-**NBDB Impact**:
-- **Per Namespace** (with policies): 2 Port_Groups (ingress/egress default deny) + 4 ACLs
-- **Per NetworkPolicy**: 1 Port_Group + N ACLs + M Address_Sets
-  - N = number of rules × protocols (1-6 ACLs per rule)
-  - M = number of peer selectors
-- **Example**: Namespace with 5 policies, 10 rules total, 15 peer selectors → 2 + 5 = 7 PGs, ~30 ACLs, 15 ASes
-
-### Latency
-
-**Reconciliation Times**:
-
-| Operation | Typical Latency | Worst Case |
-|-----------|-----------------|------------|
-| NetworkPolicy Create (no pods) | 20-100ms | 500ms |
-| NetworkPolicy Create (100 subject pods) | 200-1000ms | 5s |
-| Local Pod Add (to 1 policy) | 10-50ms | 200ms |
-| Local Pod Add (to 10 policies) | 100-500ms | 2s |
-| Peer Pod Add (to 1 address set) | 20-100ms | 500ms |
-| Namespace Add (matching 5 policy peers) | 100-500ms | 2s |
-
-**Factors Affecting Latency**:
-- Number of policies selecting a pod (reference counting overhead)
-- Number of dynamic watchers (informer cache size)
-- NBDB transaction time (network latency, NBDB load)
-- Pod IP resolution (host subnet lookup)
-
-### Throughput
-
-**Event Processing Rate**:
-
-| Event Type | Max Rate (events/sec) | Bottleneck |
-|------------|----------------------|------------|
-| NetworkPolicy Create/Update | 10-20/s | Dynamic watcher setup, NBDB transactions |
-| Local Pod Add/Update | 200-500/s | Default deny PG reference counting |
-| Peer Pod Add/Update | 100-300/s | Address set updates |
-| Namespace Update | 50-100/s | Policy ACL rebuilding |
-
-**Scalability Limits**:
-
-| Metric | Limit | Reason |
-|--------|-------|--------|
-| NetworkPolicies per namespace | 100-200 | Reference counting overhead, port group size |
-| Total NetworkPolicies per cluster | 1000-2000 | Dynamic watcher count, memory usage |
-| Local pods per policy | 10,000 | Port_Group size, add/delete latency |
-| Peer pods per rule | 10,000 | Address_Set size |
-| Dynamic watchers per controller | 1000-2000 | Informer cache size, goroutine count |
+- **Per Namespace** (with policies): 2 Port_Groups (ingress/egress default deny) + 4 ACLs (default deny and ARP allow per direction), or 6 ACLs with `--allow-icmp-network-policy`
+- **Per NetworkPolicy**: 1 Port_Group + N ACLs
+  - Per rule and protocol: one ACL for all selector peers (or for an empty peer list) and one combined ACL for all IP blocks
+- **Peer Address_Sets**: one per distinct selector key and IP family, shared between all policies (and other `AddressSetManager` users) with the same selector
+- **Per network**: 2 hairpin allow ACLs on the cluster port group
 
 ### Optimization Strategies
 
@@ -1563,24 +1448,28 @@ if sharedPGs.ingressPortToPolicies[portName].Len() == 0 {
 sharedPGs.ingressPortToPolicies[portName].Insert(np.getKey())
 ```
 
-**2. Dynamic Watchers**
+**2. Namespace Index and Shared Address Sets**
 
-Avoids processing all pods in the cluster for every policy:
+Avoids evaluating every policy for every pod event:
 
 ```go
-// Instead of watching all pods globally...
-// Watch only pods matching policy's podSelector (LocalPodSelector)
-// Watch only pods matching peer selectors (AddressSetPodSelector)
-// Watch only namespaces matching peer selectors (PeerNamespaceSelector)
+// A pod event only visits the policies of the pod's namespace
+for _, npKey := range bnc.getNetworkPolicyKeysForNamespace(pod.Namespace) {
+    // ... match np.localPodSelector against pod.Labels
+}
+
+// Peer selectors are not watched per policy: policies with the same peer
+// selector share one address set maintained by the AddressSetManager
 ```
 
 **3. Batch Operations**
 
-All NBDB operations are batched into transactions:
+Adding a pod to the policy port group and to the default deny port groups is one transaction: `addLocalPodsToNetworkPolicy` builds the policy port group ops and hands them to `denyPGAddPorts`, which appends the default deny ops and transacts:
 
 ```go
-ops := []ovsdb.Operation{}
-ops, err = libovsdbops.AddPortsToPortGroupOps(bnc.nbClient, ops, np.portGroupName, policyPortUUIDs...)
+// addLocalPodsToNetworkPolicy
+ops, err = libovsdbops.AddPortsToPortGroupOps(bnc.nbClient, nil, np.portGroupName, policyPortUUIDs...)
+// denyPGAddPorts
 ops, err = libovsdbops.AddPortsToPortGroupOps(bnc.nbClient, ops, ingressDenyPGName, ingressDenyPorts...)
 ops, err = libovsdbops.AddPortsToPortGroupOps(bnc.nbClient, ops, egressDenyPGName, egressDenyPorts...)
 _, err = libovsdbops.TransactAndCheck(bnc.nbClient, ops)
@@ -1595,22 +1484,22 @@ Internal caches reduce Kubernetes API and NBDB calls:
 np.localPods.Store(portName, portUUID)
 
 // sharedNetpolPortGroups caches default deny PG state per namespace
-sharedPGs, loaded := bnc.sharedNetpolPortGroups.Load(namespace)
+sharedPGs, ok := bnc.sharedNetpolPortGroups.Load(pgKey)
 ```
 
 **5. Early Exit for Deleted Policies**
 
-All event handlers check deletion flag to avoid unnecessary work:
+Pod-driven membership updates check the deletion flag under the policy key lock to avoid working on a policy whose cleanup is pending:
 
 ```go
-func (bnc *BaseNetworkController) handleLocalPodSelectorAddFunc(np *networkPolicy, objs ...interface{}) error {
-    np.RLock()
-    defer np.RUnlock()
-    if np.deleted {
-        return nil  // Early exit, policy is being deleted
+// Inside reconcileNetworkPolicyPortGroups
+err := bnc.networkPolicies.DoWithLock(npKey, func(npKey string) error {
+    np, ok := bnc.networkPolicies.Load(npKey)
+    if !ok || np.deleted || np.localPodSelector == nil {
+        return nil  // Early exit, policy is gone or being deleted
     }
-    // ... process event ...
-}
+    // ... process pod ...
+})
 ```
 
 ---
@@ -1627,57 +1516,46 @@ Each zone controller creates/updates ACLs and Port_Groups in its **local NBDB**.
 ```
 Zone A (Node 1):
   - Pod web-1 (10.244.0.5) in namespace "prod", selected by policy
-  - Default Deny Port_Group prod_ingress contains web-1's LSP (zone-local)
-  - Policy Port_Group prod_web-policy contains web-1's LSP (zone-local)
-  - Address_Set prod.web-policy.ingress.0.hash = {10.244.0.5, 10.244.1.10} (cluster-wide)
+  - Default deny Port_Groups of "prod" contain web-1's LSP (zone-local)
+  - Policy Port_Group contains web-1's LSP (zone-local)
+  - Peer Address_Set = {10.244.0.5, 10.244.1.10} (cluster-wide)
 
 Zone B (Node 2):
   - Pod web-2 (10.244.1.10) in namespace "prod", selected by policy
-  - Default Deny Port_Group prod_ingress contains web-2's LSP (zone-local)
-  - Policy Port_Group prod_web-policy contains web-2's LSP (zone-local)
-  - Address_Set prod.web-policy.ingress.0.hash = {10.244.0.5, 10.244.1.10} (cluster-wide)
+  - Default deny Port_Groups of "prod" contain web-2's LSP (zone-local)
+  - Policy Port_Group contains web-2's LSP (zone-local)
+  - Peer Address_Set = {10.244.0.5, 10.244.1.10} (cluster-wide)
 ```
 
 ### Cross-Zone Communication
 
-NetworkPolicy ACLs apply to **all traffic** (intra-zone and inter-zone):
+NetworkPolicy ACLs match on the logical switch port of the selected pod, so each ACL is enforced in the zone that hosts that pod:
 
-**Intra-Zone** (Pod in Zone A → Pod in Zone A):
+- **Egress ACLs** (`inport == @<policy-pg>`, direction `from-lport`, `apply-after-lb`) are enforced in the zone of the **source** pod.
+- **Ingress ACLs** (`outport == @<policy-pg>`, direction `to-lport`) are enforced in the zone of the **destination** pod.
+
+**Inter-Zone** (web-1 in Zone A → web-2 in Zone B, both selected by a policy with ingress and egress rules):
 ```
 1. Packet originates from web-1 (10.244.0.5) in Zone A
-2. OVN evaluates ACLs on web-1's LSP (Zone A NBDB)
-3. Egress ACL matches: outport == @prod_web-policy && ip4.dst == $prod.web-policy.egress.0.hash
-4. Action: allow-related
-5. Packet forwarded to destination LSP (same zone)
-6. Ingress ACL matches: inport == @prod_web-policy && ip4.src == $prod.web-policy.ingress.0.hash
-7. Action: allow-related
+2. Zone A evaluates the egress ACLs on web-1's LSP:
+   ip4.dst == {$<peer-as>} && inport == @<policy-pg>  → allow-related
+3. Packet forwarded via the transit switch to Zone B
+4. Zone B evaluates the ingress ACLs on web-2's LSP:
+   ip4.src == {$<peer-as>} && outport == @<policy-pg> → allow-related
+5. Packet delivered to web-2
 ```
 
-**Inter-Zone** (Pod in Zone A → Pod in Zone B):
-```
-1. Packet originates from web-1 (10.244.0.5) in Zone A
-2. OVN evaluates egress ACLs on web-1's LSP (Zone A NBDB)
-3. Egress ACL matches: outport == @prod_web-policy && ip4.dst == $prod.web-policy.egress.0.hash
-4. Action: allow-related
-5. Packet forwarded via transit switch to Zone B
-6. OVN in Zone B evaluates ingress ACLs on destination LSP (Zone B NBDB)
-7. Ingress ACL matches: inport == @prod_web-policy && ip4.src == $prod.web-policy.ingress.0.hash
-8. Packet delivered to destination pod
-```
-
-**Key Point**: ACLs are evaluated **twice** for inter-zone traffic (once on egress in source zone, once on ingress in destination zone), similar to ANP.
+For intra-zone traffic both evaluations happen in the same zone. Because the peer address sets contain pod IPs from all zones, the match on the remote pod's IP works even though the remote pod has no logical switch port in the local zone.
 
 ### NBDB Operations
 
 **Port_Group Operations**:
 ```go
-// Create default deny Port_Group (zone-local ports only)
-ingressPG := &nbdb.PortGroup{
-    Name: "prod_ingress",
-    ACLs: []*nbdb.ACL{ingressDenyACL, ingressAllowACL},
-    Ports: []string{},  // LSP UUIDs for pods in this zone
-}
-ops, err = libovsdbops.CreateOrUpdatePortGroupsOps(bnc.nbClient, ops, ingressPG)
+// Create default deny Port_Groups (ports are added later, zone-local pods only).
+// BuildPortGroup derives the hashed name and the external_ids from the DB IDs.
+ingressPG := libovsdbutil.BuildPortGroup(ingressPGIDs, nil, ingressACLs)
+egressPG := libovsdbutil.BuildPortGroup(egressPGIDs, nil, egressACLs)
+ops, err = libovsdbops.CreateOrUpdatePortGroupsOps(bnc.nbClient, ops, ingressPG, egressPG)
 ```
 
 **ACL Operations**:
@@ -1688,18 +1566,15 @@ ops, err = libovsdbops.CreateOrUpdateACLsOps(bnc.nbClient, ops, bnc.GetSamplingC
 
 **Address_Set Operations**:
 ```go
-// Create/Update Address_Set (cluster-wide IPs)
-asIndex := bnc.GetNetworkPolicyPeerAddrSetDbIDs(...)
-as, err := bnc.addressSetFactory.NewAddressSet(asIndex, podIPs)
+// Ensure the peer Address_Set (cluster-wide IPs) through the shared AddressSetManager
+asKey, ipv4as, ipv6as, err := bnc.addressSetManager.EnsureAddressSet(
+    podSelector, peer.NamespaceSelector, nil, np.namespace, np.getKeyWithKind(), bnc.controllerName, bnc.GetNetInfo(), useNamespaceAddrSet(peer))
 ```
 
-**Incremental Updates**:
+**Updates**: when a pod, namespace or node event affects a selector, `AddressSetManager.reconcileAddressSet` recomputes the full list of selected pod IPs and writes it with `SetAddresses`:
 ```go
-// Add pod IPs to existing Address_Set
-err = addressSet.AddIPs([]net.IP{podIP})
-
-// Remove pod IPs from Address_Set
-err = addressSet.DeleteIPs([]net.IP{podIP})
+// Inside AddressSetManager.reconcileAddressSet
+err = psAddrSet.addressSet.SetAddresses(ips)
 ```
 
 ---
@@ -1711,20 +1586,18 @@ err = addressSet.DeleteIPs([]net.IP{podIP})
 **networkPolicy Struct**:
 ```go
 type networkPolicy struct {
-    sync.RWMutex
-
+    // Mutable state is protected by the corresponding bnc.networkPolicies key lock.
     name            string
     namespace       string
     ingressPolicies []*gressPolicy
     egressPolicies  []*gressPolicy
-    isIngress       bool  // Has ingress rules
-    isEgress        bool  // Has egress rules
+    isIngress       bool  // Policy type includes Ingress
+    isEgress        bool  // Policy type includes Egress
 
-    // Dynamic watchers
-    localPodHandler *factory.Handler
-    reconcilePeerNamespaces []*peerNamespacesRetry
+    // localPodSelector mirrors the policy pod selector used by pod-driven membership reconciliation.
+    localPodSelector labels.Selector
 
-    // Peer address sets (for cleanup)
+    // PodSelectorAddressSet keys of the peers (for cleanup)
     peerAddressSets []string
 
     // Local pods affected by this policy
@@ -1733,10 +1606,8 @@ type networkPolicy struct {
 
     portGroupName string
 
-    // Set to true when policy is being deleted
+    // Prevent membership updates while failed policy cleanup is pending.
     deleted bool
-
-    cancelableContext *util.CancelableContext
 }
 ```
 
@@ -1751,8 +1622,8 @@ type gressPolicy struct {
     idx             int  // Rule index
 
     // Peer address sets
-    peerV4AddressSets *sync.Map  // map[hash]asName
-    peerV6AddressSets *sync.Map  // map[hash]asName
+    peerV4AddressSets *sync.Map  // keys are "$<address set hashed name>"
+    peerV6AddressSets *sync.Map  // keys are "$<address set hashed name>"
     hasPeerSelector bool
 
     // Port specifications
@@ -1786,11 +1657,12 @@ type defaultDenyPortGroups struct {
 
 **syncNetworkPolicies** (Startup Sync):
 ```go
-func (bnc *BaseNetworkController) syncNetworkPolicies(networkPolicies []interface{}) error {
+func (bnc *BaseNetworkController) syncNetworkPolicies(_ context.Context, networkPolicies []interface{}) error {
     expectedPolicies := make(map[string]map[string]bool)
     for _, npInterface := range networkPolicies {
-        policy := npInterface.(*knet.NetworkPolicy)
-        expectedPolicies[policy.Namespace][policy.Name] = true
+        policy, ok := npInterface.(*knet.NetworkPolicy)
+        // ... (error on unexpected object)
+        // expectedPolicies[policy.Namespace][policy.Name] = true
     }
 
     // Cleanup stale policies
@@ -1808,127 +1680,82 @@ func (bnc *BaseNetworkController) syncNetworkPolicies(networkPolicies []interfac
 func (bnc *BaseNetworkController) createNetworkPolicy(policy *knet.NetworkPolicy, aclLogging *libovsdbutil.ACLLoggingLevels) (*networkPolicy, error) {
     npKey := getPolicyKey(policy)
 
-    // Build gress policies
-    ingressPolicies, egressPolicies, policyHandlers, err := bnc.buildNetworkPolicyGressPolicies(policy, statelessNetPol)
+    err := bnc.networkPolicies.DoWithLock(npKey, func(npKey string) error {
+        // 1. Cleanup old policy if it failed to be created
+        // ...
 
-    // Add policy to default deny port groups
-    err = bnc.addPolicyToDefaultPortGroups(np, aclLogging)
+        // 2. Build gress policies, ensure address sets for peers (setupGressPolicy)
+        // ...
 
-    // Build ACLs and create policy port group
-    // ...
+        // 3. Add policy to default deny port groups
+        err = bnc.addPolicyToDefaultPortGroups(np, aclLogging)
 
-    // Start peer watchers
-    for _, handler := range policyHandlers {
-        // Start namespace watcher, pod watcher, etc.
-    }
+        // 4. Build ACLs and create policy port group (without ports)
+        // ...
 
-    // Start local pod watcher
-    err = bnc.addLocalPodHandler(policy, np)
+        // 5. Publish the local pod selector index
+        np.localPodSelector = sel
+        bnc.addNetworkPolicyToNamespaceIndex(np)
 
-    return np, nil
-}
-```
-
-**handleLocalPodSelectorAddFunc** (Local Pod Add):
-```go
-func (bnc *BaseNetworkController) handleLocalPodSelectorAddFunc(np *networkPolicy, objs ...interface{}) error {
-    np.RLock()
-    defer np.RUnlock()
-    if np.deleted {
+        // 6. Sync existing local pods
+        err = bnc.addLocalPodsToNetworkPolicy(np, objs...)
         return nil
-    }
-
-    // Get LSP info for new pods
-    portNamesToUUIDs, policyPortUUIDs, errs := bnc.getNewLocalPolicyPorts(np, objs...)
-
-    if len(portNamesToUUIDs) > 0 {
-        ops := []ovsdb.Operation{}
-
-        // Add pods to policy port group
-        ops, err = libovsdbops.AddPortsToPortGroupOps(bnc.nbClient, ops, np.portGroupName, policyPortUUIDs...)
-
-        // Add pods to default deny port groups
-        err = bnc.denyPGAddPorts(np, portNamesToUUIDs, ops)
-
-        // Update local pods cache
-        for portName, portUUID := range portNamesToUUIDs {
-            np.localPods.Store(portName, portUUID)
-        }
-    }
-
-    return utilerrors.Join(errs...)
+    })
+    return np, err
 }
 ```
 
-**cleanupNetworkPolicy** (Deletion):
-```go
-func (bnc *BaseNetworkController) cleanupNetworkPolicy(np *networkPolicy) error {
-    np.Lock()
-    defer np.Unlock()
+**addLocalPodsToNetworkPolicy** (Local Pod Add): called from `createNetworkPolicy` for the initial pod snapshot and from `reconcileNetworkPolicyPortGroups` on pod events, always with the policy key lock held. It resolves the pods' logical ports with `getNewLocalPolicyPorts`, adds them to the policy port group and, through `denyPGAddPorts`, to the default deny port groups in one transaction, and then records them in `np.localPods`. See [Step 6](#networkpolicy-reconciliation-logic) for the code.
 
-    np.deleted = true
-    np.cancelableContext.Cancel()  // Stop dynamic watchers
-
-    // Delete peer address sets
-    for _, asKey := range np.peerAddressSets {
-        err := bnc.addressSetFactory.DestroyAddressSet(asKey)
-    }
-
-    // Delete policy port group
-    err := libovsdbops.DeletePortGroups(bnc.nbClient, np.portGroupName)
-
-    // Remove from default deny port groups
-    err = bnc.denyPGDeletePorts(np, nil, true, nil)
-
-    // Delete default deny PGs if last policy
-    err = bnc.delPolicyFromDefaultPortGroups(np)
-
-    bnc.networkPolicies.Delete(np.getKey())
-
-    return nil
-}
-```
+**cleanupNetworkPolicy** (Deletion): marks the policy as deleted, removes it from the namespace index, deletes the policy port group, removes its ports from the default deny port groups (`denyPGDeletePorts`), unregisters it from the default deny port groups (`delPolicyFromDefaultPortGroups`), releases its peer address sets (`addressSetManager.DeleteAddressSet`) and finally removes it from `bnc.networkPolicies`. See [Policy Deletion Logic](#policy-deletion-logic) for the code.
 
 ### Update Filters
 
 **NetworkPolicy Update Filter**:
 ```go
-// NetworkPolicy controller doesn't have explicit update filter
-// All updates trigger reconciliation (spec changes, annotation changes)
-// This is handled by the retry framework
+// go-controller/pkg/ovn/base_event_handler.go, areResourcesEqual (factory.PolicyType case):
+// an update is skipped when the spec and the stateless annotation are unchanged
+areEqual := apiequality.Semantic.DeepEqual(np1.Spec, np2.Spec) &&
+    np1.Annotations[ovnStatelessNetPolAnnotationName] == np2.Annotations[ovnStatelessNetPolAnnotationName]
 ```
+
+When they differ, the retry framework deletes the old policy and adds the new one (NetworkPolicy has no dedicated update function).
 
 **Namespace Update Filter**:
 ```go
 // Namespace updates trigger ACL logging update
-func (bnc *BaseNetworkController) handleNamespaceUpdate(oldNs, newNs *corev1.Namespace) {
-    // Only process ACL logging annotation changes
-    oldAnnotation := oldNs.Annotations["k8s.ovn.org/acl-logging"]
-    newAnnotation := newNs.Annotations["k8s.ovn.org/acl-logging"]
-    if oldAnnotation == newAnnotation {
-        return
-    }
+// (go-controller/pkg/ovn/base_network_controller_namespace.go)
+func (bnc *BaseNetworkController) updateNamespaceAclLogging(ns, aclAnnotation string, nsInfo *namespaceInfo) error {
+    // Parse the k8s.ovn.org/acl-logging annotation into nsInfo.aclLogging
+    // (malformed input disables logging and is logged as a warning)
+    // ...
 
-    // Update all policies in namespace
-    bnc.handleNetPolNamespaceUpdate(newNs.Name, nsInfo)
+    // Update default deny ACLs and all policies in namespace
+    if err := bnc.handleNetPolNamespaceUpdate(ns, nsInfo); err != nil {
+        return err
+    }
+    return nil
 }
 ```
 
+The namespace update handler calls it only when the ACL logging annotation changed.
+
 **Local Pod Update Filter**:
 ```go
-// handleLocalPodSelectorAddFunc uses getNewLocalPolicyPorts which filters:
+// addLocalPodsToNetworkPolicy uses getNewLocalPolicyPorts which filters:
 // - Unscheduled pods (pod.Spec.NodeName == "")
-// - Pods in other zones (!bnc.isPodScheduledinLocalZone(pod))
-// - Host-networked pods (!bnc.podExpectedInLogicalCache(pod))
-// - Pods already in np.localPods (already processed)
+// - Pods on non-local nodes (!bnc.isPodScheduledOnLocalNode(pod))
+// - Host-networked, overlay node or completed pods (!bnc.podExpectedInLogicalCache(pod))
+// - Ports already in np.localPods (already processed)
 ```
 
 **Peer Pod Update Filter**:
 ```go
-// handlePodAddUpdate filters:
-// - Completed pods (util.PodCompleted(pod))
-// - Pods without IPs (util.ErrNoPodIPFound)
-// Updates address set with pod IPs
+// Peer pods are handled by the AddressSetManager (podNeedUpdate / getPodIPs), which skips:
+// - Unscheduled pods (pod.Spec.NodeName == "")
+// - Pods without IPs yet (no pod-networks annotation and no status.podIPs)
+// - Completed pods (util.PodCompleted(pod)), treated as deleted
+// and then updates the address set with the pod IPs
 ```
 
 ---
@@ -1976,7 +1803,7 @@ func (bnc *BaseNetworkController) handleNamespaceUpdate(oldNs, newNs *corev1.Nam
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `port` | `intstr.IntOrString` | No | Port number (1-65535), port name, or port range. |
+| `port` | `intstr.IntOrString` | No | Port number (1-65535). The API also accepts a port name, but this controller only uses the numeric value; named ports are not resolved. |
 | `protocol` | `corev1.Protocol` | No | `TCP`, `UDP`, or `SCTP` (default: `TCP`). |
 | `endPort` | `int32` | No | End of port range (requires `port` as start). |
 
@@ -1995,7 +1822,7 @@ metadata:
   name: web-policy
   namespace: prod
   annotations:
-    k8s.ovn.org/acl-stateless: "true"  # Optional: enable stateless ACLs
+    k8s.ovn.org/acl-stateless: "true"  # Optional: stateless ACLs (needs --enable-stateless-netpol)
 spec:
   podSelector:
     matchLabels:
@@ -2057,7 +1884,7 @@ metadata:
 - **Default Network Controller** (Tier 2): Creates LSPs referenced by policy Port_Groups
 
 **Peer Controllers** (Zone-Level):
-- **Admin Network Policy Controller**: Cluster-scoped policy (higher priority than NetworkPolicy)
+- **Admin Network Policy Controller**: Cluster-scoped policy (ANP ACLs in tier 1 are evaluated before NetworkPolicy, BANP ACLs in tier 3 after it)
 - **Egress Firewall Controller**: Namespace egress filtering (complementary to NetworkPolicy egress)
 
 **Downstream Dependencies**:
@@ -2083,7 +1910,7 @@ metadata:
 
 **Related Issues**:
 - [Kubernetes NetworkPolicy Examples](https://github.com/ahmetb/kubernetes-network-policy-recipes)
-- [OVN-Kubernetes Network Policy Implementation](https://github.com/ovn-org/ovn-kubernetes/../design/network-policy.md)
+- [OVN-Kubernetes Network Policy feature documentation](../../features/network-security-controls/network-policy.md)
 
 ---
 
@@ -2096,3 +1923,5 @@ metadata:
 ---
 
 **Next Controller**: Egress Firewall Controller (namespace egress filtering)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

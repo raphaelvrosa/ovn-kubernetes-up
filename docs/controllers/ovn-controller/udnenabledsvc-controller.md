@@ -3,7 +3,7 @@
 > **Last Updated**: 2026-04-17
 > **Controller Type**: Zone-Level (ovnkube-controller)
 > **Architecture Mode**: Interconnect Only
-> **Feature Flag**: `--enable-network-segmentation`
+> **Feature Flags**: `--enable-multi-network` and `--enable-network-segmentation` (both required)
 
 ---
 
@@ -16,7 +16,7 @@ The **UDN Enabled Services Controller** watches a configurable list of default n
 - **Watch Specific Services**: Monitor default network services configured via `--udn-allowed-default-services` flag
 - **Address Set Management**: Maintain OVN address set `udn-enabled-svc-cluster-ips` with current cluster IPs
 - **Cross-Network Access**: Enable UDN pods to reach essential default network services
-- **SNAT Configuration**: Provide address set for EgressIP and network controllers to configure SNAT rules
+- **Consumer Lookups**: Provide the address set that the EgressIP controller (no-reroute router policies) and the Layer2/Layer3 UDN controllers (SNAT for advertised networks) look up by its DB IDs
 - **Runtime Updates**: Synchronize address set with service cluster IP changes in real-time
 
 ### Key Characteristics
@@ -31,7 +31,7 @@ The **UDN Enabled Services Controller** watches a configurable list of default n
 | **Scope** | Zone-local (processes cluster-wide services) |
 | **Workers** | 1 (single worker) |
 | **Database** | NBDB (local zone database) |
-| **Metrics Port** | 9108 |
+| **Metrics Port** | Set by `--metrics-bind-address`; 9410 in the default `ovnkube-controller-with-node` deployment (`OVN_METRICS_WORKER_PORT` in the image's `ovnkube.sh`) |
 | **Feature Flags** | `enable-multi-network`, `enable-network-segmentation` |
 
 ---
@@ -56,15 +56,14 @@ graph TB
     end
 
     subgraph "OVN NBDB"
-        AS_V4[Address Set: udn-enabled-svc-cluster-ips-v4<br/>10.96.0.1, 10.96.0.10]
-        AS_V6[Address Set: udn-enabled-svc-cluster-ips-v6<br/>fd00::1234]
+        AS_V4[Address Set, ip-family=v4<br/>hashed name<br/>10.96.0.1, 10.96.0.10]
+        AS_V6[Address Set, ip-family=v6<br/>hashed name<br/>fd00::1234]
     end
 
     subgraph "Consumers"
         EIP[EgressIP Zone Controller]
         UDN_L2["<a href='./udn-layer2-network-controller.md'>Layer2 UDN Controller</a>"]
         UDN_L3["<a href='./udn-layer3-network-controller.md'>Layer3 UDN Controller</a>"]
-        UDN_LN["<a href='./udn-localnet-network-controller.md'>Localnet UDN Controller</a>"]
     end
 
     SVC1 -->|Watch| CTRL
@@ -75,14 +74,12 @@ graph TB
     CACHE -->|Sync| ASF
     ASF -->|Create/Update| AS_V4
     ASF -->|Create/Update| AS_V6
-    AS_V4 -.->|Reference in ACLs| EIP
-    AS_V4 -.->|Reference in NATs| UDN_L2
-    AS_V4 -.->|Reference in NATs| UDN_L3
-    AS_V4 -.->|Reference in NATs| UDN_LN
-    AS_V6 -.->|Reference in ACLs| EIP
-    AS_V6 -.->|Reference in NATs| UDN_L2
-    AS_V6 -.->|Reference in NATs| UDN_L3
-    AS_V6 -.->|Reference in NATs| UDN_LN
+    AS_V4 -.->|Match in no-reroute router policy| EIP
+    AS_V4 -.->|SNAT for advertised UDNs| UDN_L2
+    AS_V4 -.->|SNAT for advertised UDNs| UDN_L3
+    AS_V6 -.->|Match in no-reroute router policy| EIP
+    AS_V6 -.->|SNAT for advertised UDNs| UDN_L2
+    AS_V6 -.->|SNAT for advertised UDNs| UDN_L3
 
     classDef controller fill:#326CE5,stroke:#fff,stroke-width:2px,color:#fff
     classDef resource fill:#00C851,stroke:#fff,stroke-width:2px,color:#fff
@@ -92,7 +89,7 @@ graph TB
     class CTRL,QUEUE,CACHE,ASF controller
     class SVC1,SVC2,SVC3 resource
     class AS_V4,AS_V6 ovn
-    class EIP,UDN consumer
+    class EIP,UDN_L2,UDN_L3 consumer
 ```
 
 ### Component Interactions
@@ -108,12 +105,12 @@ sequenceDiagram
     participant NBDB as OVN NBDB
 
     Note over K8s,NBDB: Controller Startup
-    Ctrl->>Watch: Add Event Handlers
+    Ctrl->>Watch: Wait for informer sync, then add event handlers
     Ctrl->>ASF: EnsureAddressSet()
     ASF->>NBDB: Create Address Set (if not exists)
     Ctrl->>Ctrl: fullResync()
-    Ctrl->>K8s: List all Services
-    K8s-->>Ctrl: All Services
+    Ctrl->>Watch: Lister: list all Services
+    Watch-->>Ctrl: All Services
     Ctrl->>Ctrl: Filter by --udn-allowed-default-services
     Ctrl->>Cache: Store filtered services + clusterIPs
     Ctrl->>ASF: SetAddresses(allClusterIPs)
@@ -124,8 +121,8 @@ sequenceDiagram
     Watch->>Queue: Add(namespace/name)
     Queue->>Ctrl: Get(namespace/name)
     Ctrl->>Ctrl: Is service in --udn-allowed-default-services?
-    Ctrl->>K8s: Get Service
-    K8s-->>Ctrl: Service (clusterIPs: [10.96.0.1])
+    Ctrl->>Watch: Lister: get Service
+    Watch-->>Ctrl: Service (clusterIPs: [10.96.0.1])
     Ctrl->>Cache: cache[namespace/name] = [10.96.0.1]
     Ctrl->>ASF: AddAddresses([10.96.0.1])
     ASF->>NBDB: Add 10.96.0.1 to Address Set
@@ -134,8 +131,8 @@ sequenceDiagram
     K8s->>Watch: Service Updated (dual-stack added)
     Watch->>Queue: Add(namespace/name)
     Queue->>Ctrl: Get(namespace/name)
-    Ctrl->>K8s: Get Service
-    K8s-->>Ctrl: Service (clusterIPs: [10.96.0.1, fd00::1])
+    Ctrl->>Watch: Lister: get Service
+    Watch-->>Ctrl: Service (clusterIPs: [10.96.0.1, fd00::1])
     Ctrl->>Ctrl: Compare with cached: [10.96.0.1]
     Ctrl->>ASF: AddAddresses([fd00::1])
     ASF->>NBDB: Add fd00::1 to Address Set
@@ -145,8 +142,8 @@ sequenceDiagram
     K8s->>Watch: Service Deleted
     Watch->>Queue: Add(namespace/name)
     Queue->>Ctrl: Get(namespace/name)
-    Ctrl->>K8s: Get Service
-    K8s-->>Ctrl: NotFound
+    Ctrl->>Watch: Lister: get Service
+    Watch-->>Ctrl: NotFound
     Ctrl->>Cache: Retrieve cached IPs: [10.96.0.1, fd00::1]
     Ctrl->>ASF: DeleteAddresses([10.96.0.1, fd00::1])
     ASF->>NBDB: Remove IPs from Address Set
@@ -162,15 +159,16 @@ sequenceDiagram
 The UDN Enabled Services Controller uses a **watch-queue-reconcile** pattern with service filtering:
 
 ```
-1. STARTUP
+1. STARTUP (Run)
+   ├─ Wait for the Service informer to sync
    ├─ Add event handlers to Service informer
-   ├─ EnsureAddressSet() → Create address set if not exists
+   ├─ ensureAddressSet() → Create address set if not exists
    ├─ fullResync()
-   │  ├─ List all Services from API
+   │  ├─ List all Services from the informer cache
    │  ├─ Filter: only services in --udn-allowed-default-services
    │  ├─ Extract all clusterIPs
-   │  ├─ Store services in cache: map[namespacedName][]clusterIP
    │  └─ SetAddresses(allClusterIPs) → Replace entire address set
+   ├─ Wait for the event handler to sync
    └─ Start worker
 
 2. EVENT HANDLING
@@ -181,7 +179,7 @@ The UDN Enabled Services Controller uses a **watch-queue-reconcile** pattern wit
    └─ Worker processes queue
 
 3. RECONCILE (syncService)
-   ├─ Get service from API
+   ├─ Get service from the informer cache (lister)
    ├─ Retrieve cached clusterIPs for service
    │
    ├─ CASE 1: Service Deleted (service == nil)
@@ -204,7 +202,7 @@ The UDN Enabled Services Controller uses a **watch-queue-reconcile** pattern wit
 
 4. ERROR HANDLING
    ├─ Retry with rate limiting (max 15 retries)
-   ├─ 1 second initial delay, 5 seconds max delay, 5 failures before slowdown
+   ├─ Per-key exponential backoff: 5ms base, capped at 1 minute
    └─ After 15 retries: drop from queue, log warning
 ```
 
@@ -261,8 +259,8 @@ stateDiagram-v2
 - Address set factory uses libovsdb client (thread-safe)
 
 **Rate Limiting**:
-- Fast-slow rate limiter: 1s initial, 5s max, threshold 5 failures
-- Per-key tracking (service events don't block each other in queue)
+- `controllerutil.DefaultRateLimiter`: per-item exponential backoff, 5ms base delay, 1 minute cap
+- Only failed syncs are re-queued rate limited; event handlers use a plain `queue.Add`
 - Max 15 retries before dropping
 
 ---
@@ -272,8 +270,13 @@ stateDiagram-v2
 ### 1. Service Filter
 
 **Selection Criteria**:
+
+Event handlers filter on the controller's own `services` set (built from the list passed to
+`NewController`, which the controller manager fills from `config.Default.UDNAllowedDefaultServices`).
+`fullResync` filters with the equivalent helper below:
+
 ```go
-// Service is selected if its namespaced name is in config.Default.UDNAllowedDefaultServices
+// Location: go-controller/pkg/util/util.go
 func IsUDNEnabledService(key string) bool {
     for _, enabledService := range config.Default.UDNAllowedDefaultServices {
         if enabledService == key {
@@ -292,30 +295,28 @@ func IsUDNEnabledService(key string) bool {
 
 **Parsing**:
 ```go
+// Location: go-controller/pkg/config/config.go
 func parseServicesNamespacedNames(servicesRaw string) ([]string, error) {
     var services []string
     for _, udnEnabledSVC := range strings.Split(servicesRaw, ",") {
         svcKey := strings.TrimSpace(udnEnabledSVC)
-        namespace, name, err := cache.SplitMetaNamespaceKey(svcKey)
-
-        // Validate namespace
+        namespace, name, err := cache.SplitMetaNamespaceKey(strings.TrimSpace(svcKey))
         if namespace == "" {
-            return nil, fmt.Errorf("no namespace set: %v", err)
+            return nil, fmt.Errorf("UDN enabled service %q no namespace set: %v", svcKey, err)
         }
         if errs := validation.ValidateNamespaceName(namespace, false); len(errs) != 0 {
-            return nil, fmt.Errorf("invalid namespace: %v", err)
+            return nil, fmt.Errorf("UDN enabled service %q has an invalid namespace: %v", svcKey, err)
         }
-
-        // Validate name
         if errs := validation.NameIsDNSSubdomain(name, false); len(errs) != 0 {
-            return nil, fmt.Errorf("invalid name: %v", err)
+            return nil, fmt.Errorf("UDN enabled service %q has an invalid name: %v", svcKey, err)
         }
-
         services = append(services, svcKey)
     }
     return services, nil
 }
 ```
+
+An invalid entry makes configuration parsing fail with `UDN allowed services field is invalid`.
 
 **Why Filter?**:
 - UDN isolation: Primary UDNs are isolated from default network by default
@@ -339,63 +340,20 @@ type Controller struct {
 }
 ```
 
-**Cache Operations**:
+**Cache Operations** (all in `syncService`, shown in full under [Key Methods](#key-methods)):
 
-1. **Add/Update Service**:
-   ```go
-   func (c *Controller) syncService(key string) error {
-       service, err := c.serviceInformer.Lister().Services(namespace).Get(name)
-
-       cachedClusterIPs := c.cache[key]  // May be nil if not cached
-
-       // Check if IPs changed (order matters)
-       if slices.Equal(service.Spec.ClusterIPs, cachedClusterIPs) {
-           return nil  // No change
-       }
-
-       // Find IPs to delete (in cache but not in spec)
-       ipsToDel := []string{}
-       for _, cachedIP := range cachedClusterIPs {
-           if !slices.Contains(service.Spec.ClusterIPs, cachedIP) {
-               ipsToDel = append(ipsToDel, cachedIP)
-           }
-       }
-       c.deleteFromAddressSet(ipsToDel...)
-
-       // Find IPs to add (in spec but not in cache)
-       ipsToAdd := []string{}
-       for _, wantedIP := range service.Spec.ClusterIPs {
-           if !slices.Contains(cachedClusterIPs, wantedIP) {
-               ipsToAdd = append(ipsToAdd, wantedIP)
-           }
-       }
-       c.addToAddressSet(ipsToAdd...)
-
-       // Update cache
-       c.cache[key] = append([]string{}, service.Spec.ClusterIPs...)
-   }
-   ```
-
-2. **Delete Service**:
-   ```go
-   func (c *Controller) syncService(key string) error {
-       service, err := c.serviceInformer.Lister().Services(namespace).Get(name)
-
-       cachedClusterIPs, ok := c.cache[key]
-       if service == nil {  // Deleted
-           if !ok {
-               return nil  // Not cached, nothing to do
-           }
-           c.deleteFromAddressSet(cachedClusterIPs...)
-           delete(c.cache, key)
-       }
-   }
-   ```
+1. **Add/Update Service**: if `service.Spec.ClusterIPs` equals the cached slice (order matters) nothing
+   happens. Otherwise IPs present in the cache but not in the spec are deleted from the address set,
+   IPs present in the spec but not in the cache are added, and the cache entry is replaced with a copy
+   of `service.Spec.ClusterIPs`.
+2. **Delete Service**: the lister returns NotFound; the cached IPs are deleted from the address set
+   and the cache entry is removed. If the key was never cached there is nothing to do.
 
 **Cache Characteristics**:
 - **Ordered**: ClusterIPs stored in same order as `service.Spec.ClusterIPs`
 - **Diff-based**: Only add/delete IPs that changed (incremental updates)
-- **Single source of truth**: Cache mirrors current API state for selected services
+- **No runtime reconfiguration**: the selected service list is fixed at start; a changed
+  `--udn-allowed-default-services` is only picked up by the full resync at the next start
 
 ---
 
@@ -417,26 +375,32 @@ func GetAddressSetDBIDs() *libovsdbops.DbObjectIDs {
 ```
 
 **Address Set Structure** (NBDB):
+
+One `Address_Set` row is created per enabled IP family. The row `name` is a hash of the primary ID
+(`util.HashForOVN`), so the descriptive name only appears in `external_ids`:
+
 ```
 Address_Set {
-    name: "udn-enabled-svc-cluster-ips-v4:<hash>"  // IPv4 family
+    name: "a<hash>"                                // hash of the k8s.ovn.org/id value
     addresses: ["10.96.0.1", "10.96.0.10"]         // Cluster IPs
     external_ids: {
-        "k8s.ovn.org/type": "UDNEnabledService",
+        "k8s.ovn.org/id": "udn-enabled-svc:UDNEnabledService:udn-enabled-svc-cluster-ips:v4",
+        "k8s.ovn.org/owner-type": "UDNEnabledService",
         "k8s.ovn.org/owner-controller": "udn-enabled-svc",
         "k8s.ovn.org/name": "udn-enabled-svc-cluster-ips",
-        "k8s.ovn.org/ip-family": "v4"
+        "ip-family": "v4"
     }
 }
 
 Address_Set {
-    name: "udn-enabled-svc-cluster-ips-v6:<hash>"  // IPv6 family
+    name: "a<hash>"
     addresses: ["fd00::1234"]
     external_ids: {
-        "k8s.ovn.org/type": "UDNEnabledService",
+        "k8s.ovn.org/id": "udn-enabled-svc:UDNEnabledService:udn-enabled-svc-cluster-ips:v6",
+        "k8s.ovn.org/owner-type": "UDNEnabledService",
         "k8s.ovn.org/owner-controller": "udn-enabled-svc",
         "k8s.ovn.org/name": "udn-enabled-svc-cluster-ips",
-        "k8s.ovn.org/ip-family": "v6"
+        "ip-family": "v6"
     }
 }
 ```
@@ -446,11 +410,10 @@ Address_Set {
 1. **Ensure Address Set** (startup):
    ```go
    func (c *Controller) ensureAddressSet() error {
+       var err error
        c.addressSetMu.Lock()
-       defer c.addressSetMu.Unlock()
-
-       // EnsureAddressSet creates if not exists, or returns existing
        c.addressSet, err = c.addressSetFactory.EnsureAddressSet(GetAddressSetDBIDs())
+       c.addressSetMu.Unlock()
        return err
    }
    ```
@@ -459,10 +422,10 @@ Address_Set {
    ```go
    func (c *Controller) fullResync() error {
        services, err := c.serviceInformer.Lister().List(labels.Everything())
-
+       // ...
        var allClusterIPs []string
        for _, service := range services {
-           namespacedName := ktypes.NamespacedName{...}.String()
+           namespacedName := ktypes.NamespacedName{Namespace: service.Namespace, Name: service.Name}.String()
            if !util.IsUDNEnabledService(namespacedName) {
                continue
            }
@@ -470,13 +433,19 @@ Address_Set {
                continue
            }
            allClusterIPs = append(allClusterIPs, service.Spec.ClusterIPs...)
-           c.cache[namespacedName] = append([]string{}, service.Spec.ClusterIPs...)
+           clusterIPs := make([]string, 0, len(service.Spec.ClusterIPs))
+           copy(clusterIPs, service.Spec.ClusterIPs)
+           c.cache[namespacedName] = clusterIPs
        }
-
        // Replace entire address set (cleanup stale entries)
        return c.addressSet.SetAddresses(allClusterIPs)
    }
    ```
+
+   `copy` into a zero-length slice copies nothing, so the cache entries written here are empty.
+   The event handlers are registered before the resync, so every selected service that already
+   exists is also queued as an add; the first `syncService` for it re-adds its IPs (a no-op in
+   NBDB) and stores the real cluster IPs in the cache.
 
 3. **Incremental Add**:
    ```go
@@ -509,131 +478,136 @@ Address_Set {
 The address set is consumed by multiple controllers:
 
 **EgressIP Zone Controller**:
+
+`ensureDefaultNoRerouteUDNEnabledSvcPolicies` in `go-controller/pkg/ovn/egressip.go` (and its
+ops-building twin `ensureDefaultNoRerouteUDNEnabledSvcPoliciesOps` in
+`go-controller/pkg/ovn/egressip_ops.go`) looks the address set up by its DB IDs. The address set may
+not exist yet when the EgressIP controller starts, so the lookup polls for up to 5 seconds:
+
 ```go
 // Location: go-controller/pkg/ovn/egressip.go
-func (oc *Controller) setupUDNIsolationForEgressNode(...) error {
-    dbIDs := udnenabledsvc.GetAddressSetDBIDs()
-
-    // Wait for address set to be created (up to 5 seconds)
-    err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 5*time.Second, true,
-        func(_ context.Context) (bool, error) {
-            as, err := addressSetFactory.GetAddressSet(dbIDs)
-            if err != nil {
-                return false, nil
-            }
-            ipv4UDNEnabledSvcAS, ipv6UDNEnabledSvcAS = as.GetASHashNames()
-            return ipv4UDNEnabledSvcAS != "" || ipv6UDNEnabledSvcAS != "", nil
-        },
-    )
-
-    // Use address set hash names in SNAT match
-    additionalSNATMatch := getClusterNodesDestinationBasedSNATMatch(
-        ipFamily, nodeIPsAS, svcIPsAS,
-    )
+func ensureDefaultNoRerouteUDNEnabledSvcPolicies(nbClient libovsdbclient.Client, addressSetFactory addressset.AddressSetFactory,
+    ni util.NetInfo, controllerName, routerName string, v4, v6 bool) error {
+    // ...
+    dbIDs = udnenabledsvc.GetAddressSetDBIDs()
+    var ipv4UDNEnabledSvcAS, ipv6UDNEnabledSvcAS string
+    // address set maybe not created immediately
+    err = wait.PollUntilContextTimeout(context.Background(), 100*time.Millisecond, 5*time.Second, true, func(_ context.Context) (done bool, err error) {
+        as, err := addressSetFactory.GetAddressSet(dbIDs)
+        if err != nil {
+            return false, nil
+        }
+        ipv4UDNEnabledSvcAS, ipv6UDNEnabledSvcAS = as.GetASHashNames()
+        if ipv4UDNEnabledSvcAS == "" && ipv6UDNEnabledSvcAS == "" { // only one IP family is required
+            return false, nil
+        }
+        return true, nil
+    })
+    // ... the hash names are then used in the no-reroute logical router policies
 }
 ```
 
-**UDN Network Controller** (SNAT for advertised networks):
+The resulting policy (`EIP-No-Reroute-Pod-To-CDN-Svc`, priority 102, `types.DefaultNoRereoutePriority`)
+matches `(ip4.src == $<egressip-served-pods> || ip4.src == $<egresssvc-served-pods>) && ip4.dst == $<udn-enabled-svc>`
+(and the `ip6` equivalent), so traffic from EgressIP/EgressService served pods to these service
+cluster IPs is not rerouted.
+
+**Layer2 and Layer3 UDN Controllers** (SNAT for advertised networks):
+
+`buildUDNEgressSNAT` is called by the Layer2 and Layer3 user-defined network controllers. Only when the
+network is advertised (`isUDNAdvertised`) does it look up the address set, together with the cluster
+node IPs address set. In shared gateway mode it builds one SNAT per address set with the address set
+UUID in `allowed_ext_ips`; otherwise it appends a destination match on the address sets to the SNAT
+match.
+
 ```go
 // Location: go-controller/pkg/ovn/base_network_controller_user_defined.go
-func (bsnc *BaseSecondaryNetworkController) addOrUpdateLocalNetGwSNATRules(...) error {
+func (bsnc *BaseUserDefinedNetworkController) buildUDNEgressSNAT(localPodSubnets []*net.IPNet, outputPort string, isUDNAdvertised bool) ([]*nbdb.NAT, error) {
+    // ...
     if isUDNAdvertised {
+        // ...
         svcIPsASIDs := udnenabledsvc.GetAddressSetDBIDs()
-        svcIPsAS, err := bsnc.addressSetFactory.GetAddressSet(svcIPsASIDs)
-
-        additionalSNATMatch := getClusterNodesDestinationBasedSNATMatch(
-            ipFamily, nodeIPsAS, svcIPsAS,
-        )
-        if additionalSNATMatch != "" {
-            snatMatch = fmt.Sprintf("%s && %s", snatMatch, additionalSNATMatch)
-        }
+        svcIPsAS, err = bsnc.addressSetFactory.GetAddressSet(svcIPsASIDs)
+        // ...
     }
 
-    // Build SNAT with match
-    snat := libovsdbops.BuildSNATWithMatch(&masqIP.IP, localPodSubnet, outputPort, extIDs, snatMatch)
+    for _, localPodSubnet := range localPodSubnets {
+        // ...
+        if isUDNAdvertised && config.Gateway.Mode == config.GatewayModeShared {
+            // one SNAT per address set (nodeIPsAS, svcIPsAS) built with
+            // libovsdbops.BuildSNATWithAllowedExtIPs
+            // ...
+            continue // move to the next pod subnet
+        }
+
+        if isUDNAdvertised {
+            additionalSNATMatch := getClusterNodesDestinationBasedSNATMatch(ipFamily, nodeIPsAS, svcIPsAS)
+            if additionalSNATMatch != "" {
+                snatMatch = fmt.Sprintf("%s && %s", snatMatch, additionalSNATMatch)
+            }
+        }
+        // ... the SNAT is built with snatMatch
+    }
+    // ...
 }
 ```
 
 **SNAT Match Construction**:
 ```go
-func getClusterNodesDestinationBasedSNATMatch(
-    ipFamily utilnet.IPFamily,
-    nodeIPsAS addressset.AddressSet,
-    svcIPsAS addressset.AddressSet,
-) string {
-    // Build match for traffic to cluster nodes OR UDN-enabled services
-    // Purpose: SNAT traffic leaving UDN towards default network critical services
-    //          so replies return to masquerade IP (not UDN subnet IP)
-
-    v4NodeAS, v6NodeAS := nodeIPsAS.GetASHashNames()
-    v4SvcAS, v6SvcAS := svcIPsAS.GetASHashNames()
-
-    if ipFamily == utilnet.IPv4 {
-        return fmt.Sprintf("ip4.dst == $%s || ip4.dst == $%s", v4NodeAS, v4SvcAS)
+// Location: go-controller/pkg/ovn/base_network_controller_user_defined.go
+func getClusterNodesDestinationBasedSNATMatch(ipFamily utilnet.IPFamily, addressSets ...addressset.AddressSet) string {
+    asMatches := make([]string, 0, len(addressSets))
+    for _, as := range addressSets {
+        asIPv4, asIPv6 := as.GetASHashNames()
+        switch {
+        case ipFamily == utilnet.IPv4 && asIPv4 != "":
+            asMatches = append(asMatches, fmt.Sprintf("ip4.dst == $%s", asIPv4))
+        case ipFamily == utilnet.IPv6 && asIPv6 != "":
+            asMatches = append(asMatches, fmt.Sprintf("ip6.dst == $%s", asIPv6))
+        }
     }
-    return fmt.Sprintf("ip6.dst == $%s || ip6.dst == $%s", v6NodeAS, v6SvcAS)
+    switch len(asMatches) {
+    case 0:
+        return ""
+    case 1:
+        return asMatches[0]
+    default:
+        return fmt.Sprintf("(%s)", strings.Join(asMatches, " || "))
+    }
 }
 ```
 
-**Why SNAT?**:
-- UDN pods have isolated subnets (may overlap with other UDNs)
-- Traffic to default network services must be SNATed to masquerade IP
-- Reply traffic hits masquerade IP rule (not UDN subnet IP rule)
-- Prevents routing issues in VRF-Lite configurations
+**Why SNAT?** (from the comment in `buildUDNEgressSNAT`):
+- Traffic from advertised UDN pods to the UDN-enabled default network service cluster IPs is SNATed to the network's masquerade IP
+- Reply traffic then hits the masquerade IP rule rather than the UDN subnet IP rule
+- This allows for overlapping subnets in VRF-Lite configurations
 
 ---
 
 ### 5. Event Handlers
 
-**Service Add**:
+All three handlers have the same shape: compute the `namespace/name` key, drop the event if the key
+is not in the selected `services` set, otherwise `queue.Add(key)`.
+
 ```go
 func (c *Controller) onServiceAdd(obj interface{}) {
     key, err := cache.MetaNamespaceKeyFunc(obj)
     if err != nil {
-        utilruntime.HandleError(fmt.Errorf("couldn't get key: %v", err))
+        utilruntime.HandleError(fmt.Errorf("service add event: couldn't get key for object %+v: %v", obj, err))
         return
     }
-
-    // Filter: only queue if in --udn-allowed-default-services
     if !c.services.Has(key) {
         return
     }
-
-    c.queue.AddRateLimited(key)
+    c.queue.Add(key)
 }
-```
 
-**Service Update**:
-```go
 func (c *Controller) onServiceUpdate(_, newObj interface{}) {
-    key, err := cache.MetaNamespaceKeyFunc(newObj)
-    if err != nil {
-        utilruntime.HandleError(fmt.Errorf("couldn't get key: %v", err))
-        return
-    }
-
-    if !c.services.Has(key) {
-        return
-    }
-
-    c.queue.AddRateLimited(key)
+    // ... same as onServiceAdd, using newObj
 }
-```
 
-**Service Delete**:
-```go
 func (c *Controller) onServiceDelete(obj interface{}) {
-    key, err := cache.MetaNamespaceKeyFunc(obj)
-    if err != nil {
-        utilruntime.HandleError(fmt.Errorf("couldn't get key: %v", err))
-        return
-    }
-
-    if !c.services.Has(key) {
-        return
-    }
-
-    c.queue.AddRateLimited(key)
+    // ... same as onServiceAdd
 }
 ```
 
@@ -649,16 +623,13 @@ func (c *Controller) onServiceDelete(obj interface{}) {
 **Configuration**:
 ```go
 queue: workqueue.NewTypedRateLimitingQueueWithConfig(
-    workqueue.NewTypedItemFastSlowRateLimiter[string](
-        time.Second,    // fastDelay: 1 second
-        5*time.Second,  // slowDelay: 5 seconds
-        5,              // maxFastAttempts: 5 failures before slowdown
-    ),
-    workqueue.TypedRateLimitingQueueConfig[string]{
-        Name: "udnenabledservice",
-    },
-)
+    controllerutil.DefaultRateLimiter[string](),
+    workqueue.TypedRateLimitingQueueConfig[string]{Name: "udnenabledservice"},
+),
 ```
+
+`DefaultRateLimiter` (`go-controller/pkg/controller/controller.go`) is
+`workqueue.NewTypedItemExponentialFailureRateLimiter` with a 5ms base delay and a 1 minute cap.
 
 **Worker Loop**:
 ```go
@@ -670,10 +641,9 @@ func (c *Controller) worker() {
 func (c *Controller) processNextWorkItem() bool {
     key, done := c.queue.Get()
     if done {
-        return false  // Queue shutdown
+        return false
     }
     defer c.queue.Done(key)
-
     err := c.syncService(key)
     c.handleErr(err, key)
     return true
@@ -685,25 +655,22 @@ func (c *Controller) processNextWorkItem() bool {
 func (c *Controller) handleErr(err error, key interface{}) {
     keyStr := key.(string)
     if err == nil {
-        c.queue.Forget(keyStr)  // Success, remove from rate limiter
+        c.queue.Forget(keyStr)
         return
     }
-
     if c.queue.NumRequeues(keyStr) < 15 {
-        klog.V(2).InfoS("Error syncing service, retrying", key, err)
-        c.queue.AddRateLimited(keyStr)  // Retry with backoff
+        klog.V(2).InfoS("Error syncing UDN enabled service %s, retrying: %v", key, err)
+        c.queue.AddRateLimited(keyStr)
         return
     }
-
-    klog.Warningf("Dropping service %s out of the queue: %v", key, err)
+    klog.Warningf("Dropping UDN enabled service %s out of the queue: %v", key, err)
     c.queue.Forget(keyStr)
     utilruntime.HandleError(err)
 }
 ```
 
 **Retry Strategy**:
-- First 5 failures: 1 second delay
-- Failures 6-15: 5 second delay
+- Each failure re-queues the key with exponential backoff (5ms, 10ms, 20ms, ... capped at 1 minute)
 - After 15 failures: drop from queue, log warning
 
 ---
@@ -777,120 +744,45 @@ kube-system/kube-dns     # CoreDNS (required for DNS resolution)
 
 **Test File**: `go-controller/pkg/ovn/controller/udnenabledsvc/udn_enabled_svc_test.go`
 
-**Test Scenarios**:
+`TestUDNEnabledServices` is a table-driven Go test (no Ginkgo) that runs the controller against the
+libovsdb NB test harness. Each case pre-populates services and/or address set contents, starts the
+controller, optionally creates or updates services, and checks the union of addresses in both address
+sets. Every case then deletes all services and expects the address sets to become empty.
 
-1. **No Services Selected**:
-   ```go
-   // Scenario: --udn-allowed-default-services is empty
-   // Expected: Address set created but empty
-   {
-       name:               "no services are specified or selected",
-       expectedClusterIPs: sets.New[string](),
-   }
-   ```
-
-2. **Add Services Before Runtime**:
-   ```go
-   // Scenario: Services exist before controller starts
-   // Expected: Full resync populates address set
-   {
-       name: "add services before runtime",
-       initialServices: []runtime.Object{
-           getService("default", "kubernetes", "10.96.0.1", "10.96.0.20"),
-           getService("dns", "dns", "10.96.1.5"),
-       },
-       expectedClusterIPs: sets.New[string]("10.96.0.1", "10.96.0.20"),
-       udnEnabledServices: []string{"default/kubernetes"},
-   }
-   ```
-
-3. **Add Services After Runtime**:
-   ```go
-   // Scenario: Services created after controller is running
-   // Expected: Event handlers trigger reconciliation
-   {
-       name:               "add services at runtime",
-       afterRunServices:   []*corev1.Service{getService("dns", "dns", "10.96.1.5")},
-       expectedClusterIPs: sets.New[string]("10.96.1.5"),
-       udnEnabledServices: []string{"default/kubernetes", "dns/dns"},
-   }
-   ```
-
-4. **Update Service ClusterIPs**:
-   ```go
-   // Scenario: Service transitions from single-stack to dual-stack
-   // Expected: New IP added to address set
-   {
-       name:               "update service at runtime",
-       initialServices:    []runtime.Object{getService("default", "kubernetes", "10.96.0.1")},
-       afterRunServices:   []*corev1.Service{getService("default", "kubernetes", "10.96.0.1", "10.96.0.20")},
-       expectedClusterIPs: sets.New[string]("10.96.0.1", "10.96.0.20"),
-       udnEnabledServices: []string{"default/kubernetes"},
-   }
-   ```
-
-5. **Cleanup Stale Entries**:
-   ```go
-   // Scenario: Address set has stale IPs from deleted services
-   // Expected: Full resync removes stale IPs
-   {
-       name:               "cleans up stale entries",
-       initialClusterIPs:  []string{"10.96.1.5"},  // Service doesn't exist
-       initialServices:    []runtime.Object{getService("default", "kubernetes", "10.96.0.1")},
-       expectedClusterIPs: sets.New[string]("10.96.0.1"),
-       udnEnabledServices: []string{"default/kubernetes"},
-   }
-   ```
-
-6. **Remove ClusterIP**:
-   ```go
-   // Scenario: Service updated to remove cluster IP
-   // Expected: IP removed from address set
-   {
-       name:               "removes clusterIP",
-       initialServices:    []runtime.Object{getService("default", "kubernetes", "10.96.0.1")},
-       afterRunServices:   []*corev1.Service{getService("default", "kubernetes")},  // No IPs
-       expectedClusterIPs: sets.New[string](),
-       udnEnabledServices: []string{"default/kubernetes"},
-   }
-   ```
+| Case | Setup | Expected cluster IPs |
+|------|-------|----------------------|
+| `no services are specified or selected` | no services, empty selection | none |
+| `add services before runtime` | `default/kubernetes` (2 IPs) and `dns/dns` exist; only `default/kubernetes` selected | the 2 IPs of `default/kubernetes` |
+| `add services before and after runtime` | `default/kubernetes` exists, `dns/dns` created after start; both selected | all 3 IPs |
+| `add services at runtime` | `dns/dns` created after start | the `dns/dns` IP |
+| `update service at runtime` | `default/kubernetes` gains a second cluster IP after start | both IPs |
+| `cleans up stale entries` | address set pre-populated with an IP that belongs to no service | only the IPs of `default/kubernetes` |
+| `removes clusterIP` | `default/kubernetes` updated to have no cluster IPs | none |
 
 **Running Tests**:
 ```bash
-# Run all UDN enabled services tests
-make test GINKGO_FOCUS="UDN Enabled Services"
-
-# Run specific test
-go test -v ./go-controller/pkg/ovn/controller/udnenabledsvc -run TestUDNEnabledServices
+cd go-controller
+go test -v ./pkg/ovn/controller/udnenabledsvc -run TestUDNEnabledServices
 ```
 
 ### Integration Tests
 
 **Test Location**: `go-controller/pkg/ovn/egressip_udn_*_test.go`
 
-The controller is tested as part of EgressIP UDN integration tests:
+The EgressIP UDN tests (`egressip_udn_l2_test.go`, `egressip_udn_l3_test.go`) start this controller
+because the EgressIP controller depends on the address set being available:
 
 ```go
-// Create UDN enabled services controller
-c := udnenabledsvc.NewController(
-    fakeOvn.nbClient,
-    asf,
-    fakeOvn.controller.watchFactory.ServiceCoreInformer(),
-    []string{},  // Services list
-)
-
-// Start controller
-stopCh := make(chan struct{})
-go c.Run(stopCh)
-
-// Test: Verify address set exists
+asf := addressset.NewOvnAddressSetFactory(fakeOvn.nbClient, true, false)
+// watch EgressIP depends on UDN enabled svcs address set being available
+c := udnenabledsvc.NewController(fakeOvn.nbClient, asf, fakeOvn.controller.watchFactory.ServiceCoreInformer(), []string{})
+go func() {
+    gomega.Expect(c.Run(ctx.Done())).Should(gomega.Succeed())
+}()
+// ...
+gomega.Eventually(c.IsAddressSetAvailable).Should(gomega.BeTrue())
 dbIDs := udnenabledsvc.GetAddressSetDBIDs()
-addressSet, err := asf.GetAddressSet(dbIDs)
-Expect(err).NotTo(HaveOccurred())
-
-// Test: Verify address set contains expected IPs
-v4HashName, v6HashName := addressSet.GetASHashNames()
-Expect(v4HashName).NotTo(BeEmpty())
+udnEnabledSvcV4, _ := addressset.GetTestDbAddrSets(dbIDs, []string{})
 ```
 
 ### E2E Tests
@@ -899,44 +791,30 @@ Expect(v4HashName).NotTo(BeEmpty())
 
 1. **Verify Address Set Creation**:
    ```bash
-   # Connect to ovnkube-controller pod
+   # Connect to the ovnkube-controller container
    kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- bash
 
-   # Check address set in NBDB
+   # Check address set in NBDB (the row name is a hash; filter on external_ids)
    ovn-nbctl find Address_Set external_ids:\"k8s.ovn.org/name\"=\"udn-enabled-svc-cluster-ips\"
 
-   # Expected output:
+   # Expected output (one row per enabled IP family):
    # _uuid               : 1234-5678-...
    # addresses           : ["10.96.0.1", "10.96.0.10"]
-   # external_ids        : {"k8s.ovn.org/name"="udn-enabled-svc-cluster-ips", ...}
-   # name                : "udn-enabled-svc-cluster-ips-v4:..."
+   # external_ids        : {ip-family=v4, "k8s.ovn.org/name"=udn-enabled-svc-cluster-ips, "k8s.ovn.org/owner-type"=UDNEnabledService, ...}
+   # name                : a<hash>
    ```
 
-2. **Test Service Add**:
+2. **Test Service Add/Delete**:
    ```bash
-   # Create new service
+   # Start ovnkube with a test service in the list (the list is only read at start), e.g.
+   #   --udn-allowed-default-services=default/kubernetes,kube-system/kube-dns,default/test-svc
    kubectl create service clusterip test-svc --tcp=80:80 -n default
 
-   # Update --udn-allowed-default-services (requires pod restart)
-   # Then verify address set updated
-   ovn-nbctl list Address_Set | grep -A5 udn-enabled-svc-cluster-ips
-   ```
+   # The cluster IP of test-svc is added to the address set
+   ovn-nbctl find Address_Set external_ids:\"k8s.ovn.org/name\"=\"udn-enabled-svc-cluster-ips\"
 
-3. **Test Service Delete**:
-   ```bash
-   # Delete service
-   kubectl delete service kubernetes -n default
-
-   # Verify IP removed from address set
-   ovn-nbctl find Address_Set name~="udn-enabled-svc-cluster-ips"
-   ```
-
-4. **Test Dual-Stack Update**:
-   ```bash
-   # Update service to dual-stack
-   kubectl patch service kubernetes -n default -p '{"spec":{"ipFamilies":["IPv4","IPv6"],"ipFamilyPolicy":"PreferDualStack"}}'
-
-   # Verify both IPv4 and IPv6 address sets populated
+   # Delete the service and verify the IP is removed again
+   kubectl delete service test-svc -n default
    ovn-nbctl find Address_Set external_ids:\"k8s.ovn.org/name\"=\"udn-enabled-svc-cluster-ips\"
    ```
 
@@ -946,73 +824,46 @@ Expect(v4HashName).NotTo(BeEmpty())
 
 ### Prometheus Metrics
 
-**Metric Endpoint**: `http://<node-ip>:9108/metrics`
+**Metric Endpoint**: the ovnkube-controller metrics address (`--metrics-bind-address`; port 9410 in the
+default `ovnkube-controller-with-node` deployment).
 
-**Generic Controller Metrics**:
-```
-# Work queue depth
-workqueue_depth{name="udnenabledservice"} 0
+The controller defines no metrics of its own. Its work queue is named `udnenabledservice`, so it is
+covered by the generic work queue metrics registered in `go-controller/pkg/metrics/workqueue.go` with
+the `ovnkube_controller_workqueue_` prefix:
 
-# Work queue adds
-workqueue_adds_total{name="udnenabledservice"} 42
-
-# Work queue processing latency
-workqueue_queue_duration_seconds_bucket{name="udnenabledservice",le="0.01"} 38
-workqueue_queue_duration_seconds_bucket{name="udnenabledservice",le="0.1"} 42
-
-# Work queue retries
-workqueue_retries_total{name="udnenabledservice"} 2
-
-# Address set operations (via libovsdb)
-libovsdb_client_requests_total{method="transact",table="Address_Set"} 156
-libovsdb_client_request_duration_seconds{method="transact",table="Address_Set"}
-```
-
-**Key Metrics to Monitor**:
-
-| Metric | Description | Alert Threshold |
-|--------|-------------|-----------------|
-| `workqueue_depth{name="udnenabledservice"}` | Pending service events | > 100 |
-| `workqueue_retries_total{name="udnenabledservice"}` | Failed reconciliations | Sustained increase |
-| `workqueue_longest_running_processor_seconds{name="udnenabledservice"}` | Stuck reconciliation | > 60 seconds |
-| `libovsdb_client_requests_total{method="transact",table="Address_Set"}` | Address set operations | - |
+| Metric | Description |
+|--------|-------------|
+| `ovnkube_controller_workqueue_depth{name="udnenabledservice"}` | Current depth of workqueue |
+| `ovnkube_controller_workqueue_adds_total{name="udnenabledservice"}` | Total number of adds handled by workqueue |
+| `ovnkube_controller_workqueue_queue_duration_seconds{name="udnenabledservice"}` | How long an item stays in the queue before being requested |
+| `ovnkube_controller_workqueue_work_duration_seconds{name="udnenabledservice"}` | How long processing an item takes |
+| `ovnkube_controller_workqueue_unfinished_work_seconds{name="udnenabledservice"}` | Seconds of in-progress work not yet observed by work_duration |
+| `ovnkube_controller_workqueue_longest_running_processor_seconds{name="udnenabledservice"}` | Seconds the longest running processor has been running |
+| `ovnkube_controller_workqueue_retries_total{name="udnenabledservice"}` | Total number of retries handled by workqueue |
 
 ### Logs
 
 **Log Locations**: Controller logs in `ovnkube-controller` container
 
-**Log Levels**:
+**Log Statements**:
 ```go
+// go-controller/pkg/ovn/controller/udnenabledsvc/udn_enabled_svc.go
 klog.Info("Waiting for service informer to sync")
 klog.Info("Performing full resync")
+klog.Info("Waiting for handler to sync")
 klog.Info("Starting worker")
 klog.Info("UDN enabled services controller ended")
+klog.V(2).InfoS("Error syncing UDN enabled service %s, retrying: %v", key, err)
+klog.Warningf("Dropping UDN enabled service %s out of the queue: %v", key, err)
 
-klog.V(2).InfoS("Error syncing service, retrying", key, err)
-klog.V(5).Infof("Failed to get UDN enabled service address set, retrying: %v", err)
-
-klog.Warningf("Dropping service %s out of the queue: %v", key, err)
+// go-controller/pkg/controllermanager/controller_manager.go (Run() returned an error)
 klog.Errorf("UDN enabled service controller failed: %v", err)
+
+// go-controller/pkg/ovn/egressip.go (consumer polling for the address set)
+klog.V(5).Infof("Failed to get UDN enabled service address set, retrying: %v", err)
 ```
 
-**Startup Logs**:
-```
-I0417 10:15:30.123456       1 udn_enabled_svc.go:80] Waiting for service informer to sync
-I0417 10:15:30.234567       1 udn_enabled_svc.go:95] Performing full resync
-I0417 10:15:30.345678       1 udn_enabled_svc.go:104] Starting worker
-```
-
-**Reconciliation Logs** (V=2):
-```
-I0417 10:16:45.123456       1 udn_enabled_svc.go:207] Syncing service default/kubernetes: added 1 IPs, deleted 0 IPs
-I0417 10:16:45.234567       1 udn_enabled_svc.go:198] Error syncing UDN enabled service default/kubernetes, retrying: failed to add addresses: timeout
-```
-
-**Error Logs**:
-```
-W0417 10:17:00.123456       1 udn_enabled_svc.go:202] Dropping UDN enabled service default/kubernetes out of the queue: max retries exceeded
-E0417 10:17:00.234567       1 controller_manager.go:484] UDN enabled service controller failed: failed to list services: connection refused
-```
+Successful reconciliations are not logged.
 
 ### Kubernetes Events
 
@@ -1043,28 +894,27 @@ kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
 ```
 
 **Common Causes**:
-1. `--enable-network-segmentation=false` (controller not started)
+1. `--enable-multi-network` or `--enable-network-segmentation` not set (controller not started)
 2. Controller failed during startup (check logs)
 3. NBDB connection issues (libovsdb errors)
 
 **Resolution**:
 ```bash
-# 1. Enable network segmentation
+# 1. Enable multi-network and network segmentation
 kubectl edit daemonset ovnkube-node -n ovn-kubernetes
-# Add: --enable-network-segmentation=true
+# Add: --enable-multi-network and --enable-network-segmentation
 
 # 2. Restart controller
 kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
 
 # 3. Verify address set created
 kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
-  ovn-nbctl list Address_Set | grep -A10 udn-enabled-svc-cluster-ips
+  ovn-nbctl find Address_Set external_ids:\"k8s.ovn.org/name\"=\"udn-enabled-svc-cluster-ips\"
 ```
 
 **Prevention**:
 - Always enable network segmentation for UDN deployments
 - Monitor controller startup logs for errors
-- Set up alerts for missing address sets
 
 ---
 
@@ -1086,14 +936,14 @@ kubectl get pod -n ovn-kubernetes ovnkube-node-<pod> -o yaml | grep udn-allowed-
 
 # Check address set contents
 kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
-  ovn-nbctl find Address_Set name~="udn-enabled-svc-cluster-ips" -c addresses
+  ovn-nbctl --columns=addresses find Address_Set external_ids:\"k8s.ovn.org/name\"=\"udn-enabled-svc-cluster-ips\"
 
 # Check controller logs
 kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | grep "default/kubernetes"
 
 # Check work queue metrics
 kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
-  curl -s localhost:9108/metrics | grep udnenabledservice
+  curl -s localhost:9410/metrics | grep udnenabledservice
 ```
 
 **Common Causes**:
@@ -1112,12 +962,11 @@ kubectl get pod -n ovn-kubernetes ovnkube-node-<pod> -o yaml | \
 # 2. Check service has cluster IP
 kubectl get service kubernetes -n default -o jsonpath='{.spec.clusterIPs}'
 
-# 3. Trigger manual reconciliation (delete and recreate service)
-kubectl delete service kubernetes -n default --cascade=false
-kubectl create service clusterip kubernetes --tcp=443:443 -n default
+# 3. Restart ovnkube-controller (the full resync rebuilds the address set)
+kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
 
 # 4. Check reconciliation succeeded
-kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | tail -20
+kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | grep "UDN enabled"
 ```
 
 **Prevention**:
@@ -1138,7 +987,7 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | tail -
 ```bash
 # List all IPs in address set
 kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
-  ovn-nbctl find Address_Set name~="udn-enabled-svc-cluster-ips" -c addresses
+  ovn-nbctl --columns=addresses find Address_Set external_ids:\"k8s.ovn.org/name\"=\"udn-enabled-svc-cluster-ips\"
 
 # Compare with actual service cluster IPs
 kubectl get service -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}: {.spec.clusterIPs}{"\n"}{end}'
@@ -1148,9 +997,8 @@ kubectl get pod -n ovn-kubernetes ovnkube-node-<pod> -o jsonpath='{.status.start
 ```
 
 **Common Causes**:
-1. Service deleted while controller was not running
-2. Failed delete operation (NBDB transaction timeout)
-3. No full resync since controller startup
+1. Service removed from `--udn-allowed-default-services` (only cleaned up by the full resync at start)
+2. Delete from the address set failed and the key was dropped after 15 retries
 
 **Resolution**:
 ```bash
@@ -1163,13 +1011,11 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | \
 
 # 3. Verify address set cleaned up
 kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
-  ovn-nbctl find Address_Set name~="udn-enabled-svc-cluster-ips" -c addresses
+  ovn-nbctl --columns=addresses find Address_Set external_ids:\"k8s.ovn.org/name\"=\"udn-enabled-svc-cluster-ips\"
 ```
 
 **Prevention**:
-- Periodic controller restarts (weekly) to ensure cleanup
-- Monitor address set size metric
-- Alert on unexpected address set growth
+- Watch for `Dropping UDN enabled service ... out of the queue` warnings
 
 ---
 
@@ -1187,44 +1033,27 @@ kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
 kubectl get service kubernetes -n default -o yaml | grep -A5 spec:
 
 # Check both address sets
-kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- bash -c '
-  echo "=== IPv4 Address Set ===" && \
-  ovn-nbctl find Address_Set name~="udn-enabled-svc-cluster-ips-v4" -c addresses && \
-  echo "=== IPv6 Address Set ===" && \
-  ovn-nbctl find Address_Set name~="udn-enabled-svc-cluster-ips-v6" -c addresses
-'
-
-# Check IPv6 mode enabled
-kubectl get pod -n ovn-kubernetes ovnkube-node-<pod> -o yaml | grep enable-ipv6
+kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
+  ovn-nbctl --columns=addresses,external_ids find Address_Set external_ids:\"k8s.ovn.org/name\"=\"udn-enabled-svc-cluster-ips\"
+# One row has ip-family=v4, the other ip-family=v6
 ```
 
 **Common Causes**:
-1. IPv6 not enabled in cluster (`--enable-ipv6=false`)
+1. Cluster is not dual-stack: the address set factory only creates the IPv6 address set when the
+   cluster subnets include an IPv6 subnet (`config.IPv6Mode`)
 2. Service missing IPv6 cluster IP allocation
-3. Address set factory not configured for IPv6
 
 **Resolution**:
 ```bash
-# 1. Enable IPv6 in ovnkube
-kubectl edit daemonset ovnkube-node -n ovn-kubernetes
-# Add: --enable-ipv6=true
+# 1. Check the service has an IPv6 cluster IP
+kubectl get service kubernetes -n default -o jsonpath='{.spec.clusterIPs}'
 
-# 2. Update service to dual-stack
-kubectl patch service kubernetes -n default -p '
-{
-  "spec": {
-    "ipFamilies": ["IPv4", "IPv6"],
-    "ipFamilyPolicy": "PreferDualStack"
-  }
-}'
-
-# 3. Verify IPv6 address set populated
+# 2. Verify IPv6 address set populated
 kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
-  ovn-nbctl find Address_Set name~="udn-enabled-svc-cluster-ips-v6" -c addresses
+  ovn-nbctl --columns=addresses find Address_Set external_ids:ip-family=v6 external_ids:\"k8s.ovn.org/name\"=\"udn-enabled-svc-cluster-ips\"
 ```
 
 **Prevention**:
-- Enable IPv6 before deploying dual-stack services
 - Validate service IP family configuration
 - Monitor both IPv4 and IPv6 address sets
 
@@ -1233,15 +1062,15 @@ kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
 ### Scenario 5: High Work Queue Retries
 
 **Symptoms**:
-- `workqueue_retries_total{name="udnenabledservice"}` increasing
-- Logs show repeated "Error syncing service, retrying" messages
+- `ovnkube_controller_workqueue_retries_total{name="udnenabledservice"}` increasing
+- Logs show repeated "Error syncing UDN enabled service ..., retrying" messages (verbosity 2)
 - Address set updates delayed
 
 **Diagnosis**:
 ```bash
 # Check retry metrics
 kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
-  curl -s localhost:9108/metrics | grep -E 'workqueue_(retries|depth|longest).*udnenabledservice'
+  curl -s localhost:9410/metrics | grep -E 'workqueue_(retries|depth|longest).*udnenabledservice'
 
 # Check controller logs for retry pattern
 kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | \
@@ -1253,10 +1082,7 @@ kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
 ```
 
 **Common Causes**:
-1. NBDB connection timeouts (slow libovsdb transactions)
-2. Large number of services causing reconciliation slowness
-3. Service API rate limiting (too many updates)
-4. NBDB schema mismatch
+1. NBDB connection problems or slow libovsdb transactions
 
 **Resolution**:
 ```bash
@@ -1264,80 +1090,17 @@ kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
 kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
   ovsdb-client query unix:/var/run/ovn/ovnnb_db.sock '["_Server",{"op":"select","table":"Database","where":[],"columns":["name"]}]'
 
-# 2. Increase timeout for libovsdb (requires code change)
-# Temporary: Restart controller to clear stale retries
+# 2. Restart the controller; the full resync at start rebuilds the address set
 kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
 
-# 3. Check for service churn
-kubectl get events -A --sort-by='.lastTimestamp' | grep Service | tail -20
-
-# 4. Verify metrics after restart
+# 3. Verify metrics after restart
 kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
-  curl -s localhost:9108/metrics | grep workqueue_retries.*udnenabledservice
+  curl -s localhost:9410/metrics | grep workqueue_retries.*udnenabledservice
 ```
 
 **Prevention**:
-- Monitor NBDB performance and resource usage
-- Limit frequency of service updates
+- Monitor NBDB health
 - Set alerts for sustained retry increases
-- Increase controller resource limits if needed
-
----
-
-## Performance Characteristics
-
-### Resource Requirements
-
-**CPU**:
-- **Idle**: < 10m (single worker, event-driven)
-- **Startup**: 50-100m (full resync processing)
-- **Service Update**: 5-10m per service
-- **Recommendation**: 100m CPU request, 500m limit
-
-**Memory**:
-- **Base**: 50-100 MB (controller + cache)
-- **Per Service**: ~1 KB (cache entry: namespace/name + clusterIPs)
-- **Per IP in Address Set**: ~50 bytes (NBDB address set storage)
-- **Example**: 100 monitored services = ~100 MB
-- **Recommendation**: 128Mi request, 512Mi limit
-
-**Network**:
-- **NBDB Operations**: ~100 bytes per address add/delete
-- **Typical Load**: < 1 KB/s (event-driven updates)
-
-### Scalability
-
-**Service Scale**:
-- **Maximum Services**: No hard limit (limited by memory and NBDB capacity)
-- **Typical Deployment**: 2-10 services (Kubernetes API, CoreDNS, monitoring)
-- **Large Deployment**: < 100 services (most customers use default services only)
-- **Scaling Factor**: Linear with number of monitored services
-
-**ClusterIP Scale**:
-- **Per Service**: 1-2 cluster IPs (single-stack or dual-stack)
-- **Total IPs**: Typically < 20 (limited by `--udn-allowed-default-services`)
-- **Address Set Size**: O(total cluster IPs)
-
-**Performance Metrics**:
-| Operation | Latency (p50) | Latency (p99) | Notes |
-|-----------|---------------|---------------|-------|
-| Service Add | 50-100ms | 200ms | Includes NBDB transaction |
-| Service Update | 50-100ms | 200ms | Incremental add/delete |
-| Service Delete | 50-100ms | 200ms | Delete from address set |
-| Full Resync | 500ms-1s | 2s | Startup only (all services) |
-| Address Set Query | 10-20ms | 50ms | libovsdb fetch |
-
-### Throughput
-
-**Event Processing**:
-- **Rate**: 10-50 service events/second (queue processing)
-- **Bottleneck**: NBDB transactions (serial per worker)
-- **Burst Handling**: Rate limiter throttles to 1-5s per retry
-
-**Address Set Updates**:
-- **Incremental**: Single transaction per service update
-- **Full Resync**: Single transaction (all IPs replaced)
-- **Efficiency**: Diff-based updates (only add/delete changed IPs)
 
 ---
 
@@ -1354,20 +1117,20 @@ kubectl exec -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller -- \
 ```
 Zone 1 (Node 1):
   NBDB Zone 1:
-    Address_Set { name: "udn-enabled-svc-cluster-ips-v4:...", addresses: ["10.96.0.1", "10.96.0.10"] }
+    Address_Set { name: "a<hash>", external_ids: {ip-family=v4, ...}, addresses: ["10.96.0.1", "10.96.0.10"] }
 
 Zone 2 (Node 2):
   NBDB Zone 2:
-    Address_Set { name: "udn-enabled-svc-cluster-ips-v4:...", addresses: ["10.96.0.1", "10.96.0.10"] }
+    Address_Set { name: "a<hash>", external_ids: {ip-family=v4, ...}, addresses: ["10.96.0.1", "10.96.0.10"] }
 
 Zone 3 (Node 3):
   NBDB Zone 3:
-    Address_Set { name: "udn-enabled-svc-cluster-ips-v4:...", addresses: ["10.96.0.1", "10.96.0.10"] }
+    Address_Set { name: "a<hash>", external_ids: {ip-family=v4, ...}, addresses: ["10.96.0.1", "10.96.0.10"] }
 ```
 
 **Why Per-Zone?**:
 - Each zone has independent NBDB (no cross-zone sharing)
-- Each zone's controllers need local address set for ACL/NAT rules
+- Each zone's controllers need a local address set for their router policies and NAT rules
 - Service cluster IPs are cluster-wide (same in all zones)
 - Address set contents identical across zones (same services, same IPs)
 
@@ -1382,7 +1145,6 @@ Zone 3 (Node 3):
 - Each controller independently watches services
 - Each controller independently updates local NBDB
 - **Eventual consistency**: All zones converge to same address set contents
-- **Divergence window**: Milliseconds (service informer sync delay)
 
 **Failure Scenarios**:
 
@@ -1398,7 +1160,7 @@ Zone 3 (Node 3):
 
 3. **NBDB Zone Isolation**:
    - Zone's address set not visible to other zones
-   - Each zone's NAT/ACL rules reference local address set
+   - Each zone's router policies and NAT rules reference the local address set
    - No cross-zone dependencies
 
 ### Example Multi-Zone Flow
@@ -1430,7 +1192,7 @@ T2: Zone 3 Worker Processes
     └─ syncService → AddAddresses([10.96.0.1])
     └─ NBDB Zone 3: Address_Set.addresses = ["10.96.0.1"]
 
-Result: All zones have consistent address sets (eventual consistency within ~100ms)
+Result: All zones have consistent address sets (eventual consistency)
 ```
 
 ---
@@ -1471,20 +1233,19 @@ type Controller struct {
 }
 ```
 
-**Address Set Interface**:
+**Address Set Interface** (methods used by this controller):
 ```go
+// Location: go-controller/pkg/ovn/address_set/address_set.go
 type AddressSet interface {
-    // GetASHashNames returns (ipv4HashName, ipv6HashName)
+    // GetASHashNames returns the hashed name for v6 and v4 addressSets
     GetASHashNames() (string, string)
-
-    // AddAddresses adds IPs to address set (incremental)
+    // AddAddresses adds the slice of addresses to the address set
     AddAddresses(addresses []string) error
-
-    // DeleteAddresses removes IPs from address set (incremental)
-    DeleteAddresses(addresses []string) error
-
-    // SetAddresses replaces entire address set (used in full resync)
+    // SetAddresses sets the address set to the given slice of addresses
     SetAddresses(addresses []string) error
+    // DeleteAddresses deletes the provided slice of addresses from the address set
+    DeleteAddresses(addresses []string) error
+    // ...
 }
 ```
 
@@ -1492,12 +1253,9 @@ type AddressSet interface {
 
 **Controller Initialization**:
 ```go
-func NewController(
-    nbClient libovsdbclient.Client,
-    addressSetFactory addressset.AddressSetFactory,
-    serviceInformer coreinformers.ServiceInformer,
-    services []string,  // From --udn-allowed-default-services
-) *Controller {
+func NewController(nbClient libovsdbclient.Client, addressSetFactory addressset.AddressSetFactory,
+    serviceInformer coreinformers.ServiceInformer, services []string) *Controller {
+
     serviceSet := sets.New[string]()
     serviceSet.Insert(services...)
 
@@ -1507,16 +1265,27 @@ func NewController(
         addressSetMu:      &sync.Mutex{},
         serviceInformer:   serviceInformer,
         queue: workqueue.NewTypedRateLimitingQueueWithConfig(
-            workqueue.NewTypedItemFastSlowRateLimiter[string](
-                time.Second,    // fast delay
-                5*time.Second,  // slow delay
-                5,              // fast attempts before slowdown
-            ),
+            controllerutil.DefaultRateLimiter[string](),
             workqueue.TypedRateLimitingQueueConfig[string]{Name: "udnenabledservice"},
         ),
         cache:    make(map[string][]string),
-        services: serviceSet,  // Read-only after initialization
+        services: serviceSet,
     }
+}
+```
+
+The controller manager starts it in a goroutine when network segmentation is enabled:
+
+```go
+// Location: go-controller/pkg/controllermanager/controller_manager.go
+if util.IsNetworkSegmentationSupportEnabled() {
+    addressSetFactory := addressset.NewOvnAddressSetFactory(cm.nbClient, config.IPv4Mode, config.IPv6Mode)
+    go func() {
+        if err := udnenabledsvc.NewController(cm.nbClient, addressSetFactory, cm.watchFactory.ServiceCoreInformer(),
+            config.Default.UDNAllowedDefaultServices).Run(cm.stopChan); err != nil {
+            klog.Errorf("UDN enabled service controller failed: %v", err)
+        }
+    }()
 }
 ```
 
@@ -1545,13 +1314,13 @@ func (c *Controller) Run(stopCh <-chan struct{}) error {
 
     // Ensure address set exists
     if err = c.ensureAddressSet(); err != nil {
-        return fmt.Errorf("failed to ensure address set: %v", err)
+        return fmt.Errorf("failed to ensure UDN enabled services address set: %v", err)
     }
 
     // Perform full resync (populate address set with existing services)
     klog.Info("Performing full resync")
     if err = c.fullResync(); err != nil {
-        return fmt.Errorf("failed to run full resync: %v", err)
+        return fmt.Errorf("failed to run UDN enabled services controller because repairing failed: %v", err)
     }
 
     // Wait for handler to sync
@@ -1574,7 +1343,7 @@ func (c *Controller) Run(stopCh <-chan struct{}) error {
 func (c *Controller) syncService(key string) error {
     namespace, name, err := cache.SplitMetaNamespaceKey(key)
     if err != nil {
-        return fmt.Errorf("failed to split key %q: %v", key, err)
+        return fmt.Errorf("failed to split meta data for service from key %q: %v", key, err)
     }
 
     service, err := c.serviceInformer.Lister().Services(namespace).Get(name)
@@ -1584,7 +1353,7 @@ func (c *Controller) syncService(key string) error {
 
     cachedClusterIPs, ok := c.cache[key]
     if !ok {
-        cachedClusterIPs = make([]string, 0)
+        cachedClusterIPs = make([]string, 0, len(service.Spec.ClusterIPs))
     }
 
     // Service delete case
@@ -1593,7 +1362,7 @@ func (c *Controller) syncService(key string) error {
             return nil  // Not cached, nothing to do
         }
         if err = c.deleteFromAddressSet(cachedClusterIPs...); err != nil {
-            return fmt.Errorf("failed to delete clusterIPs: %v", err)
+            return fmt.Errorf("failed to delete clusterIP(s) from address set for service %s: %v", key, err)
         }
         delete(c.cache, key)
         return nil
@@ -1604,26 +1373,27 @@ func (c *Controller) syncService(key string) error {
         return nil  // No change
     }
 
-    // Find IPs to delete (in cache but not in spec)
+    // delete IPs which are present in cache but not in service spec clusterIPs
     ipsToDel := make([]string, 0)
     for _, cachedIP := range cachedClusterIPs {
-        if !slices.Contains(service.Spec.ClusterIPs, cachedIP) {
-            ipsToDel = append(ipsToDel, cachedIP)
+        if slices.Contains(service.Spec.ClusterIPs, cachedIP) {
+            continue
         }
+        ipsToDel = append(ipsToDel, cachedIP)
     }
     if err = c.deleteFromAddressSet(ipsToDel...); err != nil {
-        return fmt.Errorf("failed to delete IPs: %v", err)
+        return fmt.Errorf("failed to add/update address set clusterIP(s) for service %s: %v", key, err)
     }
-
-    // Find IPs to add (in spec but not in cache)
+    // ensure any new IPs are added
     ipsToAdd := make([]string, 0)
     for _, wantedIP := range service.Spec.ClusterIPs {
-        if !slices.Contains(cachedClusterIPs, wantedIP) {
-            ipsToAdd = append(ipsToAdd, wantedIP)
+        if slices.Contains(cachedClusterIPs, wantedIP) {
+            continue
         }
+        ipsToAdd = append(ipsToAdd, wantedIP)
     }
     if err = c.addToAddressSet(ipsToAdd...); err != nil {
-        return fmt.Errorf("failed to add IPs: %v", err)
+        return fmt.Errorf("failed to add/update address set clusterIP(s) for service %s: %v", key, err)
     }
 
     // Update cache
@@ -1652,7 +1422,7 @@ func (c *Controller) getAddressSetHashNames() (string, string) {
     c.addressSetMu.Lock()
     defer c.addressSetMu.Unlock()
     if c.addressSet == nil {
-        panic("Run() must be called before getting hash names")
+        panic("Run() must be called before attempting to get address set hash names")
     }
     return c.addressSet.GetASHashNames()
 }
@@ -1666,7 +1436,7 @@ func (c *Controller) getAddressSetHashNames() (string, string) {
 func (c *Controller) onServiceAdd(obj interface{}) {
     key, err := cache.MetaNamespaceKeyFunc(obj)
     if err != nil {
-        utilruntime.HandleError(fmt.Errorf("couldn't get key: %v", err))
+        utilruntime.HandleError(fmt.Errorf("service add event: couldn't get key for object %+v: %v", obj, err))
         return
     }
 
@@ -1675,18 +1445,19 @@ func (c *Controller) onServiceAdd(obj interface{}) {
         return  // Ignore event
     }
 
-    c.queue.AddRateLimited(key)
+    c.queue.Add(key)
 }
 ```
 
 **Update Handler Filter**:
 ```go
-// factory.WithUpdateHandlingForObjReplace wraps event handlers
-// to handle object replace updates (resourceVersion change only)
+// factory.WithUpdateHandlingForObjReplace wraps the handlers: when the old and new object of an
+// update have different UIDs it calls the delete handler for the old object and then the add
+// handler for the new one; otherwise it calls the update handler.
 handler := factory.WithUpdateHandlingForObjReplace(
     cache.ResourceEventHandlerFuncs{
         AddFunc:    c.onServiceAdd,
-        UpdateFunc: c.onServiceUpdate,  // Filtered to real updates
+        UpdateFunc: c.onServiceUpdate,
         DeleteFunc: c.onServiceDelete,
     },
 )
@@ -1798,7 +1569,7 @@ spec:
 **Tier 2: Zone-Level**:
 - **Services Controller**: Creates OVN Load_Balancers for services (complementary service handling)
 - **EgressIP Zone Controller**: Consumes UDN enabled services address set for SNAT rules
-- **Default Network Controller (UDN)**: Consumes address set for NAT configuration
+- **Layer2 / Layer3 UDN Network Controllers**: Consume the address set for SNAT of advertised networks
 
 **Tier 3: Node-Level**:
 - None (controller operates at zone level)
@@ -1840,3 +1611,5 @@ spec:
 - **Previous**: [Unidling Controller](unidling-controller.md)
 - **Next**: [Node-Level Controllers](../index.md#node-level-controllers-ovnkube-node)
 - **Up**: [Zone-Level Controllers](../index.md#zone-level-controllers-ovnkube-controller)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

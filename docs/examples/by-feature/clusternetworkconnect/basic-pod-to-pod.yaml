@@ -9,6 +9,8 @@ apiVersion: k8s.ovn.org/v1
 kind: ClusterUserDefinedNetwork
 metadata:
   name: frontend-network
+  labels:
+    connect-group: frontend-backend  # Selected by the ClusterNetworkConnect below
 spec:
   namespaceSelector:
     matchLabels:
@@ -28,6 +30,8 @@ apiVersion: k8s.ovn.org/v1
 kind: ClusterUserDefinedNetwork
 metadata:
   name: backend-network
+  labels:
+    connect-group: frontend-backend  # Selected by the ClusterNetworkConnect below
 spec:
   namespaceSelector:
     matchLabels:
@@ -48,34 +52,47 @@ kind: ClusterNetworkConnect
 metadata:
   name: frontend-backend-connect
 spec:
-  # Connect subnet for routing between UDNs
-  connectSubnet:
-    cidr: "172.16.0.0/24"
-    networkPrefix: 29  # Each UDN gets /29 (6 usable IPs)
+  # Networks to connect. The list is keyed by networkSelectionType, so one
+  # selector must match both CUDNs (here through a shared label).
+  networkSelectors:
+  - networkSelectionType: ClusterUserDefinedNetworks
+    clusterUserDefinedNetworkSelector:
+      networkSelector:
+        matchLabels:
+          connect-group: frontend-backend
 
-  # Networks to connect
-  networks:
-  - clusterUserDefinedNetworks:
-      matchLabels:
-        kubernetes.io/metadata.name: frontend-network
-  - clusterUserDefinedNetworks:
-      matchLabels:
-        kubernetes.io/metadata.name: backend-network
+  # Connect subnet for routing between UDNs (immutable)
+  connectSubnets:
+  - cidr: "172.16.0.0/24"
+    networkPrefix: 28  # Each Layer3 network gets a /28 (a /31 per node, up to 8 nodes)
+
+  # Enable direct pod-to-pod communication
+  connectivity:
+  - PodNetwork
 
 # Expected Result:
 # - Frontend UDN: 10.100.0.0/16
 # - Backend UDN: 10.200.0.0/16
-# - Connect subnet allocations:
-#   - frontend-network: 172.16.0.0/29
-#   - backend-network: 172.16.0.8/29
-# - Static routes installed between UDN routers
+# - Connect subnet allocations: one /28 per connected network, for example
+#   - frontend-network: 172.16.0.0/28
+#   - backend-network: 172.16.0.16/28
+# - Routes installed so each network can reach the other through the connect router
+# - Status: condition Accepted=True (reason ResourceAllocationSucceeded)
 # - Frontend pods can reach backend pods and vice versa
 
 # Capacity Planning:
 # Formula: CIDR should contain 2*((L3 networks * max nodes) + L2 networks) IPs
 # Example: 2 L3 UDNs, 5 nodes max → 2*(2*5 + 0) = 20 IPs → /27 or larger
+# networkPrefix: each L3 network needs 2 IPs per node → 5 nodes need 10 IPs → /28
+
+# Prerequisites:
+# - Namespaces labeled tier=frontend / tier=backend must also carry the
+#   k8s.ovn.org/primary-user-defined-network label (set at namespace creation)
+#   to use a Primary CUDN.
 
 # Verification:
+# kubectl get clusternetworkconnect frontend-backend-connect -o jsonpath='{.status.conditions}'
+#
 # # From frontend pod:
 # kubectl exec -n frontend <pod> -- ping <backend-pod-ip>  # Should succeed
 #
@@ -83,5 +100,5 @@ spec:
 # kubectl exec -n backend <pod> -- ping <frontend-pod-ip>  # Should succeed
 #
 # # Check routes in UDN routers:
-# ovn-nbctl lr-route-list ovn_cluster_router_frontend-network
-# # Should show route to 10.200.0.0/16 via connect subnet
+# ovn-nbctl lr-route-list cluster_udn_frontend.network_ovn_cluster_router
+# # Should show routes towards 10.200.0.0/16 via the connect subnet

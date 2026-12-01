@@ -464,16 +464,16 @@ vips: {
 
 ## Health Check Endpoint
 
-**With externalTrafficPolicy: Local**, Kubernetes creates a health check endpoint on each node.
+**With externalTrafficPolicy: Local** on a LoadBalancer service, Kubernetes allocates `spec.healthCheckNodePort` and a health check endpoint is served on that port on each node.
 
 **Health Check Endpoint**:
 ```bash
 # Health check on node with local backends
-curl http://192.168.1.10:10256/healthz
+curl http://192.168.1.10:<healthCheckNodePort>/healthz
 # Returns: 200 OK (service has local endpoints)
 
 # Health check on node WITHOUT local backends
-curl http://192.168.1.11:10256/healthz
+curl http://192.168.1.11:<healthCheckNodePort>/healthz
 # Returns: 503 Service Unavailable (no local endpoints)
 ```
 
@@ -483,16 +483,33 @@ curl http://192.168.1.11:10256/healthz
 - Prevents traffic blackhole (node without backends)
 
 **Implementation**:
+The HTTP server itself is the service health check server in `go-controller/pkg/kube/healthcheck/` (derived from kube-proxy's), run by ovnkube-node. OVN-Kubernetes only feeds it the set of services with a `healthCheckNodePort` and the number of local ready endpoints per service:
+
 ```go
-// go-controller/pkg/ovn/healthcheck/healthcheck.go
-func (hc *HealthChecker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-    if hc.hasLocalEndpoints() {
-        w.WriteHeader(http.StatusOK)
-    } else {
-        w.WriteHeader(http.StatusServiceUnavailable)
+// go-controller/pkg/node/healthcheck_service.go
+func (l *loadBalancerHealthChecker) AddService(svc *corev1.Service) error {
+    if svc.Spec.HealthCheckNodePort != 0 {
+        l.Lock()
+        defer l.Unlock()
+        name := ktypes.NamespacedName{Namespace: svc.Namespace, Name: svc.Name}
+        l.services[name] = uint16(svc.Spec.HealthCheckNodePort)
+        if err := l.server.SyncServices(l.services); err != nil {
+            return fmt.Errorf("unable to sync service %v; err: %v", name, err)
+        }
+        // ...
+        epSlices, err := l.watchFactory.GetServiceEndpointSlices(svc.Namespace, svc.Name, types.DefaultNetworkName)
+        // ...
+        namespacedName := ktypes.NamespacedName{Namespace: svc.Namespace, Name: svc.Name}
+        l.endpoints[namespacedName] = l.CountLocalReadyEndpointAddresses(epSlices)
+        if err = l.server.SyncEndpoints(l.endpoints); err != nil {
+            return fmt.Errorf("unable to sync endpoint slice %v; err: %v", name, err)
+        }
     }
+    return nil
 }
 ```
+
+EndpointSlice changes update the count through `SyncEndPointSlices`. The server answers 200 when the count is greater than zero and 503 otherwise.
 
 ---
 
@@ -652,7 +669,7 @@ kubectl get svc nginx-service -o jsonpath='{.spec.externalTrafficPolicy}'
 
 ```bash
 # Query health check endpoint
-curl -v http://<node-ip>:10256/healthz
+curl -v http://<node-ip>:<healthCheckNodePort>/healthz
 
 # 200 OK = node has local backends
 # 503 Service Unavailable = no local backends
@@ -707,7 +724,7 @@ kubectl get pods -l app=nginx -o wide
 
 # Check health check endpoints
 for ip in 192.168.1.10 192.168.1.11 192.168.1.12; do
-  echo "$ip: $(curl -s -o /dev/null -w '%{http_code}' http://$ip:10256/healthz)"
+  echo "$ip: $(curl -s -o /dev/null -w '%{http_code}' http://$ip:<healthCheckNodePort>/healthz)"
 done
 ```
 
@@ -749,8 +766,8 @@ kubectl patch svc nginx-service -p '{"spec":{"externalTrafficPolicy":"Local"}}'
 kubectl get pods -l app=nginx -o wide
 
 # Check health check endpoints
-curl http://192.168.1.10:10256/healthz
-curl http://192.168.1.11:10256/healthz
+curl http://192.168.1.10:<healthCheckNodePort>/healthz
+curl http://192.168.1.11:<healthCheckNodePort>/healthz
 ```
 
 **Fix**:
@@ -831,3 +848,5 @@ ovs-appctl dpctl/dump-conntrack | grep -c "dst=192.168.1.10.*dport=30080"
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-17 | Documentation Team | Initial NodePort traffic flow (Phase 4, Week 18) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

@@ -493,3 +493,5 @@ Step 2, route in host network:
 ```
 
 **NOTE:** The rest traffic flow for external to nodePortService is the same as [Host to ClusterServer](#host-to-clusterservice) or [Host to HostService](#host-to-hostservice)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

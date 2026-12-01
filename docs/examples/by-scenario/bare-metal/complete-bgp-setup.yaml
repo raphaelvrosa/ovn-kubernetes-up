@@ -134,13 +134,13 @@ metadata:
 
 # Verification:
 # # Check BGP sessions on all nodes:
-# kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp summary"
+# kubectl exec -n frr-k8s-system frr-k8s-daemon-<pod> -c frr -- vtysh -c "show bgp summary"
 # # Should show:
 # #   Neighbor: 192.168.1.1, State: Established
 # #   Neighbor: 192.168.1.2, State: Established
 #
 # # Check advertised routes to TOR 1:
-# kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp neighbor 192.168.1.1 advertised-routes"
+# kubectl exec -n frr-k8s-system frr-k8s-daemon-<pod> -c frr -- vtysh -c "show bgp neighbor 192.168.1.1 advertised-routes"
 # # Should include:
 # #   10.128.0.0/14 (pod network)
 # #   203.0.113.10/32 (EgressIP, from assigned node)

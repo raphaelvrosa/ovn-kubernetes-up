@@ -449,3 +449,5 @@ kubectl delete pod <pod> --grace-period=0 --force
 - ✅ Pod Deletion Workflow
 
 **Next**: Week 18 - Service & Load Balancing Flows
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

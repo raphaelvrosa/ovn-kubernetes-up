@@ -462,22 +462,28 @@ The next hop for reroute policies depends on **topology** and **zone locality**:
 
 **Code**:
 ```go
-func (e *EgressIPController) getNextHop(ni util.NetInfo, nodeName, egressIPIP, egressIPName string, isLocalZoneEgressNode, isOVNNetwork bool) (string, error) {
-    if isOVNNetwork {
-        // SNAT'd by OVN (default network or L3 UDN)
-        if ni.IsDefault() {
-            if isLocalZoneEgressNode {
-                // Local egress node: next hop is gateway router join IP
-                return e.getGatewayNextHop(ni, node, utilnet.IsIPv6String(egressIPIP))
-            } else {
-                // Remote egress node: next hop is transit switch IP
-                return e.getTransitIP(nodeName, utilnet.IsIPv6String(egressIPIP))
-            }
+func (e *EgressIPController) getNextHop(ni util.NetInfo, egressNodeName, egressIP, egressIPName string, isLocalEgressNode, isOVNNetwork bool) (string, error) {
+    isEgressIPv6 := utilnet.IsIPv6String(egressIP)
+    egressNode, err := e.watchFactory.GetNode(egressNodeName)
+    // ...
+    if isLocalEgressNode || ni.TopologyType() == types.Layer2Topology {
+        if isOVNNetwork {
+            // EgressIP assigned to the node's primary interface (breth0):
+            // next hop is the gateway router IP
+            gatewayRouterIP, err := e.getGatewayNextHop(ni, egressNode, isEgressIPv6)
+            // ... (a missing gateway returns "" without error)
+            return gatewayRouterIP.String(), nil
+        } else {
+            // EgressIP assigned to a host secondary interface: next hop is the
+            // network's management port IP (unsupported for user defined networks)
+            return e.getLocalMgmtPortNextHop(ni, egressNodeName, egressIPName, egressIP, isEgressIPv6)
         }
-    } else {
-        // SNAT'd by host (secondary network)
-        return e.getLocalMgmtPortNextHop(ni, nodeName, egressIPName, egressIPIP, utilnet.IsIPv6String(egressIPIP))
     }
+
+    // Remote egress node: next hop is the transit switch IP
+    nextHopIP, err := e.getTransitIP(egressNodeName, isEgressIPv6)
+    // ... (a missing transit switch IP returns "" without error)
+    return nextHopIP, nil
 }
 ```
 
@@ -1027,12 +1033,17 @@ type podAssignmentState struct {
 **egressStatuses**:
 ```go
 type egressStatuses struct {
-    statusMap map[egressipv1.EgressIPStatusItem]string
+    // statusMap tracks per EIP status assignment for a pod.
+    // Key: egressipv1.EgressIPStatusItem {EgressIP, Node}
+    // Value: "" (applied/reconciled) or a pending marker set during EIP sync
+    statusMap
 }
 
-func (e *egressStatuses) contains(status egressipv1.EgressIPStatusItem) bool {
-    _, ok := e.statusMap[status]
-    return ok
+func (e egressStatuses) contains(potentialStatus egressipv1.EgressIPStatusItem) bool {
+    if _, exists := e.statusMap[potentialStatus]; exists {
+        return true
+    }
+    return false
 }
 ```
 
@@ -1040,8 +1051,8 @@ func (e *egressStatuses) contains(status egressipv1.EgressIPStatusItem) bool {
 ```go
 type egressIPCache struct {
     egressIPNameToPods         map[string]map[string]selectedPods  // egressIPName → network → pods
-    egressLocalNodesCache      sets.Set[string]                     // Local zone egress nodes
     egressIPNameToAssignedNodes map[string][]string                 // egressIPName → nodes
+    egressLocalNode            string                               // this controller's node, set when an EgressIP is assigned to it
     egressIPIPToNodeCache      map[string]string                    // egressIP IP → node
     egressIPToAssignedNodes    map[string]map[string]string         // egressIPName → egressIP → node
     egressNodeRedirectsCache   nodeNetworkRedirects                 // network → node → redirect IPs
@@ -1054,42 +1065,71 @@ type egressIPCache struct {
 
 **reconcileEgressIP** (main reconciliation):
 ```go
-func (e *EgressIPController) reconcileEgressIP(old, new *egressipv1.EgressIP) error {
-    // Lock EgressIP to serialize reconciliation
+func (e *EgressIPController) reconcileEgressIP(old, new *egressipv1.EgressIP) (err error) {
+    e.lock.RLock()
+    defer e.lock.RUnlock()
+
+    // Lock EgressIP to serialize reconciliation (egressIPName is old.Name or new.Name)
     e.egressIPCache.LockKey(egressIPName)
     defer e.egressIPCache.UnlockKey(egressIPName)
 
-    // CASE 1: Deletion
+    // CASE 1: EIP object deletion, teardown database configuration for all the statuses
     if old != nil && new == nil {
-        return e.deleteEgressIPAssignments(old.Name, old.Status.Items)
+        // ... e.deleteEgressIPAssignments(old.Name, old.Status.Items) when there are statuses
     }
 
-    // CASE 2: Addition
+    // CASE 2: EIP object addition, setup database configuration for all the statuses
     if old == nil && new != nil {
-        return e.addEgressIPAssignments(new.Name, new.Status.Items, mark, new.Spec.NamespaceSelector, new.Spec.PodSelector)
+        // ... e.addEgressIPAssignments(new.Name, new.Status.Items, mark, new.Spec.NamespaceSelector, new.Spec.PodSelector)
     }
 
-    // CASE 3: Update
-    // ... handle status changes, selector changes
+    // CASE 3: EIP object update
+    // ... handle status changes, namespace/pod selector changes
 }
 ```
 
 **addPodEgressIPAssignment** (create OVN config):
 ```go
-func (e *EgressIPController) addPodEgressIPAssignment(ni util.NetInfo, egressIPName string, status egressipv1.EgressIPStatusItem, mark util.EgressIPMark, pod *corev1.Pod, podIPs []*net.IPNet) error {
+func (e *EgressIPController) addPodEgressIPAssignment(ni util.NetInfo, egressIPName string, status egressipv1.EgressIPStatusItem, mark util.EgressIPMark,
+    pod *corev1.Pod, podIPs []*net.IPNet) (err error) {
+    isLocalEgressNode, loadedEgressNode := e.getNodeLocality(status.Node)
+    isLocalPod, loadedPodNode := e.getNodeLocality(pod.Spec.NodeName)
+    // isOVNNetwork: the EgressIP is hosted on the node's primary (OVN) network
+    // ...
+
     // Determine next hop
-    nextHopIP, err := e.getNextHop(ni, status.Node, status.EgressIP, egressIPName, isLocalZoneEgressNode, isOVNNetwork)
+    nextHopIP, err := e.getNextHop(ni, status.Node, status.EgressIP, egressIPName, isLocalEgressNode, isOVNNetwork)
+    // ... (error if no next hop could be calculated)
+
+    // policyOpsMark: the EgressIP mark for user defined networks, or the
+    // secondary interface mark for the default network on a host secondary interface
+    // ...
 
     var ops []ovsdb.Operation
-
-    // Create NAT if egress node is local
-    if isLocalZoneEgressNode && isOVNNetwork {
-        ops, err = e.createNATRuleOps(ni, ops, podIPs, status, egressIPName, pod.Namespace, pod.Name)
+    if loadedEgressNode && isLocalEgressNode {
+        if isOVNNetwork {
+            if ni.IsDefault() {
+                // Default network: create SNAT on the egress node gateway router
+                ops, err = e.createNATRuleOps(ni, nil, podIPs, status, egressIPName, pod.Namespace, pod.Name)
+            } else if ni.IsUserDefinedNetwork() && (ni.TopologyType() == types.Layer3Topology ||
+                ni.TopologyType() == types.Layer2Topology) {
+                // UDNs: create a gateway router policy that marks the pod's packets
+                ops, err = e.createGWMarkPolicyOps(ni, ops, podIPs, status, policyOpsMark, pod.Namespace, pod.Name, egressIPName)
+            }
+        }
+        // ... (default network, secondary host interface, remote pod: reroute to the local management port)
     }
 
-    // Create LRP if pod is local
-    if isLocalZonePod {
-        ops, err = e.createReroutePolicyOps(ni, ops, podIPs, status, mark, egressIPName, nextHopIP, routerName, pod.Namespace, pod.Name)
+    routerName := ni.GetNetworkScopedClusterRouterName()
+
+    if loadedEgressNode && loadedPodNode {
+        // Create reroute LRP if the pod is local (or for L2 UDNs on the local egress node)
+        if isLocalPod || (isLocalEgressNode && ni.IsUserDefinedNetwork() && ni.TopologyType() == types.Layer2Topology) {
+            ops, err = e.createReroutePolicyOps(ni, ops, podIPs, status, policyOpsMark, egressIPName, nextHopIP, routerName, pod.Namespace, pod.Name)
+        }
+        if isLocalPod {
+            ops, err = e.deleteExternalGWPodSNATOps(ni, ops, pod, podIPs, status, isOVNNetwork)
+        }
     }
 
     // Execute transaction
@@ -1100,20 +1140,31 @@ func (e *EgressIPController) addPodEgressIPAssignment(ni util.NetInfo, egressIPN
 
 **createReroutePolicyOps** (create LRP):
 ```go
-func (e *EgressIPController) createReroutePolicyOps(ni util.NetInfo, ops []ovsdb.Operation, podIPs []*net.IPNet, status egressipv1.EgressIPStatusItem, mark util.EgressIPMark, egressIPName, nextHopIP, routerName, podNamespace, podName string) ([]ovsdb.Operation, error) {
-    for _, podIP := range podIPs {
-        dbIDs := getEgressIPLRPReRouteDbIDs(egressIPName, podNamespace, podName, ipFamily, ni.GetNetworkName(), e.controllerName)
-        lrp := &nbdb.Logical_Router_Policy{
+func (e *EgressIPController) createReroutePolicyOps(ni util.NetInfo, ops []ovsdb.Operation, podIPNets []*net.IPNet, status egressipv1.EgressIPStatusItem,
+    mark, egressIPName, nextHopIP, routerName, podNamespace, podName string) ([]ovsdb.Operation, error) {
+    isEgressIPv6 := utilnet.IsIPv6String(status.EgressIP)
+    ipFamily := getEIPIPFamily(isEgressIPv6)
+    options := make(map[string]string)
+
+    if mark != "" {
+        addPktMarkToLRPOptions(options, mark)
+    }
+    dbIDs := getEgressIPLRPReRouteDbIDs(egressIPName, podNamespace, podName, ipFamily, ni.GetNetworkName(), e.controllerName)
+    p := libovsdbops.GetPredicate[*nbdb.LogicalRouterPolicy](dbIDs, nil)
+    // Handle all pod IPs that match the egress IP address family
+    var err error
+    for _, podIPNet := range util.MatchAllIPNetFamily(isEgressIPv6, podIPNets) {
+        lrp := nbdb.LogicalRouterPolicy{
+            Match:       fmt.Sprintf("%s.src == %s", ipFamilyName(isEgressIPv6), podIPNet.IP.String()),
             Priority:    types.EgressIPReroutePriority,
-            Match:       fmt.Sprintf("inport == \"%s\" && ip4.src == %s", podPort, podIP.IP.String()),
-            Action:      nbdb.LogicalRouterPolicyActionReroute,
             Nexthops:    []string{nextHopIP},
+            Action:      nbdb.LogicalRouterPolicyActionReroute,
             ExternalIDs: dbIDs.GetExternalIDs(),
+            Options:     options,
         }
-        if mark.String() != "" {
-            lrp.Options = map[string]string{"pkt_mark": mark.String()}
-        }
-        ops, err = libovsdbops.CreateOrUpdateLogicalRouterPoliciesOps(e.nbClient, ops, routerName, lrp)
+        // Creates the policy, or adds nextHopIP to the next hops of an existing one
+        ops, err = libovsdbops.CreateOrAddNextHopsToLogicalRouterPolicyWithPredicateOps(e.nbClient, ops, routerName, &lrp, p)
+        // ...
     }
     return ops, nil
 }
@@ -1122,71 +1173,61 @@ func (e *EgressIPController) createReroutePolicyOps(ni util.NetInfo, ops []ovsdb
 **createNATRuleOps** (create SNAT):
 ```go
 func (e *EgressIPController) createNATRuleOps(ni util.NetInfo, ops []ovsdb.Operation, podIPs []*net.IPNet, status egressipv1.EgressIPStatusItem, egressIPName, podNamespace, podName string) ([]ovsdb.Operation, error) {
-    mgmtPort := ni.GetNetworkScopedK8sMgmtIntfName(status.Node)
-
+    nats := make([]*nbdb.NAT, 0, len(podIPs))
+    var nat *nbdb.NAT
+    var err error
     for _, podIP := range podIPs {
-        dbIDs := getEgressIPNATDbIDs(egressIPName, podNamespace, podName, ipFamily, e.controllerName)
-        nat := &nbdb.NAT{
-            Type:        nbdb.NATTypeSNAT,
-            LogicalIP:   podIP.IP.String(),
-            ExternalIP:  status.EgressIP,
-            LogicalPort: &mgmtPort,
-            ExternalIDs: dbIDs.GetExternalIDs(),
+        // Only pod IPs of the same IP family as the EgressIP
+        if (utilnet.IsIPv6String(status.EgressIP) && utilnet.IsIPv6(podIP.IP)) || (!utilnet.IsIPv6String(status.EgressIP) && !utilnet.IsIPv6(podIP.IP)) {
+            // SNAT: logical IP = pod IP, external IP = EgressIP,
+            // logical port = the egress node's management port
+            nat, err = e.buildSNATFromEgressIPStatus(ni, podIP.IP, status, egressIPName, podNamespace, podName)
+            if err != nil {
+                return nil, err
+            }
+            nats = append(nats, nat)
         }
-        ops, err = libovsdbops.CreateOrUpdateNATsOps(e.nbClient, ops, router, nat)
     }
+    gwRouter := &nbdb.LogicalRouter{
+        Name: ni.GetNetworkScopedGWRouterName(status.Node),
+    }
+    ops, err = libovsdbops.CreateOrUpdateNATsOps(e.nbClient, ops, gwRouter, nats...)
+    // ...
     return ops, nil
 }
 ```
 
 ### Event Handlers
 
-**onEgressIPAdd/Update/Delete**:
+The EgressIP controller has no event handler methods of its own. The default network controller creates one retry framework per watched resource type (`factory.EgressIPType`, `factory.EgressIPNamespaceType`, `factory.EgressIPPodType`, `factory.EgressNodeType`) and its event handler (`defaultNetworkControllerEventHandler` in `go-controller/pkg/ovn/default_network_controller.go`) dispatches to the `EgressIPController` reconcile methods. Add events pass `nil` as the old object and delete events pass `nil` as the new object:
+
 ```go
-func (c *egressIPController) onEgressIPUpdate(oldObj, newObj interface{}) error {
-    oldEIP := oldObj.(*egressipv1.EgressIP)
-    newEIP := newObj.(*egressipv1.EgressIP)
+func (h *defaultNetworkControllerEventHandler) UpdateResource(ctx context.Context, oldObj, newObj interface{}, inRetryCache bool) error {
+    switch h.objType {
+    // ...
+    case factory.EgressIPType:
+        oldEIP := oldObj.(*egressipv1.EgressIP)
+        newEIP := newObj.(*egressipv1.EgressIP)
+        return h.oc.eIPC.reconcileEgressIP(oldEIP, newEIP)
 
-    // Skip resync and objects marked for deletion
-    if oldEIP.ResourceVersion == newEIP.ResourceVersion || !newEIP.DeletionTimestamp.IsZero() {
-        return nil
+    case factory.EgressIPNamespaceType:
+        oldNamespace := oldObj.(*corev1.Namespace)
+        newNamespace := newObj.(*corev1.Namespace)
+        return h.oc.eIPC.reconcileEgressIPNamespace(oldNamespace, newNamespace)
+
+    case factory.EgressIPPodType:
+        oldPod := oldObj.(*corev1.Pod)
+        newPod := newObj.(*corev1.Pod)
+        return h.oc.eIPC.reconcileEgressIPPod(oldPod, newPod)
+
+    case factory.EgressNodeType:
+        // ... (refreshes the node state and re-syncs node reroute policies when needed)
     }
-
-    return c.reconcileEgressIP(oldEIP, newEIP)
+    // ...
 }
 ```
 
-**onNamespaceUpdate**:
-```go
-func (c *egressIPController) onNamespaceUpdate(oldObj, newObj interface{}) error {
-    oldNS := oldObj.(*corev1.Namespace)
-    newNS := newObj.(*corev1.Namespace)
-
-    // Skip if labels haven't changed
-    if labels.Equals(labels.Set(oldNS.Labels), labels.Set(newNS.Labels)) {
-        return nil
-    }
-
-    return c.reconcileEgressIPNamespace(oldNS, newNS)
-}
-```
-
-**onPodUpdate**:
-```go
-func (c *egressIPController) onPodUpdate(oldObj, newObj interface{}) error {
-    oldPod := oldObj.(*corev1.Pod)
-    newPod := newObj.(*corev1.Pod)
-
-    // Skip if labels and IPs haven't changed
-    oldPodLabels := labels.Set(oldPod.Labels)
-    newPodLabels := labels.Set(newPod.Labels)
-    if labels.Equals(oldPodLabels, newPodLabels) && podIPsEqual(oldPod, newPod) {
-        return nil
-    }
-
-    return c.reconcileEgressIPPod(oldPod, newPod)
-}
-```
+The watchers are started by `WatchEgressIPPods`, `WatchEgressIPNamespaces`, `WatchEgressNodes` and `WatchEgressIP` (`go-controller/pkg/ovn/ovn.go`), in that order.
 
 ---
 
@@ -1261,3 +1302,5 @@ See [Configuration](#configuration) section for complete examples.
 
 **Status**: Production
 **Maintained by**: OVN-Kubernetes Team
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

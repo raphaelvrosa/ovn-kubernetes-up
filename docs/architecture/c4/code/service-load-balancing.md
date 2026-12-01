@@ -40,8 +40,8 @@ sequenceDiagram
     participant User as kubectl
     participant KubeAPI as kube-apiserver
     participant WF1 as WatchFactory<br/>(Zone 1)
-    participant SvcCtrl1 as ServicesController<br/>(Zone 1)
-    participant LBManager1 as LoadBalancerManager<br/>(Zone 1)
+    participant SvcCtrl1 as services.Controller<br/>(Zone 1)
+    participant LBManager1 as EnsureLBs()<br/>(Zone 1)
     participant NBDB1 as Local NBDB<br/>(Zone 1)
     participant Northd1 as northd<br/>(Zone 1)
     participant SBDB1 as Local SBDB<br/>(Zone 1)
@@ -58,20 +58,16 @@ sequenceDiagram
     WF1->>WF1: serviceInformer.Informer()<br/>.AddEventHandler()
     WF1->>SvcCtrl1: onServiceAdd(service)
 
-    SvcCtrl1->>SvcCtrl1: Code: ensureService(service)
-    SvcCtrl1->>SvcCtrl1: Validate Service spec<br/>Type: ClusterIP<br/>Ports: [80/TCP]
+    SvcCtrl1->>SvcCtrl1: Queue key per network,<br/>worker: syncService(key)
+    SvcCtrl1->>SvcCtrl1: Code: syncServiceForNetwork(state, key)<br/>Type: ClusterIP<br/>Ports: [80/TCP]
+    SvcCtrl1->>SvcCtrl1: Code: buildServiceLBConfigs()<br/>buildClusterLBs()
 
-    SvcCtrl1->>LBManager1: EnsureLoadBalancer(<br/>  name: "Service_my-namespace/my-service_TCP"<br/>  vips: ["10.96.0.100:80"]<br/>  backends: []<br/>)
+    SvcCtrl1->>LBManager1: EnsureLBs(<br/>  name: "Service_my-namespace/my-service_TCP_cluster"<br/>  vips: ["10.96.0.100:80"]<br/>  backends: []<br/>)
 
-    LBManager1->>LBManager1: Code: libovsdbops.CreateOrUpdateLoadBalancer()
-    LBManager1->>NBDB1: OVSDB Transaction:<br/>Load_Balancer INSERT/UPDATE<br/>name: "Service_my-namespace/my-service_TCP"<br/>vips: {"10.96.0.100:80": ""}<br/>protocol: tcp
+    LBManager1->>LBManager1: Code: libovsdbops.CreateOrUpdateLoadBalancersOps()<br/>libovsdbops.AddLoadBalancersToGroupOps()
+    LBManager1->>NBDB1: OVSDB Transaction:<br/>Load_Balancer INSERT/UPDATE<br/>name: "Service_my-namespace/my-service_TCP_cluster"<br/>vips: {"10.96.0.100:80": ""}<br/>protocol: tcp<br/>clusterLBGroup.load_balancer += [new LB]
 
     NBDB1-->>LBManager1: UUID: lb-uuid-123
-
-    LBManager1->>LBManager1: Code: associateLoadBalancerWithGroups()
-    LBManager1->>NBDB1: OVSDB Transaction:<br/>Add Load_Balancer to Load_Balancer_Group<br/>clusterLBGroup.load_balancer += [lb-uuid-123]
-
-    NBDB1-->>LBManager1: Success
     LBManager1-->>SvcCtrl1: Load_Balancer created
 
     Note over User,SBDB1: Endpoint Creation Phase
@@ -84,12 +80,12 @@ sequenceDiagram
     WF1->>WF1: endpointSliceInformer.Informer()<br/>.AddEventHandler()
     WF1->>SvcCtrl1: onEndpointSliceAdd(eps)
 
-    SvcCtrl1->>SvcCtrl1: Code: syncService(service)
-    SvcCtrl1->>SvcCtrl1: Aggregate endpoints from<br/>all EndpointSlices<br/>for this Service
+    SvcCtrl1->>SvcCtrl1: Code: enqueueServiceForEndpointSlice(eps)<br/>worker: syncService(key)
+    SvcCtrl1->>SvcCtrl1: Code: util.GetServiceEndpointSlices()<br/>all EndpointSlices<br/>for this Service
 
-    SvcCtrl1->>SvcCtrl1: Code: buildLoadBalancerBackends()<br/>endpoints: [<br/>  "10.244.1.5:8080",<br/>  "10.244.2.5:8080",<br/>  "10.244.3.5:8080"<br/>]
+    SvcCtrl1->>SvcCtrl1: Code: buildServiceLBConfigs()<br/>endpoints: [<br/>  "10.244.1.5:8080",<br/>  "10.244.2.5:8080",<br/>  "10.244.3.5:8080"<br/>]
 
-    SvcCtrl1->>LBManager1: UpdateLoadBalancerBackends(<br/>  lb-uuid-123,<br/>  vips: {"10.96.0.100:80": "10.244.1.5:8080,10.244.2.5:8080,10.244.3.5:8080"}<br/>)
+    SvcCtrl1->>LBManager1: EnsureLBs(<br/>  cached LB lb-uuid-123,<br/>  vips: {"10.96.0.100:80": "10.244.1.5:8080,10.244.2.5:8080,10.244.3.5:8080"}<br/>)
 
     LBManager1->>NBDB1: OVSDB Transaction:<br/>Load_Balancer UPDATE<br/>uuid: lb-uuid-123<br/>vips: {"10.96.0.100:80": "10.244.1.5:8080,10.244.2.5:8080,10.244.3.5:8080"}
 
@@ -110,9 +106,9 @@ sequenceDiagram
 
 ## Code Components
 
-### ServicesController
+### Services Controller
 
-**File**: `go-controller/pkg/ovn/controller/services/services_controller.go`
+**File**: `go-controller/pkg/ovn/controller/services/services_controller.go` (type `Controller`)
 
 **Key Methods**:
 
@@ -120,19 +116,18 @@ sequenceDiagram
 
 ```go
 func (c *Controller) onServiceAdd(obj interface{}) {
-    svc := obj.(*corev1.Service)
-
-    // Queue service for processing
-    key, err := cache.MetaNamespaceKeyFunc(svc)
+    key, err := cache.MetaNamespaceKeyFunc(obj)
     if err != nil {
-        klog.Errorf("Couldn't get key for Service %s: %v", svc.Name, err)
+        utilruntime.HandleError(fmt.Errorf("couldn't get key for object %+v: %v", obj, err))
         return
     }
-    c.serviceQueue.Add(key)
+    c.enqueueServiceKeyForNetworks(key, true)
 }
 ```
 
-**Purpose**: Handle Service ADDED events from watch factory
+**Purpose**: Handle Service ADDED events. The service key is queued once per registered network; the queue key carries the network name (`scopedServiceQueueKey()`).
+
+EndpointSlice events go through `onEndpointSliceAdd()` / `onEndpointSliceUpdate()` / `onEndpointSliceDelete()`, which call `enqueueServiceForEndpointSlice()` to queue the owning Service for the slice's network.
 
 ---
 
@@ -140,119 +135,100 @@ func (c *Controller) onServiceAdd(obj interface{}) {
 
 ```go
 func (c *Controller) syncService(key string) error {
-    namespace, name, err := cache.SplitMetaNamespaceKey(key)
+    networkName, serviceKey := parseScopedServiceQueueKey(key)
+    if networkName == "" {
+        return fmt.Errorf("service sync key %q is missing network scope", key)
+    }
+    return c.networkStates.DoWithLock(networkName, func(key string) error {
+        state, ok := c.networkStates.Load(key)
+        if !ok {
+            // ...
+            return nil
+        }
+        return c.syncServiceForNetwork(state, serviceKey)
+    })
+}
+```
 
-    // Get service from lister
-    svc, err := c.serviceLister.Services(namespace).Get(name)
+**Purpose**: Worker entry point; resolves the network and delegates to `syncServiceForNetwork()`.
 
-    // Ensure load balancer for service
-    for _, port := range svc.Spec.Ports {
-        lbName := fmt.Sprintf("Service_%s/%s_%s", namespace, name, port.Protocol)
-        vip := fmt.Sprintf("%s:%d", svc.Spec.ClusterIP, port.Port)
+---
 
-        // Get endpoints
-        backends := c.getServiceBackends(svc, port)
+#### `syncServiceForNetwork(state, key)`
 
-        // Create or update load balancer
-        err = c.ensureLoadBalancer(lbName, vip, backends, port.Protocol)
+```go
+func (c *Controller) syncServiceForNetwork(state *networkState, key string) error {
+    // ...
+    service, err := c.serviceLister.Services(namespace).Get(name)
+    // ... if the Service is gone or has no ClusterIP, delete its LBs:
+    //     EnsureLBs(c.nbClient, service, existingLBs, nil, state.netInfo)
+
+    endpointSlices, err := util.GetServiceEndpointSlices(namespace, service.Name, state.netInfo.GetNetworkName(), c.endpointSliceLister)
+    // ...
+
+    // Build the abstract LB configs for this service
+    perNodeConfigs, templateConfigs, clusterConfigs := buildServiceLBConfigs(service, endpointSlices, nodeInfos, state.useLBGroups, state.useTemplates, state.netInfo)
+
+    // Convert the LB configs in to load-balancer objects
+    clusterLBs := buildClusterLBs(service, clusterConfigs, nodeInfos, state.useLBGroups, state.netInfo)
+    templateLBs := buildTemplateLBs(service, templateConfigs, nodeInfos, state.nodeIPv4Templates, state.nodeIPv6Templates, state.netInfo)
+    perNodeLBs := buildPerNodeLBs(service, perNodeConfigs, nodeInfos, state.netInfo)
+    lbs := append(clusterLBs, templateLBs...)
+    lbs = append(lbs, perNodeLBs...)
+
+    // Short-circuit if nothing has changed
+    // ...
+    if alreadyAppliedKeyExists && LoadBalancersEqualNoUUID(existingLBs, lbs) {
+        // ...
+    } else {
+        if err := EnsureLBs(c.nbClient, service, existingLBs, lbs, state.netInfo); err != nil {
+            return fmt.Errorf("failed to ensure service %s load balancers for network=%s: %w", key, state.netInfo.GetNetworkName(), err)
+        }
+        // ... remember lbs in state.alreadyApplied
     }
 
+    state.repair.serviceSynced(key)
     return nil
 }
 ```
 
-**Purpose**: Reconcile Service state to OVN Load_Balancer
+**Purpose**: Reconcile Service state to OVN Load_Balancer objects. Endpoints are collected by `util.GetServiceEndpointSlices()` and turned into abstract configs by `buildServiceLBConfigs()` in `go-controller/pkg/ovn/controller/services/lb_config.go`. A Service can produce three kinds of load balancer: cluster-wide, template, and per-node.
 
 ---
 
-#### `getServiceBackends(svc, port)`
-
-```go
-func (c *Controller) getServiceBackends(svc *corev1.Service, port corev1.ServicePort) []string {
-    // List all EndpointSlices for this service
-    selector := labels.SelectorFromSet(map[string]string{
-        discovery.LabelServiceName: svc.Name,
-    })
-    endpointSlices, err := c.endpointSliceLister.EndpointSlices(svc.Namespace).List(selector)
-
-    // Aggregate endpoints
-    backends := []string{}
-    for _, eps := range endpointSlices {
-        for _, endpoint := range eps.Endpoints {
-            if endpoint.Conditions.Ready != nil && *endpoint.Conditions.Ready {
-                for _, addr := range endpoint.Addresses {
-                    backend := fmt.Sprintf("%s:%d", addr, port.TargetPort.IntVal)
-                    backends = append(backends, backend)
-                }
-            }
-        }
-    }
-
-    return backends
-}
-```
-
-**Purpose**: Collect all ready endpoints for a Service
-
----
-
-### LoadBalancerManager
+### Load balancer operations
 
 **File**: `go-controller/pkg/ovn/controller/services/loadbalancer.go`
 
-**Key Methods**:
+There is no separate load balancer manager type; the controller calls package-level functions that operate on the `LB` struct.
 
-#### `EnsureLoadBalancer(name, vip, backends, protocol)`
-
-```go
-func (m *LoadBalancerManager) EnsureLoadBalancer(
-    name string,
-    vips map[string]string,  // VIP:port → backends
-    protocol corev1.Protocol,
-) (string, error) {
-
-    // Build Load_Balancer object
-    lb := &nbdb.LoadBalancer{
-        Name:     name,
-        Protocol: &protocol,
-        Vips:     vips,
-    }
-
-    // Create or update in NBDB
-    ops, err := libovsdbops.CreateOrUpdateLoadBalancerOps(m.nbClient, nil, lb)
-    _, err = libovsdbops.TransactAndCheck(m.nbClient, ops)
-
-    // Associate with Load_Balancer_Groups
-    err = m.associateLoadBalancerWithGroups(lb)
-
-    return lb.UUID, nil
-}
-```
-
-**Purpose**: Create or update OVN Load_Balancer
-
----
-
-#### `associateLoadBalancerWithGroups(lb)`
+#### `EnsureLBs(nbClient, service, existingCacheLBs, LBs, netInfo)`
 
 ```go
-func (m *LoadBalancerManager) associateLoadBalancerWithGroups(lb *nbdb.LoadBalancer) error {
-    // Get cluster-wide Load_Balancer_Group
-    clusterLBGroup := &nbdb.LoadBalancerGroup{
-        Name: "clusterLBGroup",
-    }
+func EnsureLBs(nbClient libovsdbclient.Client, service *corev1.Service, existingCacheLBs []LB, LBs []LB, netInfo util.NetInfo) error {
+    // ... convert each wanted LB with buildLB() and diff its switches,
+    // routers and groups against the cached LB of the same name
 
-    // Add Load_Balancer to group
-    ops, err := libovsdbops.AddLoadBalancersToGroupOps(
-        m.nbClient, nil, clusterLBGroup, lb.UUID,
-    )
-    _, err = libovsdbops.TransactAndCheck(m.nbClient, ops)
-
+    ops, err := libovsdbops.CreateOrUpdateLoadBalancersOps(nbClient, nil, toNBLoadBalancerList(tlbs)...)
+    // ...
+    // libovsdbops.AddLoadBalancersToLogicalSwitchOps / RemoveLoadBalancersFromLogicalSwitchOps
+    // libovsdbops.AddLoadBalancersToLogicalRouterOps / RemoveLoadBalancersFromLogicalRouterOps
+    // libovsdbops.AddLoadBalancersToGroupOps / RemoveLoadBalancersFromGroupOps
+    // libovsdbops.DeleteLoadBalancersOps for cached LBs that are no longer wanted
+    // ...
+    _, err = libovsdbops.TransactAndCheckAndSetUUIDs(nbClient, toNBLoadBalancerList(tlbs), ops)
+    // ...
     return nil
 }
 ```
 
-**Purpose**: Associate Load_Balancer with Load_Balancer_Group for cluster-wide application
+**Purpose**: Create, update and delete the Service's OVN Load_Balancers and their attachments to switches, routers and Load_Balancer_Groups, all in a single transaction.
+
+---
+
+#### Load_Balancer_Group association
+
+Group membership is not a separate step. `buildClusterLBs()` sets `LB.Groups` to the network-scoped `clusterLBGroup` (`types.ClusterLBGroupName`) when LB groups are in use; otherwise it lists the node switch and gateway router in `LB.Switches` / `LB.Routers`. `EnsureLBs()` then adds the load balancer to those groups, switches and routers in the same transaction that creates it.
 
 ---
 
@@ -263,20 +239,20 @@ func (m *LoadBalancerManager) associateLoadBalancerWithGroups(lb *nbdb.LoadBalan
 ```
 Load_Balancer {
     uuid            : "lb-uuid-123"
-    name            : "Service_my-namespace/my-service_TCP"
+    name            : "Service_my-namespace/my-service_TCP_cluster"
     protocol        : "tcp"
     vips            : {"10.96.0.100:80": "10.244.1.5:8080,10.244.2.5:8080,10.244.3.5:8080"}
-    selection_fields: ["ip_dst", "ip_src", "tp_dst", "tp_src"]  // For load balancing algorithm
-    options         : {}
-    external_ids    : {"k8s.ovn.org/owner": "my-namespace/my-service"}
+    selection_fields: []  // Empty unless ClientIP affinity uses the maximum timeout
+    options         : {"reject": "...", "event": "...", "skip_snat": "...", "neighbor_responder": "none", "hairpin_snat_ip": "..."}
+    external_ids    : {"k8s.ovn.org/owner": "my-namespace/my-service", "k8s.ovn.org/kind": "Service"}
 }
 ```
 
 **Key Fields**:
-- `name`: Unique identifier (namespace, service name, protocol)
+- `name`: Unique identifier (namespace, service name, protocol, scope), built by `makeLBName()`
 - `protocol`: tcp, udp, or sctp
 - `vips`: Map of VIP:port → comma-separated backend list
-- `selection_fields`: Fields used for hashing (determines load balancing algorithm)
+- `selection_fields`: Fields used for hashing; set by `buildLB()` only for ClientIP affinity with the maximum timeout
 
 ---
 
@@ -351,14 +327,14 @@ spec:
 ```
 Load_Balancer {
     vips            : {"10.96.0.100:80": "10.244.1.5:8080,10.244.2.5:8080"}
-    selection_fields: ["ip_src"]  // Hash only on source IP (not 5-tuple)
-    options         : {"affinity_timeout": "10800"}
+    options         : {"affinity_timeout": "10800", ...}
 }
 ```
 
 **Effect**:
 - All connections from same client IP go to same backend
 - Timeout: 3 hours (configurable)
+- When the timeout is the Kubernetes maximum (`MaxClientIPServiceAffinitySeconds`), `buildLB()` sets `selection_fields: ["ip_src", "ip_dst"]` instead of `affinity_timeout`
 
 ---
 
@@ -371,7 +347,7 @@ Load_Balancer {
 ```
 Local NBDB (Zone 1):
   Load_Balancer {
-    name: "Service_my-namespace/my-service_TCP"
+    name: "Service_my-namespace/my-service_TCP_cluster"
     vips: {"10.96.0.100:80": "10.244.1.5:8080,10.244.2.5:8080,10.244.3.5:8080"}
   }
 
@@ -387,7 +363,7 @@ Logical_Switch "node-1":
 ```
 Local NBDB (Zone 2):
   Load_Balancer {
-    name: "Service_my-namespace/my-service_TCP"
+    name: "Service_my-namespace/my-service_TCP_cluster"
     vips: {"10.96.0.100:80": "10.244.1.5:8080,10.244.2.5:8080,10.244.3.5:8080"}
   }
 
@@ -557,7 +533,7 @@ Load_Balancer {
 ovn-nbctl --db=unix:/var/run/ovn/ovnnb_db.sock list Load_Balancer
 
 # Find Service load balancer
-ovn-nbctl find Load_Balancer name="Service_my-namespace/my-service_TCP"
+ovn-nbctl find Load_Balancer name="Service_my-namespace/my-service_TCP_cluster"
 
 # Check VIPs
 ovn-nbctl get Load_Balancer <uuid> vips
@@ -612,3 +588,5 @@ priority=100,tcp,nw_dst=10.96.0.100,tp_dst=80 actions=ct(commit,table=8,zone=640
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-16 | Documentation Team | Initial C4 Code - Service Load Balancing (Interconnect Mode) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

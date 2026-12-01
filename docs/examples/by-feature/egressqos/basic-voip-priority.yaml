@@ -6,7 +6,7 @@
 apiVersion: k8s.ovn.org/v1
 kind: EgressQoS
 metadata:
-  name: voip-qos
+  name: default  # EgressQoS must be named "default" (one per namespace)
   namespace: communications
 spec:
   egress:
@@ -36,5 +36,5 @@ spec:
 # # Look for: tos 0xb8 (DSCP 46)
 #
 # # Check QoS programming in OVN:
-# ovn-nbctl find QoS external_ids:egressqos=communications
+# ovn-nbctl find QoS 'external_ids:"k8s.ovn.org/owner-type"=EgressQoS' 'external_ids:"k8s.ovn.org/name"=communications'
 # # Should show: action={dscp=46}

@@ -145,66 +145,94 @@ ovn-nbctl lr-route-list tenant-b-network_ovn_cluster_router
 
 ## Controller Implementation
 
-### Network Connect Controller
+### Network Connect Controllers
 
-**Location**: `go-controller/pkg/ovn/controller/network_connect/`
+**Locations**:
+- `go-controller/pkg/clustermanager/networkconnect/` (cluster-manager)
+- `go-controller/pkg/ovn/controller/networkconnect/` (ovnkube-controller, one per zone)
 
-**Key Functions**:
+The implemented API is the cluster-scoped `ClusterNetworkConnect` (CNC) CR. A CNC does not name a "from" and a "to" network: it selects a set of networks with `spec.networkSelectors`, provides `spec.connectSubnets` for the interconnect addressing, and lists the `spec.connectivity` types to enable (pod network and/or service network). The connected networks' routers are not routed to each other directly; each CNC gets its own **connect router** and every selected network's router is attached to it.
+
+**Step 1 - cluster-manager** (`syncClusterNetworkConnect` in `cluster_network_connect.go`): discovers the networks selected by the CNC (`discoverSelectedNetworks`), validates them, allocates a tunnel key for the connect router and a point-to-point subnet per network out of `connectSubnets` (`allocateSubnets`), and writes both to annotations on the CNC. It also updates the CNC status.
+
+**Step 2 - zone controller**: reacts to the annotated CNC:
 
 ```go
-// go-controller/pkg/ovn/controller/network_connect/network_connect_controller.go
+// go-controller/pkg/ovn/controller/networkconnect/controller.go
 
-// Watch ClusterNetworkConnect CRs
-func (c *NetworkConnectController) Run() {
-    c.informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-        AddFunc:    c.onNetworkConnectAdd,
-        UpdateFunc: c.onNetworkConnectUpdate,
-        DeleteFunc: c.onNetworkConnectDelete,
-    })
-}
+// syncCNC synchronizes the OVN topology for a CNC.
+func (c *Controller) syncCNC(cnc *networkconnectv1.ClusterNetworkConnect) error {
+    // Get or create CNC state
+    // ...
+    allocatedSubnets, err := util.ParseNetworkConnectSubnetAnnotation(cnc)
+    // ...
 
-// Handle NetworkConnect creation
-func (c *NetworkConnectController) onNetworkConnectAdd(obj interface{}) {
-    nc := obj.(*networkconnectv1.ClusterNetworkConnect)
-
-    // Get source and destination UDN details
-    fromUDN := c.getUDN(nc.Spec.FromNetwork.Namespace, nc.Spec.FromNetwork.Name)
-    toUDN := c.getUDN(nc.Spec.ToNetwork.Namespace, nc.Spec.ToNetwork.Name)
-
-    // Add routes between UDN routers
-    c.addCrossUDNRoutes(fromUDN, toUDN)
-}
-
-// Add static routes between UDN routers
-func (c *NetworkConnectController) addCrossUDNRoutes(fromUDN, toUDN *UDN) error {
-    // Route from source UDN to destination UDN
-    route1 := &nbdb.LogicalRouterStaticRoute{
-        IPPrefix: toUDN.Subnet,        // e.g., "172.17.0.0/16"
-        Nexthop:  toUDN.RouterIP,      // e.g., "172.17.0.1"
-        ExternalIDs: map[string]string{
-            "k8s.ovn.org/network-connect": fmt.Sprintf("%s/%s", nc.Namespace, nc.Name),
-        },
+    // STEP1: Create the connect router for the CNC using tunnel ID from CNC annotation
+    // This is always a one time operation - Every CNC has exactly one connect router.
+    // tunnelID is set by cluster manager during CNC creation and is considered immutable
+    if cncState.tunnelID == 0 {
+        // Parse tunnel key from annotation (set by cluster manager)
+        tunnelID, err := util.ParseNetworkConnectTunnelKeyAnnotation(cnc)
+        // ...
+        if tunnelID == 0 {
+            // wait for the cluster manager to set the annotation
+            return nil
+        }
+        // Create the connect router
+        if err := c.ensureConnectRouter(cnc, tunnelID); err != nil {
+            return fmt.Errorf("failed to ensure connect router for CNC %s: %v", cnc.Name, err)
+        }
+        cncState.tunnelID = tunnelID
     }
-    c.nbClient.CreateLogicalRouterStaticRoute(fromUDN.RouterName, route1)
 
-    // Route from destination UDN to source UDN (bidirectional)
-    route2 := &nbdb.LogicalRouterStaticRoute{
-        IPPrefix: fromUDN.Subnet,      // e.g., "172.16.0.0/16"
-        Nexthop:  fromUDN.RouterIP,    // e.g., "172.16.0.1"
-        ExternalIDs: map[string]string{
-            "k8s.ovn.org/network-connect": fmt.Sprintf("%s/%s", nc.Namespace, nc.Name),
-        },
+    if err := c.syncNetworkConnections(cnc, allocatedSubnets); err != nil {
+        return fmt.Errorf("failed to sync network connections for CNC %s: %v", cnc.Name, err)
     }
-    c.nbClient.CreateLogicalRouterStaticRoute(toUDN.RouterName, route2)
-
     return nil
 }
 ```
 
+`syncNetworkConnections` (`topology.go`) then builds, per connected network, one NBDB transaction containing:
+
+```go
+// in syncNetworkConnections, for each desired network
+if partialConnectivityDesired && localActive {
+    createOps, err = c.ensurePartialConnectivityACLsOps(createOps, partialConnState, networkID)
+    // ...
+}
+
+// Create/update ports connecting the connect router and network router
+// Local node: full port pair with peer; Remote nodes: connect-router port only
+createOps, err = c.ensureConnectPortsOps(createOps, cnc, netInfo, subnets, allNodes, localActive)
+// ...
+
+// Ensure routing policies on the network router (local-active networks only)
+if localActive {
+    createOps, err = c.ensureRoutingPoliciesOps(createOps, cncName, netInfo, allocatedSubnets)
+    // ...
+}
+
+// Ensure static routes on the connect router.
+createOps, err = c.ensureStaticRoutesOps(createOps, cnc, netInfo, subnets, allNodes, localActive)
+// ...
+
+if serviceConnectivityDesired {
+    createOps, err = c.ensureLoadBalancerGroupOps(createOps, serviceLBG, netInfo, localActive)
+    // ...
+}
+
+// Transact all ops (ports, policies, routes, ACLs, LBG) in a single transaction per network
+```
+
+`partialConnectivityDesired` means service connectivity without pod connectivity; `localActive` means the network is active on this zone's node.
+
 **Key Operations**:
-1. **Watch Network Connect CRs**: Informer monitors ClusterNetworkConnect and NetworkConnect
-2. **Get UDN Details**: Retrieve subnet, router name, router IP for source and destination
-3. **Create Static Routes**: Add routes in both UDN cluster routers
+1. **Watch**: the zone controller reconciles CNCs, and re-reconciles them on NAD, node and service changes (`reconcileCNC`, `syncNAD`, `reconcileNode`, `reconcileService`)
+2. **Connect router**: `ensureConnectRouter` creates one logical router per CNC
+3. **Patch ports**: `ensureConnectPortsOps` connects each network's router to the connect router, using addresses from the per-network subnet in the CNC annotation (per node for Layer3 networks, a single port for Layer2 networks)
+4. **Routing policies**: `ensureRoutingPoliciesOps` adds logical router *policies* on each network's router that steer traffic destined to the other connected networks to the connect router
+5. **Static routes**: `ensureStaticRoutesOps` adds static routes on the *connect router* towards each connected network's subnets
+6. **Services**: `ensureLoadBalancerGroupOps` adds the connected networks' ClusterIP load balancers to a per-CNC load balancer group so they are reachable from the other connected networks; with service-only connectivity, ACLs on the network's switch (`ensurePartialConnectivityACLsOps`) pass traffic to service CIDRs and drop new connections to the connected networks' pod subnets
 4. **Set External IDs**: Tag routes with network-connect identifier
 
 ---
@@ -873,3 +901,5 @@ spec:
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | Documentation Team | Initial Network Connect traffic flow (Phase 4, Week 20) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

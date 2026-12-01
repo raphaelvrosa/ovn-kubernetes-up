@@ -470,108 +470,164 @@ stateDiagram-v2
 
 ### Main Reconciliation Loop
 
+Both the VTEP reconciliation and the pod FDB/neighbor reconciliation are methods of the same `Controller` type in package `evpn` (`evpn_node_controller.go` and `evpn_pod_controller.go`).
+
 ```go
-// VTEP Controller Reconciliation
-func (c *VTEPController) syncVTEP(key string) error {
-    // 1. Discover VTEP IPs from node addresses
-    vtepIPs, err := c.discoverVTEPIPs(vtep)
-    if err != nil {
-        return fmt.Errorf("failed to discover VTEP IPs: %w", err)
+// VTEP reconciliation (log statements omitted)
+func (c *Controller) reconcile(_ context.Context, key string) (err error) {
+    switch key {
+    case reconcileVTEPAnnotationChange:
+        // node annotation changed, reset the cached annotation to re-read
+        c.vtepsAnnotation = nil
+        fallthrough
+    case reconcileNodeAddressChange:
+        return c.reconcileNodeAddressChange(key == reconcileVTEPAnnotationChange)
     }
-    
-    // 2. Update node annotation if IPs changed
-    if !vtepIPsMatch(vtepIPs, existingAnnotation) {
-        err = c.updateNodeVTEPAnnotation(vtepIPs)
-        if err != nil {
-            return fmt.Errorf("failed to update node annotation: %w", err)
+
+    start := time.Now()
+    deleted := false
+    defer func() {
+        if deleted {
+            // drop the per-VTEP timeseries last: observing the duration here
+            // would recreate the series we just removed
+            metrics.DeleteEVPNVTEPMetrics(key)
+            return
         }
-    }
-    
-    // 3. Create EVPN bridge and VXLAN devices via NDM
-    evpnBridge, err := c.ndm.CreateBridge("evbr-" + vtep.Name)
-    if err != nil {
-        return fmt.Errorf("failed to create EVPN bridge: %w", err)
-    }
-    
-    vxlan4, err := c.ndm.CreateVXLAN("evx4-"+vtep.Name, vtepIPs.IPv4, evpnBridge)
-    if err != nil {
-        return fmt.Errorf("failed to create IPv4 VXLAN: %w", err)
-    }
-    
-    vxlan6, err := c.ndm.CreateVXLAN("evx6-"+vtep.Name, vtepIPs.IPv6, evpnBridge)
-    if err != nil {
-        return fmt.Errorf("failed to create IPv6 VXLAN: %w", err)
-    }
-    
-    // 4. For each active EVPN network, create SVIs and OVS ports
-    for _, network := range activeEVPNNetworks {
-        // Create L3 SVI for IP-VRF
-        l3SVI, err := c.ndm.CreateSVI("svl3-"+network.Name, network.VID, evpnBridge)
+        result := "success"
         if err != nil {
-            return fmt.Errorf("failed to create L3 SVI: %w", err)
+            result = "error"
         }
-        
-        // Create L2 SVI for MAC-VRF
-        l2SVI, err := c.ndm.CreateSVI("svl2-"+network.Name, network.VID, evpnBridge)
-        if err != nil {
-            return fmt.Errorf("failed to create L2 SVI: %w", err)
+        metrics.RecordEVPNVTEPReconcile(key, result, time.Since(start))
+    }()
+
+    vtep, err := c.watchFactory.VTEPInformer().Lister().Get(key)
+    if err != nil {
+        if apierrors.IsNotFound(err) {
+            if err := c.deleteVTEPDevices(key); err != nil {
+                return fmt.Errorf("failed to clean up deleted VTEP %s devices: %w", key, err)
+            }
+            if err := c.setVTEPAnnotation(key, nil, nil); err != nil {
+                return fmt.Errorf("failed to clear VTEP %s annotation: %w", key, err)
+            }
+            // only once the annotation is cleared too: a failed update is
+            // retried and must show as an error, not as a completed deletion
+            deleted = true
+            return nil
         }
-        
-        // Create OVS internal port on br-int
-        ovsPort, err := c.ovsClient.CreateInternalPort("ovl2-"+network.Name, network.LogicalSwitchPort)
-        if err != nil {
-            return fmt.Errorf("failed to create OVS port: %w", err)
-        }
+        return err
     }
-    
+    if vtep.Spec.Mode == vtepv1.VTEPModeManaged {
+        if err := c.deleteVTEPDevices(key); err != nil {
+            return fmt.Errorf("failed to clean up unsupported VTEP %s devices: %w", key, err)
+        }
+        if err := c.setVTEPAnnotation(key, nil, nil); err != nil {
+            return fmt.Errorf("failed to clear VTEP %s annotation: %w", key, err)
+        }
+        // nothing is programmed for an unsupported VTEP and nothing will be
+        // until its mode changes, so drop its series as for a deleted one
+        deleted = true
+        return nil
+    }
+
+    if config.HybridOverlay.Enabled && config.HybridOverlay.VXLANPort == config.DefaultVXLANPort {
+        return fmt.Errorf("hybrid overlay is enabled with VXLAN port %d which conflicts with EVPN VXLAN; "+
+            "configure a different hybrid-overlay-vxlan-port to avoid the conflict", config.DefaultVXLANPort)
+    }
+
+    vtepIPv4, vtepIPv6, err := c.discoverUnmanagedVTEPIPs(vtep)
+    if err != nil {
+        return fmt.Errorf("failed to discover VTEP %s IPs: %w", vtep.Name, err)
+    }
+    if vtepIPv4 == nil && vtepIPv6 == nil {
+        if err := c.deleteVTEPDevices(key); err != nil {
+            return fmt.Errorf("failed to clean up VTEP %s devices while its IPs are unavailable: %w", key, err)
+        }
+        // unlike the branches above the VTEP is still live and will be
+        // programmed again once an address appears, so report no usage rather
+        // than dropping the series or leaving a stale count behind
+        metrics.RecordEVPNVTEPUsage(key, 0, 0)
+        return nil
+    }
+
+    networks, err := c.ensureDevices(vtep, vtepIPv4, vtepIPv6)
+    if err != nil {
+        return err
+    }
+
+    if err := c.reconcileOVSPorts(vtep.Name, GetEVPNBridgeName(vtep.Name), networks); err != nil {
+        var linkNotFound netlink.LinkNotFoundError
+        if errors.As(err, &linkNotFound) {
+            return nil
+        }
+        return fmt.Errorf("failed to reconcile VTEP %s OVS ports: %w", vtep.Name, err)
+    }
+
     return nil
 }
 
-// Pod Controller Reconciliation
-func (c *PodController) syncPod(key string) error {
-    pod := c.getPod(key)
-    
-    // 1. Filter: only local pods on EVPN networks
-    if pod.Spec.NodeName != c.nodeName {
-        return nil // Not local, skip
-    }
-    
-    networkInfo := c.getNetworkInfo(pod)
-    if networkInfo.EVPNMACVRFVNI == 0 {
-        return nil // Not EVPN network, skip
-    }
-    
-    // 2. Parse pod annotation for MAC/IPs
-    podAnnotation, err := util.UnmarshalPodAnnotation(pod)
+// Bridge, VXLAN devices and SVIs for one VTEP
+func (c *Controller) ensureDevices(vtep *vtepv1.VTEP, vtepIPv4, vtepIPv6 net.IP) ([]evpnNetworkInfo, error) {
+    bridgeName := GetEVPNBridgeName(vtep.Name)
+
+
+    err := c.ndm.EnsureLink(netlinkdevicemanager.DeviceConfig{
+        Link: &netlink.Bridge{
+            LinkAttrs:       netlink.LinkAttrs{Name: bridgeName},
+            VlanFiltering:   ptr.To(true),
+            VlanDefaultPVID: ptr.To(uint16(0)),
+        },
+    })
     if err != nil {
-        return fmt.Errorf("failed to parse pod annotation: %w", err)
+        return nil, fmt.Errorf("failed to apply VTEP %s bridge %s: %w", vtep.Name, bridgeName, err)
     }
-    
-    podMAC := podAnnotation.MAC
-    podIPs := podAnnotation.IPs
-    
-    // 3. Add static FDB entry on OVS port
-    ovsPort := "ovl2-" + networkInfo.Name
-    err = util.LinkFDBAdd(ovsPort, podMAC, networkInfo.MACVRFVID)
-    if err != nil && !errors.Is(err, syscall.EEXIST) {
-        return fmt.Errorf("failed to add FDB entry: %w", err)
+
+    networks, err := c.collectEVPNNetworks(vtep.Name)
+    if err != nil {
+        return nil, fmt.Errorf("failed to collect VTEP %s EVPN networks: %w", vtep.Name, err)
     }
-    
-    // 4. Add PERMANENT neighbor entries on L2 SVI
-    l2SVI := "svl2-" + networkInfo.Name
-    for _, ip := range podIPs {
-        err = util.LinkNeighAdd(l2SVI, ip, podMAC, unix.NUD_PERMANENT)
-        if err != nil && !errors.Is(err, syscall.EEXIST) {
-            return fmt.Errorf("failed to add neighbor entry: %w", err)
+
+    mappings := c.getVIDVNIMappings(networks)
+    // One VLAN per MAC-VRF and per IP-VRF, bounded at 4094 by the single VXLAN
+    // device. Recorded here, before programming, deliberately: this is a
+    // distance-to-ceiling gauge, and the case it exists to catch is the one
+    // where the mappings are rejected for exceeding the limit. Recording only
+    // on success would leave the gauge stuck below the threshold in exactly
+    // that case, so an alert on it would never fire. A failed reconcile is
+    // visible separately through the reconcile duration metric's result label.
+    metrics.RecordEVPNVTEPUsage(vtep.Name, len(networks), len(mappings))
+    if vtepIPv4 != nil {
+        vxlan4Name := GetEVPNVXLANName(vtep.Name, utilnet.IPv4)
+        if err := c.ensureVXLAN(vxlan4Name, bridgeName, vtepIPv4, mappings); err != nil {
+            return nil, fmt.Errorf("failed to configure VTEP %s IPv4 VXLAN device: %w", vtep.Name, err)
+        }
+    } else {
+        // Cover losing ipv4 vtep IP
+        if err := c.ndm.DeleteLink(GetEVPNVXLANName(vtep.Name, utilnet.IPv4)); err != nil {
+            return nil, fmt.Errorf("failed to delete VTEP %s IPv4 VXLAN device: %w", vtep.Name, err)
         }
     }
-    
-    // 5. Cache entries by pod UID
-    c.cache[pod.UID] = podAnnotation
-    
-    return nil
+
+    if vtepIPv6 != nil {
+        vxlan6Name := GetEVPNVXLANName(vtep.Name, utilnet.IPv6)
+        if err := c.ensureVXLAN(vxlan6Name, bridgeName, vtepIPv6, mappings); err != nil {
+            return nil, fmt.Errorf("failed to configure VTEP %s IPv6 VXLAN device: %w", vtep.Name, err)
+        }
+    } else {
+        // Cover losing ipv6 vtep IP
+        if err := c.ndm.DeleteLink(GetEVPNVXLANName(vtep.Name, utilnet.IPv6)); err != nil {
+            return nil, fmt.Errorf("failed to delete VTEP %s IPv6 VXLAN device: %w", vtep.Name, err)
+        }
+    }
+
+    if err := c.reconcileSVIs(bridgeName, networks); err != nil {
+        return nil, fmt.Errorf("failed to reconcile VTEP %s SVIs: %w", vtep.Name, err)
+    }
+
+    return networks, nil
 }
 ```
+
+Pod reconciliation (`reconcilePod`) is described in [EVPN Pod Controller](evpn-pod-controller.md).
 
 ---
 
@@ -807,3 +863,5 @@ Currently, EVPN controller does not expose dedicated Prometheus metrics. Observa
 **Document Version**: 1.0  
 **Status**: Active (Phase 2R New Controller Documentation)  
 **Last Updated**: 2026-06-29
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

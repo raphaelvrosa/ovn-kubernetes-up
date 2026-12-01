@@ -92,39 +92,65 @@ CNI_PATH=/opt/cni/bin \
 
 **Step 2.2**: CNI plugin sends DEL request to CNI Server
 
-```go
-// go-controller/cmd/ovnkube-cni-plugin/ovnkube-cni-plugin.go
-func doCNI(request *cniserver.PodRequest) error {
-    // Connect to CNI server
-    conn, err := net.Dial("unix", "/run/ovn-kubernetes/cni-server.sock")
+The `ovn-k8s-cni-overlay` binary (`go-controller/cmd/ovn-k8s-cni-overlay/ovn-k8s-cni-overlay.go`) is a shim. Its DEL callback is `Plugin.CmdDel` in `go-controller/pkg/cni/cnishim.go`, which builds a request from the CNI arguments and posts it as JSON over HTTP to the CNI server's Unix socket (`/var/run/ovn-kubernetes/cni/ovn-cni-server.sock`):
 
-    // Send DEL request
-    request.Command = CNI_DEL
-    sendJSONRequest(conn, request)
+```go
+// go-controller/pkg/cni/cnishim.go
+func (p *Plugin) doCNI(url string, req interface{}) ([]byte, error) {
+    data, err := json.Marshal(req)
+    // ...
+    client := &http.Client{
+        Transport: &http.Transport{
+            Dial: func(_, _ string) (net.Conn, error) {
+                return net.Dial("unix", p.socketPath)
+            },
+        },
+    }
+
+    resp, err := client.Post(url, "application/json", bytes.NewReader(data))
+    // ... read the body, turn non-200 responses into CNI errors
+    return body, nil
 }
 ```
+
+The command (`DEL`) travels in the request's environment map (`CNI_COMMAND`), built by `newCNIRequest`.
 
 **Step 2.3**: CNI Server processes DEL request
 
 ```go
 // go-controller/pkg/cni/cni.go
-func (pr *PodRequest) cmdDel() error {
-    // Get OVS port name from pod annotation
-    hostVeth := pr.getHostVethName()
+func (pr *PodRequest) cmdDel(clientset *ClientSet) (*Response, error) {
+    // assume success case, return an empty Result
+    response := &Response{}
+    response.Result = &current.Result{}
+    // ...
+    pod, err := clientset.getPod(pr.PodNamespace, pr.PodName)
+    // ... a pod that is already gone is not an error
+    // ... DHCP lease release and SR-IOV/DPU specific handling
 
-    // Remove OVS port
-    pr.removeOVSPort(hostVeth)
-
-    // Delete veth pair (automatic when netns is deleted)
-    // Network namespace cleanup is handled by container runtime
-
-    return nil
+    podInterfaceInfo := &PodInterfaceInfo{
+        IsDPUHostMode:  config.IsModeDPUHost(),
+        IsSimulatedDPU: util.IsSimulatedDPU(),
+        NetdevName:     netdevName,
+    }
+    if !config.UnprivilegedMode {
+        err := podRequestInterfaceOps.UnconfigureInterface(pr, podInterfaceInfo, clientset.podLister, pod)
+        if err != nil {
+            return nil, err
+        }
+    }
+    // ... in unprivileged mode the shim calls UnconfigureInterface itself
+    return response, nil
 }
 ```
+
+`UnconfigureInterface` (`go-controller/pkg/cni/helper_linux.go`) does not read the pod annotation to find the port. The host interface name is derived from the sandbox ID (first 15 characters), or, for the primary interface when network segmentation is enabled, all OVS interfaces with `external-ids:sandbox=<sandbox ID>` are looked up and removed.
 
 ### Phase 3: OVS Port Removal
 
 **Step 3.1**: CNI Server removes port from OVS br-int
+
+`UnconfigureInterface` calls `PodRequest.deletePort` for each host interface, which runs `ovs-vsctl del-port br-int <iface>` (a missing port is not an error, DEL is idempotent). It then clears the pod's bandwidth (QoS) settings and flushes the pod's conntrack entries (`deletePodConntrack`).
 
 ```bash
 # Remove veth from bridge
@@ -135,9 +161,9 @@ ovs-vsctl list-ports br-int | grep veth1a2b3c4d
 # (no output - port removed)
 ```
 
-**Step 3.2**: veth pair is automatically deleted
+**Step 3.2**: veth pair is deleted
 
-When netns is deleted by container runtime, the veth pair is automatically cleaned up.
+After removing the OVS port, `deletePort` deletes the host-side link explicitly (`util.LinkDelete`), which destroys both ends of the veth pair. SR-IOV representor ports are only set down, not deleted. Anything left over disappears when the container runtime deletes the netns.
 
 ```bash
 # Before deletion:
@@ -197,26 +223,42 @@ ovs-ofctl dump-flows br-int | grep 0a:58:0a:80:00:05
 
 **Step 5.1**: Zone controller receives Pod deletion event
 
+The pod handler is the one started by `BaseNetworkController.WatchPods` (`go-controller/pkg/ovn/base_network_controller_pods.go`), through the retry framework. The delete path is taken when the Pod object is removed from the API server, and also when a pod reaches a completed phase (Succeeded/Failed) while the object still exists. For the default network it ends in `DefaultNetworkController.deleteLogicalPort`:
+
 ```go
-// go-controller/pkg/ovn/controller/services/pod_handler.go
-func (oc *DefaultNetworkController) WatchPods() {
-    oc.watchFactory.AddPodHandler(
-        cache.ResourceEventHandlerFuncs{
-            DeleteFunc: func(obj interface{}) {
-                pod := obj.(*corev1.Pod)
-                if pod.Spec.NodeName == oc.nodeName {
-                    oc.deletePod(pod)
-                }
-            },
-        },
-    )
+// go-controller/pkg/ovn/pods.go
+func (oc *DefaultNetworkController) deleteLogicalPort(pod *corev1.Pod, portInfo *lpInfo) (err error) {
+    podDesc := pod.Namespace + "/" + pod.Name
+    klog.Infof("Deleting pod: %s", podDesc)
+
+    if pod.Spec.HostNetwork {
+        return nil
+    }
+
+    pInfo, err := oc.deletePodLogicalPort(pod, portInfo, types.DefaultNetworkName)
+    if err != nil {
+        return err
+    }
+    // ... UDN open-port ACL cleanup; return if there was no port to delete (pInfo == nil)
+
+    canCleanup, err := oc.canCleanupPodIPResources(pod, pInfo.logicalSwitch, pInfo.ips)
+    // ... return if another pod now owns these IPs
+
+    // ... delete per-pod GR SNAT (if DisableSNATMultipleGWs) and external gateway routes
+    // ... skip release for live-migratable pods whose IPs are not managed by this zone
+
+    // Keep IPs reserved until their networking is removed, so a new owner
+    // cannot reuse them during teardown.
+    return oc.releasePodIPs(pod, types.DefaultNetworkName, pInfo)
 }
 ```
 
 **Step 5.2**: Zone controller deletes Logical Switch Port from NBDB
 
+`BaseNetworkController.deletePodLogicalPort` builds one NBDB transaction that removes the port from the namespace port group (`deletePodFromNamespace`) and deletes the LSP from the node switch (`delLSPOps`). It returns the port's switch and IPs so the caller can clean up IP-keyed state and release the addresses (Step 5.3).
+
 ```bash
-# OVN NBDB command (executed by zone controller)
+# Equivalent OVN NBDB command (the zone controller uses libovsdb, not ovn-nbctl)
 ovn-nbctl lsp-del default_nginx-pod
 
 # Verify deletion
@@ -226,31 +268,19 @@ ovn-nbctl list logical_switch_port | grep default_nginx-pod
 
 **Step 5.3**: Zone controller releases IP/MAC from allocator
 
+The release is the last step of `deleteLogicalPort`, after the LSP is gone, so the IP cannot be handed to a new pod while the old networking still exists:
+
 ```go
-// go-controller/pkg/ovn/controller/default_network_controller.go
-func (c *DefaultNetworkController) deletePod(pod *corev1.Pod) error {
-    // Parse pod annotation to get IP
-    annotation := pod.Annotations["k8s.ovn.org/pod-networks"]
-    podNet := parsePodAnnotation(annotation)
-
-    // Release IP: 10.128.0.5
-    c.ipAllocator.Release(podNet.IPAddress)
-
-    // IP is now available for new pods
-
-    // Delete LSP from NBDB
-    return c.nbClient.DeleteLogicalSwitchPort("default_nginx-pod")
+// go-controller/pkg/ovn/base_network_controller_pods.go
+func (bnc *BaseNetworkController) releasePodIPs(pod *corev1.Pod, nadKey string, pInfo *lpInfo) error {
+    if err := bnc.lsManager.ReleaseIPs(pInfo.logicalSwitch, bnc.podIPOwner(pod, nadKey), pInfo.ips); err != nil {
+        return fmt.Errorf("cannot release IPs of port %s on switch %s: %w", pInfo.name, pInfo.logicalSwitch, err)
+    }
+    return nil
 }
 ```
 
-**IP Allocator State After Release**:
-
-```go
-// IP 10.128.0.5 is now available
-allocated["10.128.0.5"] = false
-
-// Next pod creation may reuse this IP
-```
+The release is owner-aware: `ReleaseIPs` only frees addresses that are still recorded for this pod. The MAC is derived from the IP, so there is no separate MAC allocator to update. After the release, 10.128.0.5 is available again and a later pod on the same node may reuse it.
 
 ### Phase 6: Container Runtime Cleanup
 
@@ -650,3 +680,5 @@ done
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-17 | Documentation Team | Initial pod deletion workflow (Phase 4, Week 17) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

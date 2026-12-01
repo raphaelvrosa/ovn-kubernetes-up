@@ -968,3 +968,5 @@ OVN-Kubernetes NetworkPolicies provide:
 - Enforcement: At OVN Logical Switch layer (before routing)
 
 For implementation details, see [NetworkPolicy Controller documentation](../../controllers/ovn-controller/networkpolicy-controller.md).
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

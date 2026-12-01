@@ -22,8 +22,9 @@
 - **Cluster-scoped**: Created cluster-wide, selected per namespace via labels
 - **Namespace selector**: Targets specific namespaces by labels
 - **Multi-topology**: Supports Layer2, Layer3, and Localnet
-- **Multi-transport**: Geneve (default), EVPN, or NoOverlay
-- **Immutable spec**: Network configuration cannot be changed after creation
+- **Multi-transport**: Default OVN overlay (e.g. Geneve) when `transport` is omitted, or `EVPN` / `NoOverlay`
+- **Mostly immutable network spec**: Topology, transport and most of the network configuration cannot be changed after creation (see [Immutability](#immutability))
+- **Namespace label for Primary**: A namespace must carry the `k8s.ovn.org/primary-user-defined-network` label, set at namespace creation, to use a Primary network
 
 ---
 
@@ -55,9 +56,13 @@ type ClusterUserDefinedNetworkSpec struct {
     // Required: yes
     NamespaceSelector metav1.LabelSelector `json:"namespaceSelector"`
 
+    // Names of Uplink resources used for external traffic (optional)
+    // Exactly 1 item when set, immutable
+    Uplinks []string `json:"uplinks,omitempty"`
+
     // Network spec (topology, transport, configuration)
     // Required: yes
-    // **Immutable**: Cannot be changed after creation
+    // Mostly immutable (see Immutability)
     Network NetworkSpec `json:"network"`
 }
 ```
@@ -67,7 +72,8 @@ type ClusterUserDefinedNetworkSpec struct {
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `namespaceSelector` | `metav1.LabelSelector` | Yes | Selects namespaces where network is available. Pods in matching namespaces can use this network. |
-| `network` | `NetworkSpec` | Yes | Network configuration (topology, transport, subnets). **Immutable after creation**. |
+| `uplinks` | `[]string` | No | Names of `Uplink` resources used for this network's external traffic. Exactly one item when set (`MinItems=1`, `MaxItems=1`); each name is 1-253 characters matching `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`. Only for Primary Layer2/Layer3 networks and not with EVPN transport. When omitted, existing gateway behavior is preserved. **Immutable**. |
+| `network` | `NetworkSpec` | Yes | Network configuration (topology, transport, subnets). Mostly immutable after creation (see [Immutability](#immutability)). |
 
 ### NetworkSpec
 
@@ -76,25 +82,26 @@ Defines network topology and configuration.
 ```go
 type NetworkSpec struct {
     // Topology: "Layer2", "Layer3", or "Localnet"
-    // Required: yes
+    // Required: yes, immutable
     Topology NetworkTopology `json:"topology"`
 
     // Layer3 config (required if topology=Layer3)
     Layer3 *Layer3Config `json:"layer3,omitempty"`
 
-    // Layer2 config (required if topology=Layer2)
+    // Layer2 config (required if topology=Layer2), immutable
     Layer2 *Layer2Config `json:"layer2,omitempty"`
 
-    // Localnet config (required if topology=Localnet)
+    // Localnet config (required if topology=Localnet), immutable
     Localnet *LocalnetConfig `json:"localnet,omitempty"`
 
-    // Transport: "Geneve" (default), "EVPN", or "NoOverlay"
+    // Transport: "NoOverlay" or "EVPN"; omit for the default OVN overlay
+    // Immutable
     Transport TransportOption `json:"transport,omitempty"`
 
-    // NoOverlay config (if transport=NoOverlay)
+    // NoOverlay config (required if transport=NoOverlay, forbidden otherwise), immutable
     NoOverlay *NoOverlayConfig `json:"noOverlay,omitempty"`
 
-    // EVPN config (if transport=EVPN)
+    // EVPN config (required if transport=EVPN, forbidden otherwise)
     EVPN *EVPNConfig `json:"evpn,omitempty"`
 }
 ```
@@ -111,9 +118,9 @@ type NetworkSpec struct {
 
 | Transport | Description | Use Case |
 |-----------|-------------|----------|
-| `Geneve` (default) | Geneve overlay tunnels | Standard OVN-K deployments |
-| `EVPN` | EVPN with VXLAN | Integration with EVPN fabric |
-| `NoOverlay` | No encapsulation, native routing | High-performance, BGP-based |
+| *(omitted)* | Default OVN overlay (e.g. Geneve), as configured cluster-wide. There is no `Geneve` enum value: leave the field unset. | Standard OVN-K deployments |
+| `EVPN` | EVPN with VXLAN. Only for Primary Layer2 or Layer3 networks; requires `evpn`. | Integration with EVPN fabric |
+| `NoOverlay` | No encapsulation, native routing. Only for Primary Layer3 networks; requires `noOverlay` (`outboundSNAT`: `Enabled` \| `Disabled`, `routing`: `Managed` \| `Unmanaged`, both required). | High-performance, BGP-based |
 
 ### Layer3Config
 
@@ -125,12 +132,12 @@ type Layer3Config struct {
     // Required: yes
     Role NetworkRole `json:"role"`
 
-    // MTU (optional, default: 1400)
+    // MTU (optional, default: globally configured MTU, 1400; range 576-65536)
     MTU int32 `json:"mtu,omitempty"`
 
-    // Subnets (1-2 for dual-stack)
+    // Subnets (1-400; Secondary networks: at most 2, one per IP family)
     // Required: yes
-    Subnets []Layer3Subnet `json:"subnets"`
+    Subnets []Layer3Subnet `json:"subnets,omitempty"`
 
     // Join subnets (optional, Primary only)
     JoinSubnets DualStackCIDRs `json:"joinSubnets,omitempty"`
@@ -139,9 +146,9 @@ type Layer3Config struct {
 type Layer3Subnet struct {
     // Supernet CIDR (split per-node)
     // Required: yes
-    CIDR CIDR `json:"cidr"`
+    CIDR CIDR `json:"cidr,omitempty"`
 
-    // Per-node subnet size (optional, auto if omitted)
+    // Per-node subnet size (optional, 1-127, auto if omitted)
     HostSubnet int32 `json:"hostSubnet,omitempty"`
 }
 ```
@@ -156,16 +163,16 @@ type Layer2Config struct {
     // Required: yes
     Role NetworkRole `json:"role"`
 
-    // MTU (optional, default: 1400)
+    // MTU (optional, default: globally configured MTU, 1400; range 576-65536)
     MTU int32 `json:"mtu,omitempty"`
 
-    // Subnets (optional, 1-2 for dual-stack)
+    // Subnets (1-2 for dual-stack; required unless ipam.mode is Disabled)
     Subnets DualStackCIDRs `json:"subnets,omitempty"`
 
-    // Reserved subnets (optional, max 25)
+    // Reserved subnets (optional, Primary only, max 25)
     ReservedSubnets []CIDR `json:"reservedSubnets,omitempty"`
 
-    // Infrastructure subnets (optional, max 4)
+    // Infrastructure subnets (optional, Primary only, max 4)
     InfrastructureSubnets []CIDR `json:"infrastructureSubnets,omitempty"`
 
     // Default gateway IPs (optional, Primary only)
@@ -176,6 +183,9 @@ type Layer2Config struct {
 
     // IPAM config (optional)
     IPAM *IPAMConfig `json:"ipam,omitempty"`
+
+    // MAC spoof protection config (optional)
+    MACSecurity *MACSecurityConfig `json:"macSecurity,omitempty"`
 }
 ```
 
@@ -186,13 +196,13 @@ EVPN transport configuration.
 ```go
 type EVPNConfig struct {
     // VTEP resource name
-    // Required: yes
+    // Required: yes (min length 1)
     VTEP string `json:"vtep"`
 
     // MAC-VRF (Layer 2 EVPN, required for Layer2 topology)
     MACVRF *VRFConfig `json:"macVRF,omitempty"`
 
-    // IP-VRF (Layer 3 EVPN, required for Layer3 topology)
+    // IP-VRF (Layer 3 EVPN, required for Layer3 topology, optional for Layer2)
     IPVRF *VRFConfig `json:"ipVRF,omitempty"`
 }
 
@@ -201,7 +211,7 @@ type VRFConfig struct {
     // Required: yes
     VNI int32 `json:"vni"`
 
-    // Route Target (optional, auto-generated if omitted)
+    // Route Target (optional, max length 21, auto-generated if omitted)
     RouteTarget RouteTargetString `json:"routeTarget,omitempty"`
 }
 ```
@@ -209,12 +219,19 @@ type VRFConfig struct {
 **VNI (Virtual Network Identifier)**:
 - 24-bit VXLAN identifier
 - Range: 1-16,777,215
-- Must be unique cluster-wide
+- Must be unique across EVPN networks (the controller reserves VNIs per VTEP)
+- `macVRF` and `ipVRF` of the same network must use different VNIs
+
+**VRF Rules**:
+- At least one of `macVRF` or `ipVRF` must be specified
+- Layer2: `macVRF` required, `ipVRF` optional
+- Layer3: `ipVRF` required, `macVRF` forbidden
 
 **Route Target Format**:
 - `EF:OPQR` = 2-byte AS (1-65535) : local admin (4 bytes, 0-4294967295)
 - `GHJK:MN` = 4-byte AS (65536-4294967295) : local admin (2 bytes, 0-65535)
 - `A.B.C.D:MN` = IPv4 address : local admin (2 bytes, 0-65535)
+- `*:OPQR` / `*:MN` = wildcard AS, for import matching
 - Auto-generated as `<AS>:<VNI>` if omitted
 
 ### ClusterUserDefinedNetworkStatus
@@ -225,12 +242,23 @@ Reports observed state (read-only).
 type ClusterUserDefinedNetworkStatus struct {
     // Status conditions
     Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+    // Name of the Linux VRF device created for this network on the nodes
+    // (populated for primary networks, max length 15)
+    VRFName *string `json:"vrfName,omitempty"`
 }
 ```
 
 **Condition Types**:
-- `NetworkReady`: Network successfully created and available
-- `NetworkFailed`: Network creation failed
+
+| Type | Status | Reason | Meaning |
+|------|--------|--------|---------|
+| `NetworkCreated` | `True` | `NetworkAttachmentDefinitionCreated` | NetworkAttachmentDefinitions were created in the selected namespaces (listed in the message). |
+| `NetworkCreated` | `False` | `NetworkAttachmentDefinitionDeleted`, `NetworkAttachmentDefinitionSyncError`, `SyncError` | NADs are being deleted or reconciliation failed; the message carries the details. |
+| `TransportAccepted` | `True` | `EVPNTransportAccepted`, `NoOverlayTransportAccepted` | Set for networks with `transport` `EVPN` or `NoOverlay` once the transport prerequisites are met. |
+| `TransportAccepted` | `False` | `VTEPNotFound`, `VTEPNotAccepted`, `EVPNConfigError`, `EVPNRouteAdvertisementsIsMissing`, `EVPNRouteAdvertisementsNotAccepted`, `NoOverlayRouteAdvertisementsIsMissing`, `NoOverlayRouteAdvertisementsNotAccepted`, `RouteAdvertisementsNotEnabled` | A transport prerequisite is missing or not accepted. |
+| `NetworkAllocationSucceeded` | `True` / `False` | `NetworkAllocationSucceeded` / `InternalError` | Whether network allocation succeeded for all synced nodes. |
+| `NodesSelected` | `True` / `False` | `DynamicAllocation` | Reported when dynamic UDN node allocation is enabled: whether any node currently has the network rendered. |
 
 ---
 
@@ -260,7 +288,7 @@ spec:
 ```
 
 **Expected Behavior**:
-- Namespaces with label `network: backend` get this network as primary
+- Namespaces with label `network: backend` get this network as primary (they also need the `k8s.ovn.org/primary-user-defined-network` label, set at namespace creation)
 - All pods in matching namespaces automatically attached
 - Node 1 pods: `10.100.0.0/24`
 - Node 2 pods: `10.100.1.0/24`
@@ -343,7 +371,8 @@ spec:
 - Layer 2 network using EVPN/VXLAN instead of Geneve
 - MAC-VRF VNI: 1000 (Layer 2 EVPN)
 - IP-VRF VNI: 1001 (Layer 3 EVPN routing)
-- Advertised to external EVPN fabric via FRR/BGP
+- Advertised to external EVPN fabric via FRR/BGP (requires a `RouteAdvertisements` selecting this CUDN; see `TransportAccepted`)
+- The referenced VTEP must exist, be accepted and be IPv4-only
 - Finance pods can communicate with external EVPN networks
 
 **Use Case**: Integration with existing EVPN datacenter fabric.
@@ -385,9 +414,9 @@ spec:
 
 ---
 
-### Example 5: Secondary Network for GPU Workloads
+### Example 5: No-Overlay Network for GPU Workloads
 
-**Scenario**: High-performance secondary network for GPU communication.
+**Scenario**: High-performance network without encapsulation for GPU communication. `NoOverlay` transport is only supported for Primary Layer3 networks.
 
 ```yaml
 apiVersion: k8s.ovn.org/v1
@@ -404,21 +433,21 @@ spec:
     transport: NoOverlay  # No encapsulation overhead
 
     layer3:
-      role: Secondary
+      role: Primary
       subnets:
-      - cidr: "100.64.0.0/16"
+      - cidr: "10.210.0.0/16"
         hostSubnet: 24
 
     noOverlay:
-      outboundSNAT: Disabled  # Direct routing
-      routing: Managed         # OVN-K manages routing
+      outboundSNAT: Disabled  # Pod IPs are not SNATed on egress
+      routing: Managed         # OVN-K manages the BGP routing
 ```
 
 **Expected Behavior**:
 - No encapsulation overhead (native routing)
-- Pods require annotation: `k8s.v1.cni.cncf.io/networks: gpu-rdma-network`
-- High performance for GPU-to-GPU communication
-- BGP advertises routes to network fabric
+- All pods in the selected namespaces use the network as their primary network
+- Pod subnets are exchanged over BGP; the `TransportAccepted` condition stays `False` until an accepted `RouteAdvertisements` advertises the network
+- Requires the route advertisements and no-overlay features to be enabled in the cluster
 
 **Use Case**: Machine learning workloads requiring low-latency GPU interconnect.
 
@@ -530,7 +559,7 @@ network:
   topology: Layer3
   layer2:  # Wrong config for topology
     role: Primary
-# Error: spec.layer3 is required when topology is Layer3
+# Error: spec.layer3 is required when topology is Layer3 and forbidden otherwise
 ```
 
 ### Transport and Topology Compatibility
@@ -589,12 +618,22 @@ network:
 
 ### Immutability
 
+Immutability is enforced per field by CEL rules:
+
+| Field | Rule |
+|-------|------|
+| `spec.namespaceSelector` | Mutable |
+| `spec.uplinks` | Immutable |
+| `spec.network.topology`, `spec.network.transport` | Immutable |
+| `spec.network.layer2`, `spec.network.localnet`, `spec.network.noOverlay` | Immutable (whole section) |
+| `spec.network.layer3.role`, `.mtu`, `.joinSubnets` | Immutable |
+| `spec.network.layer3.subnets` | Primary: subnets can be appended; existing subnets cannot be removed and their `hostSubnet` cannot change. Secondary: immutable. |
+
 ```yaml
-# After creation, network spec CANNOT be changed
-# ❌ Invalid: Attempt to modify network spec
+# ❌ Invalid: Attempt to modify an immutable field
 kubectl edit cudn shared-network
-# Change subnets: ["10.1.0.0/16"] to ["10.2.0.0/16"]
-# Error: Network spec is immutable
+# Change layer2 subnets: ["10.1.0.0/16"] to ["10.2.0.0/16"]
+# Error: Layer2 is immutable
 ```
 
 **Workaround**: Delete and recreate ClusterUserDefinedNetwork.
@@ -621,7 +660,7 @@ kubectl get pod <pod> -n <namespace> -o jsonpath='{.metadata.annotations}'
 ```
 
 **Fix**:
-- For Primary networks: Verify namespace labels match `namespaceSelector`
+- For Primary networks: Verify namespace labels match `namespaceSelector` and that the namespace was created with the `k8s.ovn.org/primary-user-defined-network` label
 - For Secondary networks: Add annotation to pod:
   ```yaml
   metadata:
@@ -666,11 +705,10 @@ network:
 
 ### Issue 3: VNI Conflict
 
-**Symptom**: CUDN creation fails with VNI error.
+**Symptom**: CUDN is created but its status conditions report an error about a VNI already used by another network on the same VTEP.
 
-**Error**:
-```
-Error: VNI 100 already in use by another EVPN network
+```bash
+kubectl get cudn <name> -o jsonpath='{.status.conditions}'
 ```
 
 **Debug**:
@@ -680,7 +718,7 @@ Error: VNI 100 already in use by another EVPN network
 kubectl get cudn -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.network.evpn.macVRF.vni}{"\t"}{.spec.network.evpn.ipVRF.vni}{"\n"}{end}'
 ```
 
-**Fix**: Use unique VNI values cluster-wide.
+**Fix**: Use unique VNI values across EVPN networks.
 
 ---
 
@@ -688,22 +726,24 @@ kubectl get cudn -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.netw
 
 **Symptom**: CUDN update rejected.
 
-**Error**:
+**Error** (examples):
 ```
-Error: Network spec is immutable
+Error: Topology is immutable
+Error: Layer2 is immutable
+Error: Transport is immutable
 ```
 
 **Workaround**:
 
 ```bash
-# Delete existing CUDN (disrupts existing pods!)
+# Delete existing CUDN (deletion completes only once no pods use the network)
 kubectl delete cudn <name>
 
 # Create new CUDN with updated spec
 kubectl apply -f updated-cudn.yaml
 ```
 
-**Warning**: Deleting CUDN disrupts all pods using the network. Plan maintenance window.
+**Warning**: Replacing a CUDN requires removing the pods that use the network. Plan maintenance window.
 
 ---
 
@@ -715,15 +755,16 @@ kubectl apply -f updated-cudn.yaml
 
 ```bash
 # Check BGP routes
-kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp summary"
+kubectl exec -n frr-k8s-system frr-k8s-daemon-<pod> -c frr -- vtysh -c "show bgp summary"
 
 # Check pod IPs are advertised
-kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp neighbor <peer> advertised-routes"
+kubectl exec -n frr-k8s-system frr-k8s-daemon-<pod> -c frr -- vtysh -c "show bgp neighbor <peer> advertised-routes"
 ```
 
 **Fix**:
-- Verify `noOverlay.routing: Managed` is set
-- Check RouteAdvertisements CR is configured
+- Check the `TransportAccepted` condition of the CUDN
+- Check a RouteAdvertisements CR selects the CUDN, advertises `PodNetwork` and is accepted
+- With `noOverlay.routing: Unmanaged`, verify your own FRRConfiguration exchanges the pod subnets
 - Verify BGP session established
 
 ---
@@ -792,10 +833,10 @@ metadata:
 
 ```yaml
 # ✅ Good: Plan network spec carefully before creation
-# Network spec CANNOT be changed after creation
+# Topology, transport and most network fields CANNOT be changed after creation
 ```
 
-**Why**: Changing CUDN requires deletion and recreation, disrupting all pods.
+**Why**: Changing them requires deleting and recreating the CUDN, disrupting all pods.
 
 ---
 
@@ -820,7 +861,9 @@ metadata:
 | **Sharing** | Multiple namespaces | Single namespace |
 | **Selection** | Label selector | N/A (created in namespace) |
 | **Use case** | Shared networks (multi-tenant, infrastructure) | Isolated per-namespace networks |
-| **Immutability** | Network spec immutable | Network spec immutable |
+| **Topologies** | Layer2, Layer3, Localnet | Layer2, Layer3 |
+| **Transport (EVPN / NoOverlay)** | Supported | Not supported |
+| **Immutability** | Network spec mostly immutable | Spec mostly immutable |
 
 **When to Use CUDN**:
 - Need to share network across multiple namespaces
@@ -858,3 +901,5 @@ metadata:
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial ClusterUserDefinedNetwork API reference (Phase 5, Week 21) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

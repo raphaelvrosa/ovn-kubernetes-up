@@ -636,3 +636,5 @@ kubectl logs -n ovn-kubernetes ovnkube-node-node2 -c ovnkube-controller | grep E
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | Documentation Team | Initial EgressIP traffic flow (Phase 4, Week 19) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

@@ -8,7 +8,7 @@
 
 ## Overview
 
-**IPAM (IP Address Management)** in OVN-Kubernetes is responsible for allocating unique IP addresses and MAC addresses to pods. In Interconnect Mode, IPAM is distributed - each zone controller manages its own subnet allocation.
+**IPAM (IP Address Management)** in OVN-Kubernetes is responsible for allocating unique IP addresses and MAC addresses to pods. In Interconnect Mode, IPAM is distributed - the cluster manager allocates a subnet to each node, and each zone controller allocates pod IPs from the subnets of its own nodes.
 
 **Key Concepts**:
 - **Cluster Network**: Overall pod network CIDR (e.g., `10.128.0.0/14`)
@@ -64,25 +64,50 @@
 
 **Step 1.1**: Cluster manager watches Node creation
 
-When a node joins the cluster, the cluster manager allocates a subnet from the cluster network.
+When a node joins the cluster, the cluster manager allocates a subnet from the cluster network. The network cluster controller (`go-controller/pkg/clustermanager/network_cluster_controller.go`, `networkClusterController.ReconcileNode`) hands node add/update events to its `NodeAllocator`:
 
 ```go
-// go-controller/pkg/clustermanager/network_cluster_controller.go
-func (c *NetworkClusterController) allocateNodeSubnet(node *corev1.Node) error {
-    // Allocate /24 subnet from cluster network
-    subnet, err := c.allocator.AllocateSubnet(node.Name, clusterNetwork)
+// go-controller/pkg/clustermanager/node/node_allocator.go
+func (na *NodeAllocator) HandleAddUpdateNodeEvent(ctx context.Context, node *corev1.Node) error {
+    defer na.recordSubnetUsage()
 
-    // Example: clusterNetwork = 10.128.0.0/14
-    // Allocates: 10.128.0.0/24 for node1
+    if util.NoHostSubnet(node) {
+        // ... hybrid overlay handling, no OVN host subnet is allocated
+        return nil
+    }
 
-    // Annotate node with allocated subnet
-    node.Annotations["k8s.ovn.org/node-subnets"] = `{
-        "default": ["10.128.0.0/24"]
-    }`
-
-    return c.kube.CoreV1().Nodes().Update(ctx, node, metav1.UpdateOptions{})
+    return na.syncNodeNetworkAnnotations(ctx, node)
 }
 ```
+
+`syncNodeNetworkAnnotations` parses the node's existing `k8s.ovn.org/node-subnets` annotation and calls `allocateNodeSubnets`, then writes the result back with `updateNodeNetworkAnnotationsWithRetry`:
+
+```go
+// allocateNodeSubnets either validates existing node subnets against the allocators
+// ranges, or allocates new subnets if the node doesn't have any yet, or returns an error
+func (na *NodeAllocator) allocateNodeSubnets(allocator SubnetAllocator, nodeName string, existingSubnets []*net.IPNet, ipv4Mode, ipv6Mode bool) ([]*net.IPNet, []*net.IPNet, error) {
+    allocatedSubnets := []*net.IPNet{}
+
+    // OVN can work in single-stack or dual-stack only.
+    expectedHostSubnets := 1
+    // if dual-stack mode we expect one subnet per each IP family
+    if ipv4Mode && ipv6Mode {
+        expectedHostSubnets = 2
+    }
+
+    // ... mark valid existing subnets as allocated, release the others
+
+    // Node has enough valid subnets already allocated
+    if len(existingSubnets) == expectedHostSubnets {
+        return existingSubnets, allocatedSubnets, nil
+    }
+
+    // ... allocate one subnet for each missing IP family,
+    //     releasing what was allocated if anything fails
+}
+```
+
+Example: with `clusterNetwork = 10.128.0.0/14` and a host subnet length of 24, node1 gets `10.128.0.0/24`.
 
 **Node Annotation After Subnet Allocation**:
 
@@ -96,61 +121,51 @@ annotations:
     }
 ```
 
-**Cluster Manager Allocator State**:
-
-```bash
-# View allocated subnets (cluster manager logs)
-kubectl logs -n ovn-kubernetes ovnkube-cluster-manager-<id> | grep "allocated subnet"
-
-# Example output:
-# allocated subnet 10.128.0.0/24 to node node1
-# allocated subnet 10.128.1.0/24 to node node2
-# allocated subnet 10.128.2.0/24 to node node3
-```
-
 ### Phase 2: Zone Controller Initialization
 
 **Step 2.1**: Zone controller reads node subnet
 
-On startup, the zone controller reads its node's subnet annotation.
+When the zone controller (ovnkube-controller) processes its node, it parses the node subnet annotation and creates the node's logical switch. At the end of `BaseNetworkController.createNodeLogicalSwitch` (`go-controller/pkg/ovn/base_network_controller.go`) the switch and its subnets are registered with the logical switch manager, which owns the per-switch IP allocators:
 
 ```go
-// go-controller/pkg/ovn/controller/default_network_controller.go
-func (c *DefaultNetworkController) initNodeSubnet() error {
-    node, err := c.kube.CoreV1().Nodes().Get(ctx, c.nodeName, metav1.GetOptions{})
+// go-controller/pkg/ovn/logical_switch_manager/logical_switch_manager.go
+// AddOrUpdateSwitch adds/updates a switch to the logical switch manager for subnet
+// and IPAM management, restoring initial allocations with their owners atomically.
+func (manager *LogicalSwitchManager) AddOrUpdateSwitch(switchName string, hostSubnets []*net.IPNet, reservedSubnets []*net.IPNet,
+    initialAllocations map[string][]*net.IPNet, excludeSubnets ...*net.IPNet,
+) error {
+    if manager.reserveIPs {
+        for _, hostSubnet := range hostSubnets {
+            gwIP, _ := util.MatchFirstIPNetFamily(knet.IsIPv6CIDR(hostSubnet), manager.gatewayIPs)
+            if gwIP == nil {
+                gwIP = util.GetNodeGatewayIfAddr(hostSubnet)
+            }
 
-    // Parse node subnet annotation
-    subnetAnnotation := node.Annotations["k8s.ovn.org/node-subnets"]
-    subnets := parseSubnetAnnotation(subnetAnnotation)
+            mgmtIP, _ := util.MatchFirstIPNetFamily(knet.IsIPv6CIDR(hostSubnet), manager.mgmtIPs)
+            if mgmtIP == nil {
+                mgmtIP = util.GetNodeManagementIfAddr(hostSubnet)
+            }
 
-    // subnets["default"] = ["10.128.0.0/24"]
-
-    // Initialize IP allocator with node subnet
-    c.ipAllocator = NewIPAllocator(subnets["default"][0])
-
-    return nil
+            // ... add gwIP and mgmtIP to excludeSubnets
+        }
+    }
+    return manager.allocator.AddOrUpdateSubnet(subnet.SubnetConfig{
+        Name:               switchName,
+        Subnets:            hostSubnets,
+        ReservedSubnets:    reservedSubnets,
+        ExcludeSubnets:     excludeSubnets,
+        InitialAllocations: initialAllocations,
+    })
 }
 ```
 
 **Step 2.2**: Reserve cluster router IP
 
-The first IP in the subnet is reserved for the OVN cluster router.
-
-```go
-// Reserve .1 for cluster router
-// 10.128.0.0/24 → gateway IP = 10.128.0.1
-c.ipAllocator.Reserve("10.128.0.1", "cluster-router")
-```
+The first IP in the subnet is the node switch gateway (cluster router port) address. `util.GetNodeGatewayIfAddr` returns the ".1" address (10.128.0.0/24 → 10.128.0.1) and `AddOrUpdateSwitch` excludes it from allocation.
 
 **Step 2.3**: Reserve management port IP
 
-The second IP is typically used for the ovn-k8s-mp0 management port.
-
-```go
-// Reserve .2 for management port
-// 10.128.0.0/24 → management port = 10.128.0.2
-c.ipAllocator.Reserve("10.128.0.2", "ovn-k8s-mp0")
-```
+The second IP is used for the ovn-k8s-mp0 management port. `util.GetNodeManagementIfAddr` returns the ".2" address (10.128.0.0/24 → 10.128.0.2), which is excluded in the same way.
 
 **Available IP Range**:
 
@@ -170,83 +185,92 @@ Available for Pods: 10.128.0.3 - 10.128.0.254 (252 IPs)
 
 **Step 3.1**: Zone controller watches Pod creation
 
-```go
-// go-controller/pkg/ovn/controller/services/pod_handler.go
-func (c *Controller) WatchPods() {
-    c.watchFactory.AddPodHandler(
-        cache.ResourceEventHandlerFuncs{
-            AddFunc: func(obj interface{}) {
-                pod := obj.(*corev1.Pod)
-                if pod.Spec.NodeName == c.nodeName {
-                    c.addPod(pod)
-                }
-            },
-        },
-    )
-}
-```
+Pods are watched by the network controller itself (`BaseNetworkController.WatchPods` in `go-controller/pkg/ovn/base_network_controller_pods.go`), through the retry framework. For a pod scheduled on a node of this zone, the add path reaches `addLogicalPortToNetwork`, which calls `allocatePodAnnotation` for the default network.
 
 **Step 3.2**: Allocate IP address
 
+If the pod has no usable `k8s.ovn.org/pod-networks` annotation yet and no existing LSP addresses to reuse, `allocatePodAnnotation` calls `assignPodAddresses`:
+
 ```go
-// go-controller/pkg/allocator/ip/allocator.go
-func (c *DefaultNetworkController) allocateIPAddress(pod *corev1.Pod) (net.IP, error) {
-    // Get next available IP from subnet
-    ip, err := c.ipAllocator.AllocateNext()
+// go-controller/pkg/ovn/base_network_controller_pods.go
+func (bnc *BaseNetworkController) assignPodAddresses(switchName, owner string) (net.HardwareAddr, []*net.IPNet, error) {
+    var (
+        podMAC   net.HardwareAddr
+        podCIDRs []*net.IPNet
+        err      error
+    )
 
-    // Example: returns 10.128.0.5
-
-    // Mark as allocated
-    c.ipAllocator.MarkAllocated(ip, pod.UID)
-
-    return ip, nil
+    if !bnc.doesNetworkRequireIPAM() {
+        // ... layer2 topology without subnet: only a random MAC is generated
+    }
+    podCIDRs, err = bnc.lsManager.AllocateNextIPs(switchName, owner)
+    if err != nil {
+        return nil, nil, err
+    }
+    if len(podCIDRs) > 0 {
+        podMAC = util.IPAddrToHWAddr(podCIDRs[0].IP)
+    }
+    return podMAC, podCIDRs, nil
 }
 ```
 
 **IP Allocator Logic**:
 
+`LogicalSwitchManager.AllocateNextIPs` delegates to the subnet allocator, which keeps one IPAM instance per subnet of the switch and records the owner of every allocated address:
+
 ```go
-// Simplified IP allocator
-type IPAllocator struct {
-    subnet     *net.IPNet
-    allocated  map[string]bool  // IP → allocated?
-    reserved   map[string]string  // IP → reason
-}
+// go-controller/pkg/allocator/ip/subnet/allocator.go
+func (allocator *allocator) AllocateNextIPs(name, owner string) ([]*net.IPNet, error) {
+    allocator.Lock()
+    defer allocator.Unlock()
+    var ipnets []*net.IPNet
+    var ip net.IP
+    var err error
+    subnetInfo, ok := allocator.cache[name]
+    // ... fail if the switch is unknown or has no IPAM
+    // ... on error, release the IPs allocated so far
 
-func (a *IPAllocator) AllocateNext() (net.IP, error) {
-    // Iterate through subnet IPs
-    for ip := a.subnet.IP.Mask(a.subnet.Mask); a.subnet.Contains(ip); ip = nextIP(ip) {
-        ipStr := ip.String()
-
-        // Skip reserved and allocated
-        if a.reserved[ipStr] != "" || a.allocated[ipStr] {
-            continue
+    for idx, ipam := range subnetInfo.ipams {
+        ip, err = ipam.AllocateNext()
+        if err != nil {
+            if errors.Is(err, ipallocator.ErrFull) {
+                err = fmt.Errorf("failed to allocate new IPs for %s: %w", name, ipallocator.ErrFull)
+            }
+            return nil, err
         }
-
-        // Found available IP
-        a.allocated[ipStr] = true
-        return ip, nil
+        ipnet := &net.IPNet{
+            IP:   ip,
+            Mask: subnetInfo.subnets[idx].Mask,
+        }
+        ipnets = append(ipnets, ipnet)
     }
-
-    return nil, fmt.Errorf("no available IPs in subnet")
+    for _, ip := range ipnets {
+        subnetInfo.owners[ip.IP.String()] = owner
+    }
+    return ipnets, nil
 }
 ```
 
+One IP is returned per subnet of the switch, so a dual-stack pod gets one IPv4 and one IPv6 address in a single call.
+
 **Step 3.3**: Generate MAC address
 
-MAC addresses are deterministically derived from IP addresses using OUI `0a:58`.
+MAC addresses are deterministically derived from the pod's first IP address using the prefix `0a:58`.
 
 ```go
 // go-controller/pkg/util/net.go
+// IPAddrToHWAddr takes the four octets of IPv4 address (aa.bb.cc.dd, for example) and uses them in creating
+// a MAC address (0A:58:AA:BB:CC:DD).  For IPv6, create a hash from the IPv6 string and use that for MAC Address.
 func IPAddrToHWAddr(ip net.IP) net.HardwareAddr {
-    // OUI for OVN-Kubernetes: 0a:58
-    // Last 4 bytes: IP address in hex
+    // Ensure that for IPv4, we are always working with the IP in 4-byte form.
+    ip4 := ip.To4()
+    if ip4 != nil {
+        // safe to use private MAC prefix: 0A:58
+        return net.HardwareAddr{0x0A, 0x58, ip4[0], ip4[1], ip4[2], ip4[3]}
+    }
 
-    // Example: 10.128.0.5
-    // IP bytes: 0x0a, 0x80, 0x00, 0x05
-    // MAC: 0a:58:0a:80:00:05
-
-    return net.HardwareAddr{0x0a, 0x58, ip[0], ip[1], ip[2], ip[3]}
+    hash := sha256.Sum256([]byte(ip.String()))
+    return net.HardwareAddr{0x0A, 0x58, hash[0], hash[1], hash[2], hash[3]}
 }
 ```
 
@@ -261,25 +285,7 @@ func IPAddrToHWAddr(ip net.IP) net.HardwareAddr {
 
 **Step 3.4**: Annotate Pod with network info
 
-```go
-func (c *DefaultNetworkController) annotatePod(pod *corev1.Pod, ip net.IP, mac net.HardwareAddr) error {
-    annotation := &PodAnnotation{
-        Default: NetworkInfo{
-            IPAddresses: []string{fmt.Sprintf("%s/24", ip.String())},
-            MACAddress:  mac.String(),
-            GatewayIPs:  []string{"10.128.0.1"},
-            IPAddress:   ip.String(),
-            GatewayIP:   "10.128.0.1",
-        },
-    }
-
-    annotationJSON, _ := json.Marshal(annotation)
-
-    pod.Annotations["k8s.ovn.org/pod-networks"] = string(annotationJSON)
-
-    return c.kube.CoreV1().Pods(pod.Namespace).Update(ctx, pod, metav1.UpdateOptions{})
-}
-```
+Still inside `allocatePodAnnotation`, the controller fills a `util.PodAnnotation` (IPs, MAC, gateways, routes, role) and writes it to the pod with `updatePodAnnotationWithRetry`, which wraps `util.UpdatePodAnnotationWithRetry`. If the update fails, the IPs allocated in this attempt are released again.
 
 **Pod Annotation Result**:
 
@@ -291,7 +297,7 @@ annotations:
         "ip_addresses": ["10.128.0.5/24"],
         "mac_address": "0a:58:0a:80:00:05",
         "gateway_ips": ["10.128.0.1"],
-        "ip_address": "10.128.0.5",
+        "ip_address": "10.128.0.5/24",
         "gateway_ip": "10.128.0.1"
       }
     }
@@ -318,11 +324,11 @@ sequenceDiagram
     Node-->>Zone Controller: Subnet: 10.128.0.0/24
 
     Zone Controller->>IP Allocator: Initialize with subnet
-    IP Allocator->>IP Allocator: Reserve 10.128.0.1 (gateway)
-    IP Allocator->>IP Allocator: Reserve 10.128.0.2 (mgmt port)
+    IP Allocator->>IP Allocator: Exclude 10.128.0.1 (gateway)
+    IP Allocator->>IP Allocator: Exclude 10.128.0.2 (mgmt port)
 
     Pod->>Zone Controller: Pod created (Watch event)
-    Zone Controller->>IP Allocator: AllocateNext()
+    Zone Controller->>IP Allocator: AllocateNextIPs(switch, owner)
     IP Allocator-->>Zone Controller: IP: 10.128.0.5
 
     Zone Controller->>Zone Controller: Generate MAC from IP
@@ -366,12 +372,9 @@ nginx-pod   1/1     Running   0          1m    10.128.0.5    node1
 ### Check IP Allocator State
 
 ```bash
-# View zone controller logs for allocations
-kubectl logs -n ovn-kubernetes ovnkube-node-<node1> -c ovnkube-controller | grep "allocated IP"
-
-# Example output:
-# allocated IP 10.128.0.5 to pod default/nginx-pod
-# allocated IP 10.128.0.6 to pod default/redis-pod
+# The allocator state is in memory only; the persisted result is the pod annotation.
+# At log level 5 the zone controller logs each pod add:
+kubectl logs -n ovn-kubernetes ovnkube-node-<node1> -c ovnkube-controller | grep "addLogicalPort took"
 ```
 
 ### Verify MAC Address Derivation
@@ -397,7 +400,7 @@ If a node's /24 subnet is exhausted (>252 pods):
 # Zone controller logs will show:
 kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller
 
-# Error: no available IPs in subnet 10.128.0.0/24
+# Error contains: failed to allocate new IPs for node1: <allocator full error>
 ```
 
 **Solutions**:
@@ -407,18 +410,7 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller
 
 ### Multiple Subnets Per Node
 
-Nodes can have multiple subnets for high pod density:
-
-```yaml
-annotations:
-  k8s.ovn.org/node-subnets: |
-    {
-      "default": [
-        "10.128.0.0/24",
-        "10.128.1.0/24"
-      ]
-    }
-```
+A node gets exactly one subnet per IP family (`allocateNodeSubnets` expects one subnet in single-stack and two in dual-stack). A second subnet of the same family is not allocated for pod density; extra or invalid subnets found in the annotation are released.
 
 ---
 
@@ -563,3 +555,5 @@ kubectl exec <pod> -- ip link show eth0
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-17 | Documentation Team | Initial IPAM flow documentation (Phase 4, Week 17) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

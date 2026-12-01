@@ -79,7 +79,7 @@ spec:
 apiVersion: k8s.ovn.org/v1
 kind: EgressQoS
 metadata:
-  name: critical-app-qos
+  name: default  # EgressQoS must be named "default" (one per namespace)
   namespace: production
 spec:
   egress:

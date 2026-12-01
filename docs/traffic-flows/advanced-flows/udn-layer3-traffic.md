@@ -494,3 +494,5 @@ ovn-nbctl get logical_switch tenant-a-network_<node> other_config:subnet
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-05-05 | Documentation Team | Layer3 UDN traffic flow documentation |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

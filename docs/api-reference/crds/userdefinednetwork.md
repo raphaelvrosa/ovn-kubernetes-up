@@ -3,13 +3,13 @@
 > **API Version**: `k8s.ovn.org/v1`
 > **Kind**: `UserDefinedNetwork`
 > **Scope**: Namespaced
-> **Short Name**: None
+> **Short Name**: `udn`
 
 ---
 
 ## Overview
 
-`UserDefinedNetwork` is a namespaced Custom Resource Definition (CRD) that allows users to create secondary networks for pods within a namespace. These networks provide network isolation, custom subnets, and independent routing from the default cluster network, enabling multi-tenancy and advanced networking scenarios.
+`UserDefinedNetwork` is a namespaced Custom Resource Definition (CRD) that allows users to create primary or secondary networks for pods within a namespace. These networks provide network isolation, custom subnets, and independent routing from the default cluster network, enabling multi-tenancy and advanced networking scenarios.
 
 **Use Cases**:
 - Multi-tenancy with network isolation between tenants
@@ -19,8 +19,9 @@
 - Migration from legacy networks with specific subnet requirements
 
 **Key Characteristics**:
-- **Namespace-scoped**: Each namespace can have its own UDN
-- **Dual interfaces**: Pods get both default (eth0) and UDN (net1) interfaces
+- **Namespace-scoped**: Each namespace can have its own UDN (at most one Primary UDN per namespace)
+- **Dual interfaces**: With a Primary UDN, pods keep `eth0` on the default network (used only for kubelet health checks) and get `ovn-udn1` as their primary interface; Secondary UDNs are attached as additional interfaces (`net1`, ...)
+- **Namespace label for Primary**: A namespace must carry the `k8s.ovn.org/primary-user-defined-network` label, set at namespace creation, to host a Primary UDN
 - **Network isolation**: UDNs isolated from each other and default network
 - **Per-UDN topology**: Dedicated OVN switches, routers, gateway routers
 - **Primary or Secondary**: Primary auto-assigned to all pods, Secondary requires annotation
@@ -36,7 +37,8 @@ type UserDefinedNetwork struct {
     metav1.TypeMeta   `json:",inline"`
     metav1.ObjectMeta `json:"metadata,omitempty"`
 
-    // Specification of the desired UDN (immutable after creation)
+    // Specification of the desired UDN (mostly immutable after creation)
+    // Required: yes
     Spec UserDefinedNetworkSpec `json:"spec"`
 
     // Observed status (read-only)
@@ -44,7 +46,7 @@ type UserDefinedNetwork struct {
 }
 ```
 
-**Important**: `spec` is **immutable** after creation. To change configuration, delete and recreate the UDN.
+**Important**: Most of `spec` is **immutable** after creation, enforced by CEL rules in the CRD: `topology`, the whole `layer2` section, and `layer3.role`, `layer3.mtu` and `layer3.joinSubnets`. The exception is `layer3.subnets` on a Primary network: subnets can be appended, but existing ones cannot be removed and their `hostSubnet` cannot change. To change anything else, delete and recreate the UDN.
 
 ### UserDefinedNetworkSpec
 
@@ -68,9 +70,9 @@ type UserDefinedNetworkSpec struct {
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `topology` | `string` | Yes | Network topology: `"Layer3"` (routed, most common) or `"Layer2"` (switched, flat L2). |
+| `topology` | `NetworkTopology` (string) | Yes | Network topology: `"Layer3"` (routed, one subnet per node) or `"Layer2"` (one logical switch shared by all nodes). Enum `Layer2` \| `Layer3`. **Immutable**. |
 | `layer3` | `Layer3Config` | Conditional | Required when `topology` is `"Layer3"`. Forbidden otherwise. |
-| `layer2` | `Layer2Config` | Conditional | Required when `topology` is `"Layer2"`. Forbidden otherwise. |
+| `layer2` | `Layer2Config` | Conditional | Required when `topology` is `"Layer2"`. Forbidden otherwise. **Immutable**. |
 
 ### Layer3Config
 
@@ -79,25 +81,25 @@ Configuration for Layer3 (routed) topology.
 ```go
 type Layer3Config struct {
     // Network role: "Primary" or "Secondary"
-    // Required: yes
+    // Required: yes, immutable
     Role NetworkRole `json:"role"`
 
-    // MTU for the network (default: 1400)
-    // Range: 576-65536
+    // MTU for the network (default: globally configured MTU, 1400)
+    // Range: 576-65536, immutable
     MTU int32 `json:"mtu,omitempty"`
 
-    // Pod subnets (1-2 for dual-stack)
+    // Pod subnets (1-400; Secondary networks: at most 2, one per IP family)
     // Required: yes
-    Subnets []Layer3Subnet `json:"subnets"`
+    Subnets []Layer3Subnet `json:"subnets,omitempty"`
 
-    // Join subnets for OVN topology (Primary only)
-    JoinSubnets []string `json:"joinSubnets,omitempty"`
+    // Join subnets for OVN topology (Primary only, immutable)
+    JoinSubnets DualStackCIDRs `json:"joinSubnets,omitempty"`
 }
 
 type Layer3Subnet struct {
     // CIDR for the subnet (e.g., "172.16.0.0/16")
     // Required: yes
-    CIDR string `json:"cidr"`
+    CIDR CIDR `json:"cidr,omitempty"`
 
     // Host subnet size (subnet assigned to each node)
     // Range: 1-127
@@ -109,12 +111,12 @@ type Layer3Subnet struct {
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `role` | `string` | Yes | `"Primary"` (auto-assigned to all pods in namespace) or `"Secondary"` (requires `k8s.v1.cni.cncf.io/networks` annotation). |
-| `mtu` | `int32` | No | Maximum Transmission Unit. Default: 1400. Min: 576, Max: 65536. For IPv6, min: 1280. |
-| `subnets` | `[]Layer3Subnet` | Yes | Pod network subnets. 1 for single-stack, 2 for dual-stack (one per IP family). |
-| `subnets[].cidr` | `string` | Yes | CIDR range (e.g., `"172.16.0.0/16"`). Split across nodes. |
-| `subnets[].hostSubnet` | `int32` | No | Subnet prefix length per node (e.g., 24 for /24 per node). Auto-assigned if omitted. |
-| `joinSubnets` | `[]string` | No | OVN internal join subnets (Primary only). Auto-assigned if omitted. Advanced use only. |
+| `role` | `NetworkRole` (string) | Yes | `"Primary"` (auto-assigned to all pods in namespace) or `"Secondary"` (requires `k8s.v1.cni.cncf.io/networks` annotation). **Immutable**. |
+| `mtu` | `int32` | No | Maximum Transmission Unit. Default: the globally configured MTU (1400). Min: 576, Max: 65536. With an IPv6 subnet, min: 1280. **Immutable**. |
+| `subnets` | `[]Layer3Subnet` | Yes | Pod network subnets, 1-400 entries. Each IP family can have multiple subnets; subnets must not overlap, contain each other or repeat, and subnets of the same IP family must use the same `hostSubnet`. Secondary networks may define at most 2 subnets (one per IP family) and cannot change them. On Primary networks subnets can be appended later; existing subnets cannot be removed. |
+| `subnets[].cidr` | `CIDR` (string) | Yes | CIDR range (e.g., `"172.16.0.0/16"`), max length 43. Split across nodes. |
+| `subnets[].hostSubnet` | `int32` | No | Subnet prefix length per node (e.g., 24 for /24 per node). Range 1-127; must be longer than the CIDR prefix and < 32 for IPv4. Auto-assigned if omitted. **Immutable**. |
+| `joinSubnets` | `DualStackCIDRs` (`[]CIDR`) | No | OVN internal join subnets (Primary only). 1-2 CIDRs, one per IP family. Auto-assigned if omitted. Advanced use only. **Immutable**. |
 
 ### Layer2Config
 
@@ -122,30 +124,34 @@ Configuration for Layer2 (switched) topology.
 
 ```go
 type Layer2Config struct {
-    // Network role: "Secondary" (Layer2 only supports Secondary)
+    // Network role: "Primary" or "Secondary"
     // Required: yes
     Role NetworkRole `json:"role"`
 
-    // MTU for the network (default: 1400)
+    // MTU for the network (default: globally configured MTU, 1400)
+    // Range: 576-65536
     MTU int32 `json:"mtu,omitempty"`
 
     // Pod subnets (1-2 for dual-stack)
-    Subnets []string `json:"subnets,omitempty"`
+    Subnets DualStackCIDRs `json:"subnets,omitempty"`
 
-    // Reserved subnets for static IP assignment
-    ReservedSubnets []string `json:"reservedSubnets,omitempty"`
+    // Reserved subnets for static IP assignment (Primary only, 1-25)
+    ReservedSubnets []CIDR `json:"reservedSubnets,omitempty"`
 
-    // Infrastructure subnets for OVN internal use
-    InfrastructureSubnets []string `json:"infrastructureSubnets,omitempty"`
+    // Infrastructure subnets for OVN internal use (Primary only, 1-4)
+    InfrastructureSubnets []CIDR `json:"infrastructureSubnets,omitempty"`
 
-    // Default gateway IPs (Primary only)
-    DefaultGatewayIPs []string `json:"defaultGatewayIPs,omitempty"`
+    // Default gateway IPs (Primary only, 1-2)
+    DefaultGatewayIPs DualStackIPs `json:"defaultGatewayIPs,omitempty"`
 
     // Join subnets for OVN topology (Primary only)
-    JoinSubnets []string `json:"joinSubnets,omitempty"`
+    JoinSubnets DualStackCIDRs `json:"joinSubnets,omitempty"`
 
     // IPAM configuration
     IPAM *IPAMConfig `json:"ipam,omitempty"`
+
+    // MAC spoof protection configuration
+    MACSecurity *MACSecurityConfig `json:"macSecurity,omitempty"`
 }
 ```
 
@@ -153,14 +159,17 @@ type Layer2Config struct {
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `role` | `string` | Yes | Must be `"Secondary"` for Layer2 (Primary not supported). |
-| `mtu` | `int32` | No | MTU. Default: 1400. |
-| `subnets` | `[]string` | Conditional | Pod subnets. Required if IPAM enabled. 1-2 CIDRs. |
-| `reservedSubnets` | `[]string` | No | CIDRs reserved for static IP assignment (1-25 entries). Must be within `subnets`. |
-| `infrastructureSubnets` | `[]string` | No | CIDRs for OVN infrastructure (1-4 entries). Must be within `subnets`. Cannot overlap with `reservedSubnets`. |
-| `defaultGatewayIPs` | `[]string` | No | Default gateway IPs (Primary only). Must be in `infrastructureSubnets`. |
-| `joinSubnets` | `[]string` | No | OVN join subnets (Primary only). |
+| `role` | `NetworkRole` (string) | Yes | `"Primary"` or `"Secondary"`. |
+| `mtu` | `int32` | No | MTU. Default: the globally configured MTU (1400). Min: 576, Max: 65536. With an IPv6 subnet, min: 1280. |
+| `subnets` | `DualStackCIDRs` (`[]CIDR`) | Conditional | Pod subnets. Required when `ipam.mode` is `Enabled` or unset; must be omitted when `ipam.mode` is `Disabled`. 1-2 CIDRs, one per IP family. |
+| `reservedSubnets` | `[]CIDR` | No | CIDRs reserved for static IP assignment, excluded from automatic allocation (1-25 entries). Primary only. Must be masked network addresses within `subnets`. |
+| `infrastructureSubnets` | `[]CIDR` | No | CIDRs for OVN infrastructure (1-4 entries). Primary only. Must be masked network addresses within `subnets`. Cannot overlap with `reservedSubnets`. |
+| `defaultGatewayIPs` | `DualStackIPs` (`[]IP`) | No | Default gateway IPs (Primary only). 1-2 IPs, one per IP family, one for every subnet. Must belong to `subnets`, and to `infrastructureSubnets` when that field is set. |
+| `joinSubnets` | `DualStackCIDRs` (`[]CIDR`) | No | OVN join subnets (Primary only). 1-2 CIDRs, one per IP family. |
 | `ipam` | `IPAMConfig` | No | IPAM configuration. |
+| `macSecurity` | `MACSecurityConfig` | No | MAC spoof protection. `macSecurity.mode` (required when the section is set) is `Enabled` or `Disabled`. `Disabled` is only supported for Secondary networks with `ipam.mode: Disabled`. |
+
+The whole `layer2` section is **immutable** after creation.
 
 ### IPAMConfig
 
@@ -168,7 +177,7 @@ IPAM (IP Address Management) configuration for Layer2 networks.
 
 ```go
 type IPAMConfig struct {
-    // IPAM mode: "Enabled" or "Disabled"
+    // IPAM mode: "Enabled", "Disabled" or "DHCP" (DHCP is rejected for Layer2)
     Mode IPAMMode `json:"mode,omitempty"`
 
     // IP lifecycle: "Persistent"
@@ -180,8 +189,10 @@ type IPAMConfig struct {
 
 | Field | Type | Values | Description |
 |-------|------|--------|-------------|
-| `mode` | `string` | `"Enabled"`, `"Disabled"` | `"Enabled"`: OVN assigns IPs. `"Disabled"`: User manages IPs (Secondary only, disables network policies/services). Default: `"Enabled"`. |
+| `mode` | `string` | `"Enabled"`, `"Disabled"`, `"DHCP"` | `"Enabled"`: OVN assigns IPs. `"Disabled"`: User manages IPs (Secondary only, disables network policies/services). `"DHCP"` is part of the enum but is only supported for Localnet topology (ClusterUserDefinedNetwork); it is rejected for Layer2. Default: `"Enabled"`. |
 | `lifecycle` | `string` | `"Persistent"` | IP persistence via `ipamclaims.k8s.cni.cncf.io`. Reuses IPs across pod restarts. Only with `mode: Enabled`. |
+
+When `ipam` is set, at least one of its fields must be set (`MinProperties=1`).
 
 ### UserDefinedNetworkStatus
 
@@ -191,12 +202,23 @@ Reports the observed state (read-only).
 type UserDefinedNetworkStatus struct {
     // Status conditions
     Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+    // Name of the Linux VRF device created for this network on the nodes
+    // (populated for primary networks, max length 15)
+    VRFName *string `json:"vrfName,omitempty"`
 }
 ```
 
 **Condition Types**:
-- `NetworkReady`: UDN successfully created and operational
-- `NetworkFailed`: UDN creation or operation failed
+
+| Type | Status | Reason | Meaning |
+|------|--------|--------|---------|
+| `NetworkCreated` | `True` | `NetworkAttachmentDefinitionCreated` | The NetworkAttachmentDefinition for the UDN has been created. |
+| `NetworkCreated` | `False` | `NetworkAttachmentDefinitionDeleted` | The NetworkAttachmentDefinition is being deleted. |
+| `NetworkCreated` | `False` | `SyncError` | Reconciliation failed; the message carries the error. |
+| `NetworkAllocationSucceeded` | `True` | `NetworkAllocationSucceeded` | Network allocation succeeded for all synced nodes. |
+| `NetworkAllocationSucceeded` | `False` | `InternalError` | Network allocation failed for at least one node. |
+| `NodesSelected` | `True` / `False` | `DynamicAllocation` | Reported when dynamic UDN node allocation is enabled: whether any node currently has the network rendered. |
 
 ---
 
@@ -221,24 +243,25 @@ spec:
 ```
 
 **Expected Behavior**:
+- The `tenant-a` namespace must have been created with the `k8s.ovn.org/primary-user-defined-network` label
 - All new pods in `tenant-a` namespace get two interfaces:
-  - `eth0`: Default cluster network (10.128.x.x)
-  - `net1`: UDN network (172.16.x.x)
+  - `eth0`: Default cluster network (only used for kubelet health checks)
+  - `ovn-udn1`: UDN network (172.16.x.x), the pod's primary interface
 - Each node gets a /24 subnet from 172.16.0.0/16
-- Pods can communicate within UDN via `net1`
+- Pods can communicate within UDN via `ovn-udn1`
 - Pods isolated from other UDNs
 
 **Verification**:
 ```bash
 # Check UDN created
 kubectl get userdefinednetwork -n tenant-a
-# NAME               TOPOLOGY   ROLE     AGE
-# tenant-a-network   Layer3     Primary  1m
+# NAME               AGE
+# tenant-a-network   1m
 
 # Create pod and check interfaces
 kubectl run -n tenant-a test-pod --image=nginx
 kubectl exec -n tenant-a test-pod -- ip addr
-# Should show eth0 (10.128.x.x) and net1 (172.16.x.x)
+# Should show eth0 (default network) and ovn-udn1 (172.16.x.x)
 ```
 
 ---
@@ -339,13 +362,13 @@ spec:
 ```
 
 **Expected Behavior**:
-- Pods get both IPv4 (172.19.x.x) and IPv6 (fd00:172:19::x) addresses on `net1`
+- Pods get both IPv4 (172.19.x.x) and IPv6 (fd00:172:19::x) addresses on `ovn-udn1`
 - Supports dual-stack communication
 - MTU must be >= 1280 for IPv6
 
 **Verification**:
 ```bash
-kubectl exec -n frontend pod1 -- ip addr show net1
+kubectl exec -n frontend pod1 -- ip addr show ovn-udn1
 # inet 172.19.0.5/24
 # inet6 fd00:172:19::5/64
 ```
@@ -387,9 +410,9 @@ ip route add default via 192.168.100.1 dev net1
 
 ---
 
-### Example 6: Layer2 with Reserved Subnets
+### Example 6: Primary Layer2 with Reserved Subnets
 
-**Scenario**: Reserve IP ranges for static assignment.
+**Scenario**: Reserve IP ranges for static assignment. `reservedSubnets` is only supported for Primary networks.
 
 ```yaml
 apiVersion: k8s.ovn.org/v1
@@ -400,7 +423,7 @@ metadata:
 spec:
   topology: Layer2
   layer2:
-    role: Secondary
+    role: Primary
     subnets:
     - 172.20.0.0/16
     reservedSubnets:
@@ -413,20 +436,16 @@ spec:
 - These ranges available for static IP assignment
 - Rest of 172.20.0.0/16 used for dynamic allocation
 
-**Static IP Assignment** (using annotations):
+**Static IP Assignment** (primary UDN, requires the `--enable-preconfigured-udn-addresses` feature):
 ```yaml
 apiVersion: v1
 kind: Pod
 metadata:
   name: postgres-primary
+  namespace: backend
   annotations:
-    k8s.v1.cni.cncf.io/networks: |
-      [
-        {
-          "name": "database-network",
-          "ips": ["172.20.1.10"]
-        }
-      ]
+    v1.multus-cni.io/default-network: |
+      {"name": "default", "namespace": "ovn-kubernetes", "ips": ["172.20.1.10"]}
 spec:
   # ...
 ```
@@ -449,7 +468,7 @@ Namespace: tenant-b
   Pod B: 172.17.0.5
 
 Result:
-  Pod A → Pod B (via net1): ❌ BLOCKED (no route between UDNs)
+  Pod A → Pod B: ❌ BLOCKED (no route between UDNs)
 ```
 
 ### Cross-UDN Communication
@@ -462,17 +481,28 @@ kind: ClusterNetworkConnect
 metadata:
   name: tenant-a-to-tenant-b
 spec:
-  fromNetwork:
-    name: tenant-a-network
-    namespace: tenant-a
-  toNetwork:
-    name: tenant-b-network
-    namespace: tenant-b
+  networkSelectors:
+  - networkSelectionType: PrimaryUserDefinedNetworks
+    primaryUserDefinedNetworkSelector:
+      namespaceSelector:
+        matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values:
+          - tenant-a
+          - tenant-b
+  connectSubnets:
+  - cidr: 192.168.0.0/16
+    networkPrefix: 24
+  connectivity:
+  - PodNetwork
 ```
+
+ClusterNetworkConnect only selects Primary UDNs and CUDNs.
 
 **After Network Connect**:
 ```
-Pod A → Pod B (via net1): ✅ ALLOWED
+Pod A → Pod B: ✅ ALLOWED
 ```
 
 See: [ClusterNetworkConnect API](clusternetworkconnect.md)
@@ -513,7 +543,8 @@ subnets:
 - cidr: 172.16.0.0/16      # IPv4
 - cidr: fd00:172:16::/48   # IPv6
 
-# ❌ Invalid: Same IP family
+# ❌ Invalid for Layer3 Secondary and for Layer2 (any role): Same IP family
+# ✅ Valid for Layer3 Primary: several subnets per IP family are allowed
 subnets:
 - cidr: 172.16.0.0/16
 - cidr: 172.17.0.0/16  # Both IPv4
@@ -558,7 +589,7 @@ subnets:
   hostSubnet: 32  # Too large
 ```
 
-### Layer2 Role Restriction
+### Layer2 Roles
 
 ```yaml
 # ✅ Valid: Layer2 with Secondary
@@ -566,12 +597,27 @@ spec:
   topology: Layer2
   layer2:
     role: Secondary
+    subnets:
+    - 172.16.0.0/16
 
-# ❌ Invalid: Layer2 with Primary (not supported in this version)
+# ✅ Valid: Layer2 with Primary
 spec:
   topology: Layer2
   layer2:
-    role: Primary  # Not allowed
+    role: Primary
+    subnets:
+    - 172.16.0.0/16
+
+# ❌ Invalid: Primary-only fields on a Secondary network
+spec:
+  topology: Layer2
+  layer2:
+    role: Secondary
+    subnets:
+    - 172.16.0.0/16
+    reservedSubnets:  # Also joinSubnets, infrastructureSubnets, defaultGatewayIPs
+    - 172.16.1.0/24
+# Error: reservedSubnets is only supported for Primary network
 ```
 
 ### IPAM Disabled Restrictions
@@ -609,13 +655,13 @@ spec:
 
 ## Troubleshooting
 
-### Issue 1: Pod Missing net1 Interface
+### Issue 1: Pod Missing UDN Interface
 
-**Symptom**: Pod only has `eth0`, no `net1`.
+**Symptom**: Pod only has `eth0`, no `ovn-udn1` (Primary) or `net1` (Secondary).
 
 ```bash
 kubectl exec -n tenant-a pod1 -- ip addr
-# Only shows eth0, net1 missing
+# Only shows eth0, UDN interface missing
 ```
 
 **Debug**:
@@ -630,12 +676,12 @@ kubectl get userdefinednetwork -n tenant-a tenant-a-network -o jsonpath='{.spec.
 # If Secondary, check pod annotation
 kubectl get pod -n tenant-a pod1 -o jsonpath='{.metadata.annotations}'
 
-# Check CNI server logs
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c cni-server | grep UDN
+# Check ovnkube-controller logs on the pod's node
+kubectl logs -n ovn-kubernetes ovnkube-node-<id> -c ovnkube-controller | grep <pod-name>
 ```
 
 **Fix**:
-- **Primary network**: Recreate pod (UDN may have been created after pod)
+- **Primary network**: Verify the namespace has the `k8s.ovn.org/primary-user-defined-network` label (it must be set when the namespace is created), then recreate pod (UDN may have been created after pod)
 - **Secondary network**: Add annotation `k8s.v1.cni.cncf.io/networks: <udn-name>`
 - Verify UDN status: `kubectl get userdefinednetwork -n <namespace> <name> -o yaml`
 
@@ -646,7 +692,7 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c cni-server | grep UDN
 **Symptom**: Cannot ping pod in another UDN.
 
 ```bash
-kubectl exec -n tenant-a pod-a -- ping -I net1 172.17.0.5
+kubectl exec -n tenant-a pod-a -- ping 172.17.0.5
 # Timeout
 ```
 
@@ -657,7 +703,7 @@ kubectl exec -n tenant-a pod-a -- ping -I net1 172.17.0.5
 kubectl get clusternetworkconnect
 
 # Check routes in UDN router
-ovn-nbctl lr-route-list tenant-a-network_ovn_cluster_router | grep 172.17.0.0
+ovn-nbctl lr-route-list tenant.a_tenant.a.network_ovn_cluster_router | grep 172.17.0.0
 ```
 
 **Fix**: Create `ClusterNetworkConnect` to enable cross-UDN routing.
@@ -670,22 +716,21 @@ ovn-nbctl lr-route-list tenant-a-network_ovn_cluster_router | grep 172.17.0.0
 
 ```bash
 kubectl edit userdefinednetwork -n tenant-a tenant-a-network
-# Error: spec is immutable
+# Error (examples): Topology is immutable / Layer2 is immutable / role is immutable / mtu is immutable
 ```
 
-**Explanation**: UDN spec cannot be modified after creation (enforced by validation webhook).
+**Explanation**: Most UDN spec fields cannot be modified after creation (enforced by CEL validation rules in the CRD). Appending subnets to a Primary Layer3 network is allowed.
 
 **Fix**: Delete and recreate UDN (will require pod recreation).
 
 ```bash
-# Delete UDN (pods will lose net1)
+# Delete UDN (deletion is blocked while pods still use the network, so remove those pods first)
 kubectl delete userdefinednetwork -n tenant-a tenant-a-network
 
-# Recreate pods lose network attachment
 # Recreate UDN with new spec
 kubectl apply -f new-udn.yaml
 
-# Recreate pods to get new net1
+# Recreate pods so they attach to the new network
 kubectl delete pod -n tenant-a --all
 ```
 
@@ -702,7 +747,7 @@ kubectl delete pod -n tenant-a --all
 kubectl get userdefinednetwork -n tenant-a tenant-a-network -o jsonpath='{.spec.layer3.mtu}'
 
 # Check actual interface MTU in pod
-kubectl exec -n tenant-a pod1 -- ip link show net1 | grep mtu
+kubectl exec -n tenant-a pod1 -- ip link show ovn-udn1 | grep mtu
 ```
 
 **Fix**: Ensure MTU consistent across:
@@ -737,9 +782,8 @@ kubectl get nodes | wc -l
 ```
 
 **Fix**:
-- Use larger CIDR (e.g., /15 instead of /16)
-- Use smaller host subnet (e.g., /25 = 128 IPs per node)
-- **Note**: Spec immutable, requires UDN recreation
+- Primary Layer3 network: append another subnet to `spec.layer3.subnets` (same `hostSubnet` as the existing subnets of that IP family)
+- Otherwise recreate the UDN with a larger CIDR or a smaller host subnet (e.g., /25 = 128 IPs per node); `hostSubnet` and Secondary subnets are immutable
 
 ---
 
@@ -822,7 +866,7 @@ metadata:
 spec:
   topology: Layer3
   layer3:
-    role: Primary  # All pods get net1
+    role: Primary  # All pods get ovn-udn1
     subnets:
     - cidr: 172.16.0.0/16
 
@@ -872,11 +916,11 @@ spec:
 | Metric | Value | Notes |
 |--------|-------|-------|
 | **UDN creation** | ~5s | NBDB programming + SBDB distribution |
-| **Pod net1 attachment** | ~200ms | CNI ADD for second interface |
+| **Pod UDN interface attachment** | ~200ms | CNI ADD for second interface |
 | **Within-UDN latency (same-node)** | ~200µs | Direct L2/L3 forwarding |
 | **Within-UDN latency (cross-node)** | ~2ms | Transit switch overhead |
 | **Cross-UDN latency (with Network Connect)** | ~2ms | Router-to-router forwarding |
-| **Max UDNs per namespace** | ~10 | Practical limit |
+| **Primary UDNs per namespace** | 1 | A namespace can have only one primary network |
 | **Max pods per UDN** | Unlimited | Limited by subnet size |
 
 ---
@@ -905,3 +949,5 @@ spec:
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial UserDefinedNetwork API reference (Phase 5, Week 21) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

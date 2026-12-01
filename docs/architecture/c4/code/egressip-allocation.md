@@ -46,10 +46,9 @@ spec:
 
 **Expected Result**:
 - Cluster-manager assigns `192.168.1.100` to Node-1 (or Node-2)
-- Zone controller on assigned node:
-  1. Creates Logical_Router_Policy to reroute traffic from `production` pods
-  2. Creates NAT rule to SNAT to `192.168.1.100`
-  3. Configures secondary IP on node interface (cloud integration)
+- Zone controllers:
+  1. On each zone with selected pods: create a Logical_Router_Policy to reroute traffic from the local `production` pods towards the assigned node
+  2. On the assigned node's zone: create NAT rules to SNAT those pods to `192.168.1.100`
 
 ---
 
@@ -60,10 +59,10 @@ sequenceDiagram
     participant User as kubectl
     participant KubeAPI as kube-apiserver
     participant WF_CM as WatchFactory<br/>(Cluster Manager)
-    participant EIPCluster as EgressIPClusterController<br/>(cluster-manager)
+    participant EIPCluster as egressIPClusterController<br/>(cluster-manager)
     participant HealthCheck as Health Check
     participant WF_Zone as WatchFactory<br/>(Zone 1)
-    participant EIPZone as EgressIPZoneController<br/>(Zone 1)
+    participant EIPZone as EgressIPController<br/>(Zone 1)
     participant NBDB as Local NBDB<br/>(Zone 1)
 
     Note over User,NBDB: EgressIP Creation Phase
@@ -72,55 +71,42 @@ sequenceDiagram
     KubeAPI-->>User: EgressIP created
 
     KubeAPI->>WF_CM: EgressIP ADDED event
-    WF_CM->>EIPCluster: onEgressIPAdd(egressIP)
+    WF_CM->>EIPCluster: AddResource(egressIP)
 
-    EIPCluster->>EIPCluster: Code: reconcileEgressIP(egressIP)
+    EIPCluster->>EIPCluster: Code: reconcileEgressIP(nil, egressIP)
 
-    EIPCluster->>KubeAPI: List nodes with<br/>label: k8s.ovn.org/egress-assignable
-    KubeAPI-->>EIPCluster: [node-1, node-2]
+    HealthCheck->>HealthCheck: Periodic probe of egress nodes<br/>(gRPC, or legacy dial to mgmt IP)
+    HealthCheck-->>EIPCluster: node-1: reachable (cached)
 
-    EIPCluster->>EIPCluster: Code: selectNodeForEgressIP(nodes, egressIP)
+    EIPCluster->>EIPCluster: Code: assignEgressIPs(name, egressIPs, selector)
+    EIPCluster->>EIPCluster: Code: getSortedEgressData(selector)<br/>Nodes from allocator cache matching<br/>the egress node selector, ready and reachable:<br/>[node-1, node-2]
     EIPCluster->>EIPCluster: Check node capacity:<br/>- Current EgressIP count<br/>- Max capacity (default: unlimited)
 
-    EIPCluster->>HealthCheck: Check node reachability
-    HealthCheck->>HealthCheck: gRPC health check to node-1<br/>or TCP check to mgmt IP
-    HealthCheck-->>EIPCluster: node-1: Healthy
+    EIPCluster->>EIPCluster: Select node-1<br/>(lowest EgressIP count)
 
-    EIPCluster->>EIPCluster: Select node-1<br/>(lowest EgressIP count, healthy)
-
-    EIPCluster->>KubeAPI: Update EgressIP status<br/>status.items[0].node: "node-1"<br/>status.items[0].egressIP: "192.168.1.100"
+    EIPCluster->>KubeAPI: Patch EgressIP status<br/>status.items[0].node: "node-1"<br/>status.items[0].egressIP: "192.168.1.100"
     KubeAPI-->>EIPCluster: Success
 
     Note over User,NBDB: Zone Controller Configuration Phase
 
     KubeAPI->>WF_Zone: EgressIP UPDATED event<br/>(status changed)
-    WF_Zone->>EIPZone: onEgressIPUpdate(old, new)
+    WF_Zone->>EIPZone: UpdateResource(old, new)
 
-    EIPZone->>EIPZone: Code: syncEgressIP(egressIP)
-    EIPZone->>EIPZone: Check if this node is assigned:<br/>status.items[].node == "node-1" ✓
+    EIPZone->>EIPZone: Code: reconcileEgressIP(old, new)
+    EIPZone->>EIPZone: Diff old/new status.items:<br/>new item for "node-1"
 
-    EIPZone->>KubeAPI: List namespaces matching<br/>namespaceSelector
-    KubeAPI-->>EIPZone: [namespace: production]
+    EIPZone->>EIPZone: Code: addEgressIPAssignments(...)
+    EIPZone->>WF_Zone: Namespaces matching namespaceSelector,<br/>pods in those namespaces (informer cache)
+    WF_Zone-->>EIPZone: [production: pod-1, pod-2, pod-3]
 
-    EIPZone->>KubeAPI: List pods in namespace "production"
-    KubeAPI-->>EIPZone: [pod-1, pod-2, pod-3]
+    EIPZone->>EIPZone: Code: addPodEgressIPAssignment(...)<br/>for each pod and status item
 
-    EIPZone->>EIPZone: Code: createEgressIPReroutePolicy(pods)
-    EIPZone->>EIPZone: For each pod:<br/>Build Logical_Router_Policy
+    EIPZone->>EIPZone: Code: createNATRuleOps(...)<br/>(egress node is local)
+    EIPZone->>EIPZone: Code: createReroutePolicyOps(...)<br/>(pod is local)
 
-    EIPZone->>NBDB: OVSDB Transaction:<br/>Logical_Router_Policy INSERT<br/>match: "ip4.src == 10.244.1.5"<br/>action: "reroute" nexthop: "192.168.1.100"<br/>priority: 101
+    EIPZone->>NBDB: OVSDB Transaction:<br/>NAT on node-1 gateway router<br/>type: "snat"<br/>logical_ip: "10.244.1.5"<br/>external_ip: "192.168.1.100"<br/>Logical_Router_Policy on cluster router<br/>match: "ip4.src == 10.244.1.5"<br/>action: "reroute" nexthop: node-1 gateway router IP<br/>priority: 100
 
-    NBDB-->>EIPZone: Policy UUID: lrp-uuid-123
-
-    EIPZone->>EIPZone: Code: createEgressIPSNAT(egressIP)
-    EIPZone->>NBDB: OVSDB Transaction:<br/>NAT INSERT<br/>type: "snat"<br/>logical_ip: "10.244.1.5"<br/>external_ip: "192.168.1.100"
-
-    NBDB-->>EIPZone: NAT UUID: nat-uuid-456
-
-    EIPZone->>EIPZone: Code: setupEgressIPOnNode(egressIP)<br/>(Cloud integration)
-    EIPZone->>EIPZone: Configure secondary IP<br/>192.168.1.100 on node interface<br/>(AWS: attach ENI, Azure: assign IP)
-
-    EIPZone->>KubeAPI: Update EgressIP status<br/>status.items[0].conditions:<br/>- type: Ready, status: True
+    NBDB-->>EIPZone: Transaction result
 
     Note over NBDB: northd translates to flows,<br/>ovn-controller programs OVS<br/>(not shown for brevity)
 ```
@@ -131,344 +117,301 @@ sequenceDiagram
 
 ### EgressIP Cluster Controller (cluster-manager)
 
-**File**: `go-controller/pkg/clustermanager/egressip/egressip_cluster_controller.go`
+**Files**: `go-controller/pkg/clustermanager/egressip_controller.go` (type `egressIPClusterController`) and `go-controller/pkg/clustermanager/egressip_event_handler.go` (type `egressIPClusterControllerEventHandler`)
 
-#### `onEgressIPAdd(obj interface{})`
+The controller uses the retry framework rather than a workqueue. `WatchEgressIP()`, `WatchEgressNodes()` and `WatchCloudPrivateIPConfig()` register one retry handler per resource type, and all three dispatch through the same event handler.
 
-```go
-func (c *EgressIPClusterController) onEgressIPAdd(obj interface{}) {
-    egressIP := obj.(*egressipv1.EgressIP)
-
-    // Queue EgressIP for processing
-    c.egressIPQueue.Add(egressIP.Name)
-}
-```
-
-**Purpose**: Handle EgressIP ADDED events
-
----
-
-#### `reconcileEgressIP(name string)`
+#### `AddResource(ctx, obj, fromRetryLoop)`
 
 ```go
-func (c *EgressIPClusterController) reconcileEgressIP(name string) error {
-    egressIP, err := c.egressIPLister.Get(name)
-
-    // Get assignable nodes
-    nodes, err := c.getAssignableNodes()
-
-    // Assign each EgressIP to a node
-    items := []egressipv1.EgressIPStatusItem{}
-    for _, egressIPAddr := range egressIP.Spec.EgressIPs {
-        node, err := c.selectNodeForEgressIP(nodes, egressIPAddr)
-        if err != nil {
-            klog.Errorf("Failed to select node for EgressIP %s: %v", egressIPAddr, err)
-            continue
-        }
-
-        items = append(items, egressipv1.EgressIPStatusItem{
-            Node:     node.Name,
-            EgressIP: egressIPAddr,
-        })
+func (h *egressIPClusterControllerEventHandler) AddResource(ctx context.Context, obj interface{}, _ bool) error {
+    switch h.objType {
+    case factory.EgressNodeType:
+        // ... initialise the node in the allocator cache, then addEgressNode()
+    case factory.EgressIPType:
+        eIP := obj.(*egressipv1.EgressIP)
+        return h.eIPC.reconcileEgressIP(ctx, nil, eIP)
+    case factory.CloudPrivateIPConfigType:
+        // ... reconcileCloudPrivateIPConfig()
     }
-
-    // Update EgressIP status
-    egressIP.Status.Items = items
-    _, err = c.client.K8sOvnV1().EgressIPs().UpdateStatus(context.TODO(), egressIP, metav1.UpdateOptions{})
-
-    return err
+    // ...
 }
 ```
 
-**Purpose**: Assign EgressIPs to nodes and update status
+**Purpose**: Handle ADDED events for EgressIP, egress node and CloudPrivateIPConfig objects. `UpdateResource` and `DeleteResource` call `reconcileEgressIP(ctx, old, new)` and `reconcileEgressIP(ctx, old, nil)` respectively.
 
 ---
 
-#### `getAssignableNodes()`
+#### `reconcileEgressIP(ctx, old, new)`
 
 ```go
-func (c *EgressIPClusterController) getAssignableNodes() ([]*corev1.Node, error) {
-    // List all nodes with label: k8s.ovn.org/egress-assignable
-    selector := labels.SelectorFromSet(labels.Set{
-        "k8s.ovn.org/egress-assignable": "",
+func (eIPC *egressIPClusterController) reconcileEgressIP(ctx context.Context, old, new *egressipv1.EgressIP) (err error) {
+    eIPC.egressIPAssignmentMutex.Lock()
+    defer eIPC.egressIPAssignmentMutex.Unlock()
+    // ...
+    validSpecIPs, err := eIPC.validateEgressIPSpec(name, newEIP.Spec.EgressIPs)
+    // ...
+    validStatus, invalidStatus := eIPC.validateEgressIPStatus(name, status, selector)
+    // ... compute statusToKeep, statusToRemove and ipsToAssign
+
+    if !util.PlatformTypeIsEgressIPCloudProvider() {
+        // ...
+        if len(ipsToAssign) > 0 {
+            statusToAdd = eIPC.assignEgressIPs(name, ipsToAssign.UnsortedList(), selector)
+            statusToKeep = append(statusToKeep, statusToAdd...)
+        }
+        eIPC.addAllocatorEgressIPAssignments(name, statusToKeep)
+        if len(statusToAdd) > 0 || (len(statusToRemove) > 0 && new != nil) {
+            if err := eIPC.patchEgressIP(ctx, name, eIPC.generateEgressIPPatches(name, new.Annotations, statusToKeep)...); err != nil {
+                return err
+            }
+        }
+    } else {
+        // ... assign, then request the change through CloudPrivateIPConfig objects
+        if err := eIPC.executeCloudPrivateIPConfigChange(ctx, name, statusToAdd, statusToRemove); err != nil {
+            return err
+        }
+    }
+    // ...
+    return nil
+}
+```
+
+**Purpose**: Compare the spec with the current status, decide which assignments to keep, remove or add, and patch `status.items`. It runs under `egressIPAssignmentMutex` because both the EgressIP and the egress node handlers call it.
+
+---
+
+#### `getSortedEgressData(selector)`
+
+```go
+func (eIPC *egressIPClusterController) getSortedEgressData(selector labels.Selector) ([]*egressNode, map[string]egressIPNodeStatus) {
+    assignableNodes := []*egressNode{}
+    allAllocations := make(map[string]egressIPNodeStatus)
+    for _, eNode := range eIPC.nodeAllocator.cache {
+        if selector.Matches(eNode.labels) && eNode.isHostCIDRsReady && eNode.isReady && eNode.knownReachable() {
+            assignableNodes = append(assignableNodes, eNode)
+        }
+        // ... record existing allocations
+    }
+    sort.Slice(assignableNodes, func(i, j int) bool {
+        return len(assignableNodes[i].allocations) < len(assignableNodes[j].allocations)
     })
-
-    nodes, err := c.nodeLister.List(selector)
-
-    // Filter out unhealthy nodes
-    healthyNodes := []*corev1.Node{}
-    for _, node := range nodes {
-        if c.isNodeHealthy(node) {
-            healthyNodes = append(healthyNodes, node)
-        }
-    }
-
-    return healthyNodes, nil
+    return assignableNodes, allAllocations
 }
 ```
 
-**Purpose**: Get list of nodes eligible for EgressIP assignment
+**Purpose**: Return the nodes eligible for assignment, sorted by how many egress IPs they already host. Nodes come from the in-memory allocator cache, not from an API list. The selector is the EgressIP's `egressNodeSelector`; when it is unset, `egressNodeSelectorFromSpec()` falls back to `DefaultEgressNodeSelector`, which matches nodes carrying the `k8s.ovn.org/egress-assignable` label.
 
 ---
 
-#### `selectNodeForEgressIP(nodes, egressIP)`
+#### `assignEgressIPs(name, egressIPs, selector)`
 
 ```go
-func (c *EgressIPClusterController) selectNodeForEgressIP(
-    nodes []*corev1.Node,
-    egressIP string,
-) (*corev1.Node, error) {
-
-    // Count current EgressIPs per node
-    nodeCounts := make(map[string]int)
-    for _, node := range nodes {
-        nodeCounts[node.Name] = 0
-    }
-
-    // Count existing assignments
-    egressIPs, _ := c.egressIPLister.List(labels.Everything())
-    for _, eip := range egressIPs {
-        for _, item := range eip.Status.Items {
-            nodeCounts[item.Node]++
+func (eIPC *egressIPClusterController) assignEgressIPs(name string, egressIPs []string, selector labels.Selector) []egressipv1.EgressIPStatusItem {
+    eIPC.nodeAllocator.Lock()
+    defer eIPC.nodeAllocator.Unlock()
+    assignments := []egressipv1.EgressIPStatusItem{}
+    assignableNodes, existingAllocations := eIPC.getSortedEgressData(selector)
+    // ...
+    for _, egressIP := range egressIPs {
+        eIP := net.ParseIP(egressIP)
+        // ... skip IPs that conflict with a host address or are already allocated
+        for i := 0; i < len(assignableNodes) && !assignmentSuccessful; i++ {
+            eNode := assignableNodes[i]
+            if eNode.getAllocationCountForEgressIP(name) > 0 {
+                continue
+            }
+            // ... require a network on the node that can host the IP,
+            // and respect the node's IP / IPv4 / IPv6 capacity
+            assignments = append(assignments, egressipv1.EgressIPStatusItem{
+                Node:     eNode.name,
+                EgressIP: eIP.String(),
+            })
+            eNode.allocations[eIP.String()] = name
+            assignmentSuccessful = true
+            break
         }
     }
-
-    // Select node with lowest count
-    var selectedNode *corev1.Node
-    minCount := int(^uint(0) >> 1) // Max int
-
-    for _, node := range nodes {
-        count := nodeCounts[node.Name]
-        if count < minCount {
-            minCount = count
-            selectedNode = node
-        }
-    }
-
-    if selectedNode == nil {
-        return nil, fmt.Errorf("no assignable node found")
-    }
-
-    return selectedNode, nil
+    // ... emit NoMatchingNodeFound / UnassignedRequest events when needed
+    return assignments
 }
 ```
 
-**Purpose**: Select best node for EgressIP assignment (load balancing)
+**Purpose**: Select a node for each requested egress IP (load balancing)
 
 **Algorithm**:
-1. Count current EgressIPs per node
-2. Select node with lowest EgressIP count
-3. Tie-breaking: First node alphabetically
+1. Take the assignable nodes in ascending order of existing allocations
+2. Skip a node that already hosts another IP of the same EgressIP object
+3. Skip a node with no network that can host the IP, or whose capacity is exhausted
+4. Assign to the first node that passes; balancing is best effort, not guaranteed
 
 ---
 
-#### `isNodeHealthy(node)`
+#### `isReachable(nodeName, mgmtIPs, healthClient)`
 
 ```go
-func (c *EgressIPClusterController) isNodeHealthy(node *corev1.Node) bool {
-    // Check if health check is enabled
-    if c.healthCheckTimeout == 0 {
-        return true  // No health check, assume healthy
+func (eIPC *egressIPClusterController) isReachable(nodeName string, mgmtIPs []net.IP, healthClient healthcheck.EgressIPHealthClient) bool {
+    // Check if we need to do node reachability check
+    if eIPC.egressIPTotalTimeout == 0 {
+        return true
     }
 
-    // Get node management IPs
-    mgmtIPs := getNodeManagementIPs(node)
-
-    // gRPC health check (if enabled)
-    if c.healthCheckPort != 0 {
-        return c.isReachableViaGRPC(mgmtIPs, c.healthCheckPort, c.healthCheckTimeout)
+    if eIPC.egressIPNodeHealthCheckPort == 0 {
+        return isReachableLegacy(nodeName, mgmtIPs, eIPC.egressIPTotalTimeout)
     }
-
-    // Legacy TCP check
-    return c.isReachableViaLegacy(node.Name, mgmtIPs, c.healthCheckTimeout)
+    return isReachableViaGRPC(mgmtIPs, healthClient, eIPC.egressIPNodeHealthCheckPort, eIPC.egressIPTotalTimeout)
 }
 ```
 
-**Purpose**: Check if node is reachable for EgressIP assignment
+**Purpose**: Check if a node is reachable for EgressIP assignment
 
 **Health Check Methods**:
-1. **gRPC** (default): gRPC health check on port 9107
-2. **Legacy**: TCP connection to management IP with timeout
+1. **gRPC**: used when `egressip-node-healthcheck-port` is set; `isReachableViaGRPC()` connects to, or probes, the node's health server on its management port IPs
+2. **Legacy**: used when the port is not set; `isReachableLegacy()` dials the management port IPs until `egressip-reachability-total-timeout` expires
+
+A total timeout of `0` disables the check and every node is treated as reachable.
 
 ---
 
 ### EgressIP Zone Controller (ovnkube-controller)
 
-**File**: `go-controller/pkg/ovn/egressip.go`
+**File**: `go-controller/pkg/ovn/egressip.go` (type `EgressIPController`)
 
-#### `syncEgressIP(name string)`
+The default network controller's event handlers (`go-controller/pkg/ovn/default_network_controller.go`) call into this controller for EgressIP, namespace, pod and node events.
+
+#### `reconcileEgressIP(old, new)`
 
 ```go
-func (c *EgressIPZoneController) syncEgressIP(name string) error {
-    egressIP, err := c.egressIPLister.Get(name)
-
-    // Check if this node is assigned any EgressIP
-    assignedIPs := []string{}
-    for _, item := range egressIP.Status.Items {
-        if item.Node == c.nodeName {
-            assignedIPs = append(assignedIPs, item.EgressIP)
-        }
-    }
-
-    if len(assignedIPs) == 0 {
-        // This node is not assigned, cleanup any existing config
-        return c.cleanupEgressIP(egressIP)
-    }
-
-    // Get namespaces matching selector
-    namespaces, err := c.getMatchingNamespaces(egressIP.Spec.NamespaceSelector)
-
-    // Get pods in matching namespaces
-    pods := []corev1.Pod{}
-    for _, ns := range namespaces {
-        nsPods, _ := c.podLister.Pods(ns.Name).List(labels.Everything())
-        pods = append(pods, nsPods...)
-    }
-
-    // Configure reroute policies for pods
-    for _, pod := range pods {
-        for _, egressIPAddr := range assignedIPs {
-            err = c.createReroutePolicy(pod, egressIPAddr)
-        }
-    }
-
-    // Configure SNAT
-    for _, egressIPAddr := range assignedIPs {
-        err = c.createSNAT(egressIPAddr, pods)
-    }
-
-    // Setup EgressIP on node (cloud integration)
-    for _, egressIPAddr := range assignedIPs {
-        err = c.setupEgressIPOnNode(egressIPAddr)
-    }
-
-    return nil
+func (e *EgressIPController) reconcileEgressIP(old, new *egressipv1.EgressIP) (err error) {
+    // ... diff old and new status items, namespace selector and pod selector
+    // removed statuses: e.deleteEgressIPAssignments(name, statusToRemove)
+    // added statuses:   e.addEgressIPAssignments(name, statusToAdd, mark, namespaceSelector, podSelector)
+    // ...
 }
 ```
 
-**Purpose**: Configure local NBDB for assigned EgressIPs
+**Purpose**: Configure the local NBDB for changes in an EgressIP's status and selectors. It does not process `spec.egressIPs`; that is the cluster manager's job.
+
+`addEgressIPAssignments()` lists the namespaces matching the namespace selector, resolves each namespace's active network, and calls `addNamespaceEgressIPAssignments()`, which walks the matching pods and ends in `addPodEgressIPAssignment()` for each pod and status item.
 
 ---
 
-#### `createReroutePolicy(pod, egressIP)`
+#### `addPodEgressIPAssignment(ni, egressIPName, status, mark, pod, podIPs)`
 
 ```go
-func (c *EgressIPZoneController) createReroutePolicy(
-    pod corev1.Pod,
-    egressIP string,
-) error {
-
-    // Get pod IP
-    podIP := pod.Status.PodIP
-    if podIP == "" {
-        return nil  // Pod not ready
+func (e *EgressIPController) addPodEgressIPAssignment(ni util.NetInfo, egressIPName string, status egressipv1.EgressIPStatusItem, mark util.EgressIPMark,
+    pod *corev1.Pod, podIPs []*net.IPNet) (err error) {
+    // ...
+    isLocalEgressNode, loadedEgressNode := e.getNodeLocality(status.Node)
+    isLocalPod, loadedPodNode := e.getNodeLocality(pod.Spec.NodeName)
+    // ...
+    nextHopIP, err := e.getNextHop(ni, status.Node, status.EgressIP, egressIPName, isLocalEgressNode, isOVNNetwork)
+    // ...
+    var ops []ovsdb.Operation
+    if loadedEgressNode && isLocalEgressNode {
+        if isOVNNetwork {
+            if ni.IsDefault() {
+                ops, err = e.createNATRuleOps(ni, nil, podIPs, status, egressIPName, pod.Namespace, pod.Name)
+                // ...
+            } else if ni.IsUserDefinedNetwork() && (ni.TopologyType() == types.Layer3Topology ||
+                ni.TopologyType() == types.Layer2Topology) {
+                ops, err = e.createGWMarkPolicyOps(ni, ops, podIPs, status, policyOpsMark, pod.Namespace, pod.Name, egressIPName)
+                // ...
+            }
+        }
+        // ...
     }
-
-    // Build Logical_Router_Policy
-    ipFamily := IPFamilyValueV4
-    if utilnet.IsIPv6String(podIP) {
-        ipFamily = IPFamilyValueV6
+    // ...
+    if loadedEgressNode && loadedPodNode {
+        if isLocalPod || (isLocalEgressNode && ni.IsUserDefinedNetwork() && ni.TopologyType() == types.Layer2Topology) {
+            ops, err = e.createReroutePolicyOps(ni, ops, podIPs, status, policyOpsMark, egressIPName, nextHopIP, routerName, pod.Namespace, pod.Name)
+            // ...
+        }
+        // ...
     }
-
-    lrp := &nbdb.LogicalRouterPolicy{
-        Priority: types.EgressIPReroutePriority,  // 101
-        Match:    fmt.Sprintf("ip%s.src == %s", ipFamilyToVersion(ipFamily), podIP),
-        Action:   nbdb.LogicalRouterPolicyActionReroute,
-        Nexthops: []string{egressIP},
-        ExternalIDs: map[string]string{
-            "EgressIP":     egressIP.Name,
-            "pod":          fmt.Sprintf("%s/%s", pod.Namespace, pod.Name),
-        },
-    }
-
-    // Create in NBDB
-    ops, err := libovsdbops.CreateOrUpdateLogicalRouterPolicyOps(c.nbClient, nil, lrp,
-        &lrp.Match, &lrp.Priority, &lrp.Action, &lrp.Nexthops)
-    _, err = libovsdbops.TransactAndCheck(c.nbClient, ops)
-
+    _, err = libovsdbops.TransactAndCheck(e.nbClient, ops)
     return err
 }
 ```
 
-**Purpose**: Create Logical_Router_Policy to reroute pod traffic
+**Purpose**: Program one pod for one status item in a single NBDB transaction. What each zone writes depends on locality:
 
-**Logical_Router_Policy**:
-- **Priority**: 101 (higher than default routing)
-- **Match**: `ip4.src == <pod-ip>`
-- **Action**: `reroute`
-- **Nexthops**: `[<egressip>]`
+- **Zone of the egress node**: SNAT on that node's gateway router (default network), or a packet-mark policy for user-defined networks
+- **Zone of the pod's node**: reroute policy on the cluster router that steers the pod's egress traffic towards the egress node
 
 ---
 
-#### `createSNAT(egressIP, pods)`
+#### `createReroutePolicyOps(...)`
 
 ```go
-func (c *EgressIPZoneController) createSNAT(
-    egressIP string,
-    pods []corev1.Pod,
-) error {
-
-    // For each pod, create SNAT rule
-    for _, pod := range pods {
-        podIP := pod.Status.PodIP
-        if podIP == "" {
-            continue
+func (e *EgressIPController) createReroutePolicyOps(ni util.NetInfo, ops []ovsdb.Operation, podIPNets []*net.IPNet, status egressipv1.EgressIPStatusItem,
+    mark, egressIPName, nextHopIP, routerName, podNamespace, podName string) ([]ovsdb.Operation, error) {
+    isEgressIPv6 := utilnet.IsIPv6String(status.EgressIP)
+    ipFamily := getEIPIPFamily(isEgressIPv6)
+    options := make(map[string]string)
+    // ...
+    dbIDs := getEgressIPLRPReRouteDbIDs(egressIPName, podNamespace, podName, ipFamily, ni.GetNetworkName(), e.controllerName)
+    p := libovsdbops.GetPredicate[*nbdb.LogicalRouterPolicy](dbIDs, nil)
+    var err error
+    for _, podIPNet := range util.MatchAllIPNetFamily(isEgressIPv6, podIPNets) {
+        lrp := nbdb.LogicalRouterPolicy{
+            Match:       fmt.Sprintf("%s.src == %s", ipFamilyName(isEgressIPv6), podIPNet.IP.String()),
+            Priority:    types.EgressIPReroutePriority,
+            Nexthops:    []string{nextHopIP},
+            Action:      nbdb.LogicalRouterPolicyActionReroute,
+            ExternalIDs: dbIDs.GetExternalIDs(),
+            Options:     options,
         }
-
-        nat := &nbdb.NAT{
-            Type:        nbdb.NATTypeSNAT,
-            LogicalIP:   podIP,
-            ExternalIP:  egressIP,
-            ExternalIDs: map[string]string{
-                "EgressIP": egressIP.Name,
-                "pod":      fmt.Sprintf("%s/%s", pod.Namespace, pod.Name),
-            },
-        }
-
-        // Create in NBDB
-        ops, err := libovsdbops.CreateOrUpdateNATOps(c.nbClient, nil, nat)
-        _, err = libovsdbops.TransactAndCheck(c.nbClient, ops)
+        ops, err = libovsdbops.CreateOrAddNextHopsToLogicalRouterPolicyWithPredicateOps(e.nbClient, ops, routerName, &lrp, p)
+        // ...
     }
-
-    return nil
+    return ops, nil
 }
 ```
 
-**Purpose**: Create NAT SNAT rules for pods
+**Purpose**: Create (or add a next hop to) the Logical_Router_Policy that reroutes pod traffic
 
-**NAT Object**:
+**Logical_Router_Policy**:
+- **Priority**: 100 (`types.EgressIPReroutePriority`)
+- **Match**: `ip4.src == <pod-ip>`
+- **Action**: `reroute`
+- **Nexthops**: chosen by `getNextHop()`, not the egress IP itself: the egress node's gateway router IP when the egress node is local, the egress node's transit switch IP when it is in another zone, or the management port IP when the egress IP lives on a secondary host interface
+
+---
+
+#### `createNATRuleOps(...)`
+
+```go
+func (e *EgressIPController) createNATRuleOps(ni util.NetInfo, ops []ovsdb.Operation, podIPs []*net.IPNet, status egressipv1.EgressIPStatusItem,
+    egressIPName, podNamespace, podName string) ([]ovsdb.Operation, error) {
+    nats := make([]*nbdb.NAT, 0, len(podIPs))
+    // ... for each pod IP of the same family as the egress IP:
+    //     nat, err = e.buildSNATFromEgressIPStatus(ni, podIP.IP, status, egressIPName, podNamespace, podName)
+    gwRouter := &nbdb.LogicalRouter{
+        Name: ni.GetNetworkScopedGWRouterName(status.Node),
+    }
+    ops, err = libovsdbops.CreateOrUpdateNATsOps(e.nbClient, ops, gwRouter, nats...)
+    // ...
+    return ops, nil
+}
+```
+
+**Purpose**: Create SNAT rules for the pod on the egress node's gateway router
+
+**NAT Object** (built by `buildSNATFromEgressIPStatus()` via `libovsdbops.BuildSNAT()`):
 - **Type**: `snat`
 - **Logical_IP**: Pod IP (e.g., 10.244.1.5)
 - **External_IP**: EgressIP (e.g., 192.168.1.100)
+- **Logical_Port**: the egress node's management port name
 
 ---
 
-#### `setupEgressIPOnNode(egressIP)`
+#### Node and cloud integration
 
-```go
-func (c *EgressIPZoneController) setupEgressIPOnNode(egressIP string) error {
-    // This is for cloud integration (AWS, Azure, GCP)
-    // Configures secondary IP on node interface
+The zone controller does not call any cloud provider API and does not configure addresses on node interfaces.
 
-    // For AWS: Attach Elastic Network Interface (ENI)
-    // For Azure: Assign secondary IP to NIC
-    // For GCP: Add alias IP range
-
-    // Implementation varies by cloud provider
-    // Uses cloud provider SDK
-
-    if config.Kubernetes.CloudProvider == "aws" {
-        return c.setupEgressIPOnAWS(egressIP)
-    } else if config.Kubernetes.CloudProvider == "azure" {
-        return c.setupEgressIPOnAzure(egressIP)
-    }
-
-    // For bare metal, EgressIP must be routable (no secondary IP needed)
-    return nil
-}
-```
-
-**Purpose**: Configure EgressIP on node network interface (cloud integration)
+- **Cloud platforms**: the cluster manager creates, updates and deletes `CloudPrivateIPConfig` objects in `executeCloudPrivateIPConfigChange()`. An external cloud-network-config-controller acts on those objects, and `reconcileCloudPrivateIPConfig()` updates the EgressIP status once the outcome is known.
+- **Secondary host interfaces**: the ovnkube-node EgressIP controller in `go-controller/pkg/node/controllers/egressip/` (`syncEIP()`) configures the address, IP rules, routes and nftables rules on the node when an egress IP is hosted on a non-OVN host network.
 
 ---
 
@@ -479,22 +422,19 @@ func (c *EgressIPZoneController) setupEgressIPOnNode(egressIP string) error {
 ```
 Logical_Router_Policy {
     uuid        : "lrp-uuid-123"
-    priority    : 101
+    priority    : 100
     match       : "ip4.src == 10.244.1.5"
     action      : "reroute"
-    nexthops    : ["192.168.1.100"]
-    external_ids: {
-        "EgressIP": "prod-egressip",
-        "pod": "production/pod-1",
-    }
+    nexthops    : ["100.64.0.2"]   # egress node's gateway router IP (or its transit switch IP from another zone)
+    external_ids: { ... }          # built by getEgressIPLRPReRouteDbIDs()
 }
 ```
 
-**Purpose**: Reroute traffic from pod to EgressIP node
+**Purpose**: Reroute traffic from pod to EgressIP node. The policy is attached to the cluster router (`ovn_cluster_router`).
 
 **Logical Flow** (generated by northd):
 ```
-table=lr_in_policy, priority=101, match=(ip4.src == 10.244.1.5), action=(reroute(192.168.1.100))
+table=lr_in_policy, priority=100, match=(ip4.src == 10.244.1.5), action=(reroute(100.64.0.2))
 ```
 
 ---
@@ -507,10 +447,8 @@ NAT {
     type        : "snat"
     logical_ip  : "10.244.1.5"
     external_ip : "192.168.1.100"
-    external_ids: {
-        "EgressIP": "prod-egressip",
-        "pod": "production/pod-1",
-    }
+    logical_port: "k8s-node-1"     # egress node's management port
+    external_ids: { ... }          # built by getEgressIPNATDbIDs()
 }
 ```
 
@@ -546,11 +484,9 @@ status:
   items:
   - node: node-1
     egressIP: 192.168.1.100
-  conditions:
-  - type: Ready
-    status: "True"
-    lastTransitionTime: "2026-04-16T10:00:00Z"
 ```
+
+`EgressIPStatus` (`go-controller/pkg/crd/egressip/v1/types.go`) only carries `items`; it has no conditions.
 
 ---
 
@@ -560,7 +496,7 @@ status:
 sequenceDiagram
     participant Pod as Pod<br/>(10.244.1.5)<br/>production namespace
     participant OVS1 as OVS br-int<br/>(Node 1 - pod node)
-    participant GR1 as Gateway Router<br/>(Node 1)
+    participant GR1 as ovn_cluster_router<br/>(Node 1 zone)
     participant OVS2 as OVS br-int<br/>(Node 2 - EgressIP node)
     participant GR2 as Gateway Router<br/>(Node 2 - has EgressIP)
     participant Internet as Internet
@@ -568,9 +504,9 @@ sequenceDiagram
     Note over Pod,Internet: Pod on Node 1, EgressIP assigned to Node 2
 
     Pod->>OVS1: Send packet to 8.8.8.8<br/>src: 10.244.1.5
-    OVS1->>GR1: Forward to gateway router
+    OVS1->>GR1: Forward to cluster router
 
-    GR1->>GR1: Match Logical_Router_Policy:<br/>ip4.src == 10.244.1.5<br/>Action: reroute nexthop 192.168.1.100
+    GR1->>GR1: Match Logical_Router_Policy:<br/>ip4.src == 10.244.1.5<br/>Action: reroute nexthop = Node 2 transit switch IP
 
     Note over GR1: Reroute to Node 2 (EgressIP node)
 
@@ -632,17 +568,36 @@ status:
 
 ### Node Failure Detection
 
-**Health Check** (gRPC):
+**Health Check**: `checkEgressNodesReachability()` in `go-controller/pkg/clustermanager/egressip_controller.go` runs the iteration below on a ticker (`egressIPReachabilityCheckInterval`, 5 seconds):
 ```go
-// Cluster-manager periodically checks node health
-func (c *EgressIPClusterController) checkNodeHealth() {
-    for _, node := range c.assignedNodes {
-        healthy := c.isNodeHealthy(node)
-        if !healthy {
-            // Reassign EgressIPs from this node
-            c.reassignEgressIPsFromNode(node)
+func checkEgressNodesReachabilityIterate(eIPC *egressIPClusterController) {
+    // ...
+    for _, eNode := range eIPC.nodeAllocator.cache {
+        // Only probe nodes that could actually host an EgressIP
+        if selectors.Matches(eNode.labels) && eNode.isHostCIDRsReady && eNode.isReady {
+            wasReachable := eNode.knownReachable()
+            isReachable := eIPC.isReachable(eNode.name, eNode.mgmtIPs, eNode.healthClient)
+            if wasReachable && !isReachable {
+                reAddOrDelete[eNode.name] = true
+            } else if !wasReachable && isReachable {
+                reAddOrDelete[eNode.name] = false
+            }
+            // ...
+        }
+        // ...
+    }
+    // ...
+    for nodeName, shouldDelete := range reAddOrDelete {
+        if shouldDelete {
+            // ...
+            if err := eIPC.deleteEgressNode(ctx, nodeName); err != nil {
+                // ...
+            }
+        } else {
+            // ... queue the node on retryEgressNodes so it is added back
         }
     }
+    // ...
 }
 ```
 
@@ -659,60 +614,14 @@ func (c *EgressIPClusterController) checkNodeHealth() {
 
 ## Cloud Provider Integration
 
-### AWS (Elastic Network Interface)
+This repository contains no cloud provider SDK calls. On cloud platforms (`util.PlatformTypeIsEgressIPCloudProvider()`), the cluster manager drives the cloud through `CloudPrivateIPConfig` objects (API group `cloud.network.openshift.io`):
 
-**EgressIP Setup**:
-1. Cluster-manager assigns EgressIP to node-1
-2. Zone controller on node-1 calls AWS API:
-   ```go
-   // Attach secondary IP to ENI
-   ec2.AssignPrivateIpAddresses(&ec2.AssignPrivateIpAddressesInput{
-       NetworkInterfaceId: eni-id,
-       PrivateIpAddresses: []*string{aws.String("192.168.1.100")},
-   })
-   ```
+1. `reconcileEgressIP()` picks nodes with `assignEgressIPs()` but does not patch the EgressIP status yet
+2. `executeCloudPrivateIPConfigChange()` creates, updates or deletes one `CloudPrivateIPConfig` per egress IP, naming the target node
+3. An external cloud-network-config-controller attaches or detaches the address on the node's cloud network interface and reports the result on the object
+4. `reconcileCloudPrivateIPConfig()` (watched via `WatchCloudPrivateIPConfig()`) patches the EgressIP status once the assignment is confirmed, which triggers the zone controllers
 
-3. EgressIP now routable on node-1 interface
-
-**Cleanup** (on reassignment):
-```go
-// Unassign secondary IP from ENI
-ec2.UnassignPrivateIpAddresses(&ec2.UnassignPrivateIpAddressesInput{
-    NetworkInterfaceId: eni-id,
-    PrivateIpAddresses: []*string{aws.String("192.168.1.100")},
-})
-```
-
----
-
-### Azure (Secondary IP)
-
-**EgressIP Setup**:
-```go
-// Add secondary IP configuration to NIC
-networkClient.InterfaceIPConfigurations.CreateOrUpdate(ctx,
-    resourceGroup, nicName, ipConfigName,
-    network.InterfaceIPConfiguration{
-        PrivateIPAddress: to.StringPtr("192.168.1.100"),
-    },
-)
-```
-
----
-
-### GCP (Alias IP Range)
-
-**EgressIP Setup**:
-```go
-// Add alias IP range to instance
-instance.NetworkInterfaces[0].AliasIpRanges = append(
-    instance.NetworkInterfaces[0].AliasIpRanges,
-    &compute.AliasIpRange{
-        IpCidrRange: "192.168.1.100/32",
-    },
-)
-computeService.Instances.UpdateNetworkInterface(project, zone, instanceName, ...)
-```
+The per-node capacity used during assignment comes from the node's egress IP configuration annotation, parsed by `util.GetNodeEIPConfig()`.
 
 ---
 
@@ -726,7 +635,6 @@ kubectl get egressip prod-egressip -o yaml
 
 **Look for**:
 - `status.items[].node`: Which node is assigned
-- `status.conditions[]`: Ready condition
 
 ---
 
@@ -734,16 +642,16 @@ kubectl get egressip prod-egressip -o yaml
 
 ```bash
 # On EgressIP node
-ovn-nbctl --db=unix:/var/run/ovn/ovnnb_db.sock find Logical_Router_Policy priority=101
+ovn-nbctl --db=unix:/var/run/ovn/ovnnb_db.sock find Logical_Router_Policy priority=100
 ```
 
 **Expected**:
 ```
 _uuid               : lrp-uuid-123
-priority            : 101
+priority            : 100
 match               : "ip4.src == 10.244.1.5"
 action              : reroute
-nexthops            : ["192.168.1.100"]
+nexthops            : ["100.64.0.2"]
 ```
 
 ---
@@ -794,8 +702,9 @@ kubectl exec -it pod-1 -n production -- curl ifconfig.me
 - **Parent**: [C3: Cluster Manager](../components/cluster-manager.md) - EgressIP Cluster Controller
 - **Parent**: [C3: OVN Controller](../components/ovn-controller.md) - EgressIP Zone Controller
 - **Code**:
-  - Cluster Controller: `go-controller/pkg/clustermanager/egressip/`
+  - Cluster Controller: `go-controller/pkg/clustermanager/egressip_controller.go`, `go-controller/pkg/clustermanager/egressip_event_handler.go`
   - Zone Controller: `go-controller/pkg/ovn/egressip.go`
+  - Node Controller (secondary host interfaces): `go-controller/pkg/node/controllers/egressip/`
 - **CRD**: `go-controller/pkg/crd/egressip/v1/types.go`
 
 ---
@@ -805,3 +714,5 @@ kubectl exec -it pod-1 -n production -- curl ifconfig.me
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-16 | Documentation Team | Initial C4 Code - EgressIP Allocation (Interconnect Mode) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

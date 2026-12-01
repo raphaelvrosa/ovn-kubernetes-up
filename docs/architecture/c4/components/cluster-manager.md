@@ -27,7 +27,7 @@ graph TB
         direction TB
 
         subgraph "Core Infrastructure"
-            Leader[Leader Election<br/>🔑 K8s Lease<br/>15s duration, 2s retry]
+            Leader[Leader Election<br/>🔑 K8s Lease]
             WatchFactory[Watch Factory<br/>👁️ K8s API Event Listeners<br/>Nodes, CRDs, Pods]
             StatusMgr[Status Manager<br/>📊 Zone Status Consolidation<br/>EgressFirewall, EgressQoS]
             NetworkMgr[Network Manager<br/>🌐 Network Controller Lifecycle]
@@ -35,8 +35,8 @@ graph TB
         end
 
         subgraph "Default Network Controllers"
-            DefaultNetCtrl[Default Network Cluster Controller<br/>💾 IP/MAC Allocation<br/>Subnet assignment to nodes]
-            ZoneCtrl[Zone Cluster Controller<br/>🏷️ Node ID Assignment<br/>Tunnel ID allocation]
+            DefaultNetCtrl[Default Network Cluster Controller<br/>💾 networkClusterController<br/>Subnet assignment to nodes]
+            ZoneCtrl[Node Allocation Controller<br/>🏷️ Node ID Assignment<br/>Transit switch port IPs]
         end
 
         subgraph "Egress Traffic Controllers"
@@ -53,7 +53,11 @@ graph TB
 
         subgraph "Additional Features"
             DNSResolver[DNS Name Resolver Controller<br/>🌐 DNS Resolution for Firewalls]
-            RouteAdv[Route Advertisements Controller<br/>📡 BGP Route Generation<br/>FRR configuration]
+            RouteAdv[Route Advertisements Controller<br/>📡 BGP Route Generation<br/>FRRConfiguration objects]
+            ManagedBGP[Managed BGP Controller<br/>Managed FRR and RouteAdvertisements]
+            NoOverlay[No-Overlay Controller<br/>No-overlay transport validation]
+            Uplink[Uplink Controller<br/>Uplink CRD]
+            VTEP[VTEP Controller<br/>EVPN VTEP CRD status]
         end
     end
 
@@ -82,9 +86,8 @@ graph TB
     WatchFactory -->|Pod Events| UDNCtrl
 
     %% Controller to Node annotation updates
-    DefaultNetCtrl -->|Write: Pod subnet,<br/>Join IP, MAC| Nodes
-    ZoneCtrl -->|Write: Node ID,<br/>Tunnel ID| Nodes
-    EgressIPCtrl -->|Write: EgressIP<br/>node assignments| Nodes
+    DefaultNetCtrl -->|Write: Node subnets,<br/>network ID| Nodes
+    ZoneCtrl -->|Write: Node ID,<br/>transit switch port address| Nodes
 
     %% Controller to CRD status updates
     EgressIPCtrl -->|Update Status| CRDS
@@ -105,7 +108,7 @@ graph TB
 
     %% Route Advertisements
     RouteAdv -.->|Query networks| NetworkMgr
-    RouteAdv -->|Generate FRR config| K8sAPI
+    RouteAdv -->|Generate FRRConfiguration| K8sAPI
 
     %% Event Recorder
     DefaultNetCtrl -.->|Post events| Recorder
@@ -124,7 +127,7 @@ graph TB
     classDef external fill:#D6EAF8,stroke:#2874A6,stroke-width:2px,color:#000
 
     class Leader,WatchFactory,StatusMgr,NetworkMgr,Recorder core
-    class DefaultNetCtrl,ZoneCtrl,EgressIPCtrl,EgressSvcCtrl,UDNCtrl,UDNClusterMgr,EndpointMirror,NetworkConnect,DNSResolver,RouteAdv controller
+    class DefaultNetCtrl,ZoneCtrl,EgressIPCtrl,EgressSvcCtrl,UDNCtrl,UDNClusterMgr,EndpointMirror,NetworkConnect,DNSResolver,RouteAdv,ManagedBGP,NoOverlay,Uplink,VTEP controller
     class K8sAPI,Nodes,CRDS external
 ```
 
@@ -139,19 +142,17 @@ graph TB
 **Purpose**: Ensure only one cluster-manager replica is active
 
 **Mechanism**:
-- Uses Kubernetes lease object in `kube-system` namespace
-- Lease name: `ovn-kubernetes-cluster-manager`
-- Lease duration: 15 seconds
-- Retry period: 2 seconds
-- Renew deadline: 10 seconds
+- Uses a Kubernetes Lease lock (`resourcelock.LeasesResourceLock`) in the OVN-Kubernetes config namespace (`config.Kubernetes.OVNConfigNamespace`)
+- Lease name: `ovn-kubernetes-master`
+- Timings come from the `ClusterMgrHA` config section (`cluster-manager-ha-election-lease-duration`, `-renew-deadline`, `-retry-period`); the built-in defaults are 137, 107 and 26 seconds
 
 **Behavior**:
 - Only the leader executes controller logic
 - Standby replicas watch for leader failure
 - Automatic failover on leader crash or network partition
-- Failover time: ~10-20 seconds
+- Failover time is bounded by the configured lease duration
 
-**Code**: `go-controller/pkg/util/leader_election.go`
+**Code**: leader election is set up directly in `go-controller/cmd/ovnkube/ovnkube.go` with client-go's `leaderelection` package; the timing defaults live in `go-controller/pkg/config/config.go` (`HAConfig`)
 
 ---
 
@@ -233,61 +234,55 @@ graph TB
 
 #### Default Network Cluster Controller
 
-**Purpose**: Allocate subnets and IPs for the default network
+**Purpose**: Allocate per-node subnets for the default network
+
+The cluster manager has one `networkClusterController` type. `newDefaultNetworkClusterController()` instantiates it for the default network; the UDN Cluster Manager instantiates the same type for each user-defined network. Node-level allocation is delegated to `NodeAllocator`.
 
 **Responsibilities**:
-1. **Pod Subnet Allocation**:
-   - Allocates /24 subnet (configurable) to each node
+1. **Node Subnet Allocation**:
+   - Allocates a host subnet (size set by the cluster subnet's host prefix) to each node
    - Writes to Node annotation: `k8s.ovn.org/node-subnets`
    - Ensures no subnet conflicts
    - Supports IPv4, IPv6, and dual-stack
 
-2. **Join Subnet IP Allocation**:
-   - Allocates IP for node's gateway router to join switch
-   - Writes to Node annotation: `k8s.ovn.org/node-join-subnets`
+2. **Network ID**:
+   - Writes the network's ID to Node annotation: `k8s.ovn.org/network-ids`
 
-3. **MAC Address Allocation**:
-   - Allocates unique MAC for node's gateway router
-   - Writes to Node annotation: `k8s.ovn.org/node-gateway-router-lrp-ifaddr`
-
-4. **Hybrid Overlay Subnet** (if enabled):
+3. **Hybrid Overlay Subnet** (if enabled and hybrid overlay cluster subnets are configured):
    - Allocates hybrid overlay subnet for Windows nodes
    - Writes to Node annotation: `k8s.ovn.org/hybrid-overlay-node-subnet`
 
-**Code**: `go-controller/pkg/clustermanager/default_cluster_controller.go`
+**Code**: `go-controller/pkg/clustermanager/network_cluster_controller.go` (controller) and `go-controller/pkg/clustermanager/node/node_allocator.go` (`NodeAllocator.HandleAddUpdateNodeEvent()`)
 
 **Kubernetes API Operations**:
-- Watches: Nodes
+- Watches: Nodes (through the shared node controller in `go-controller/pkg/controllers/node/`)
 - Updates: Node annotations (subnet allocations)
 
 **Allocation Strategy**:
-- Sequential allocation from cluster CIDR
-- Persistent across restarts (reads existing allocations)
-- Conflict detection and resolution
+- Allocation from the cluster CIDR by the subnet allocator in `go-controller/pkg/clustermanager/node/subnet_allocator.go`
+- Persistent across restarts (existing annotations are re-reserved in `NodeAllocator.Sync()`)
 
 ---
 
-#### Zone Cluster Controller
+#### Node Allocation Controller
 
-**Purpose**: Assign Node IDs and Tunnel IDs for zone identification
+**Purpose**: Assign node IDs and the addresses derived from them
 
 **Responsibilities**:
 1. **Node ID Allocation**:
-   - Allocates unique integer ID to each node
-   - Used for zone identification
-   - Writes to Node annotation: `k8s.ovn.org/zone-id`
-   - Range: 1 to 65535
+   - Allocates a unique integer ID to each node
+   - Writes to Node annotation: `k8s.ovn.org/node-id`
 
-2. **Tunnel ID Allocation**:
-   - Allocates tunnel IDs for GENEVE tunnels
-   - Ensures unique IDs cluster-wide
+2. **Transit Switch Port Address**:
+   - Generates the node's transit switch port IPv4/IPv6 address from the node ID
+   - Writes to Node annotation: `k8s.ovn.org/node-transit-switch-port-ifaddr`
    - Used for inter-zone connectivity
 
-**Code**: `go-controller/pkg/clustermanager/zone_cluster_controller.go`
+**Code**: `go-controller/pkg/clustermanager/node_allocation_controller.go` (`nodeAllocationController.handleAddUpdateNodeEvent()`)
 
 **Kubernetes API Operations**:
 - Watches: Nodes
-- Updates: Node annotations (zone ID, tunnel ID)
+- Updates: Node annotations (node ID, transit switch port address)
 
 ---
 
@@ -299,7 +294,7 @@ graph TB
 
 **Responsibilities**:
 1. **Node Selection**:
-   - Finds nodes with `k8s.ovn.org/egress-assignable: ""` label
+   - Finds nodes matching the EgressIP's egress node selector (by default, nodes with the `k8s.ovn.org/egress-assignable` label)
    - Checks node capacity for EgressIPs
    - Considers node health and reachability
 
@@ -308,20 +303,23 @@ graph TB
    - Writes to EgressIP CRD status
    - Balances EgressIPs across nodes
 
-3. **Cloud Integration** (AWS, Azure, GCP):
-   - Validates cloud capacity for secondary IPs
-   - Does NOT allocate cloud IPs (done by zone controller)
+3. **Cloud Integration** (AWS, Azure, GCP, OpenStack):
+   - Respects the per-node capacity from the node's egress IP config annotation
+   - Requests the cloud assignment by creating `CloudPrivateIPConfig` objects, which an external cloud-network-config-controller acts on; no cloud API is called from this repository
 
-**Code**: `go-controller/pkg/clustermanager/egressip/`
+4. **Packet Mark Allocation**:
+   - Allocates a mark per EgressIP object (used for user-defined networks)
+
+**Code**: `go-controller/pkg/clustermanager/egressip_controller.go` (`egressIPClusterController`) and `go-controller/pkg/clustermanager/egressip_event_handler.go`
 
 **Kubernetes API Operations**:
-- Watches: Nodes, EgressIP CRDs
-- Updates: EgressIP status (node assignments)
+- Watches: Nodes, EgressIP CRDs, CloudPrivateIPConfig (cloud platforms)
+- Updates: EgressIP status (node assignments), CloudPrivateIPConfig objects
 
 **Health Checks**:
-- gRPC health check to nodes (if enabled)
-- Legacy TCP check to management IPs
-- Timeout: Configurable (default: 1 second)
+- gRPC health check to nodes (if `egressip-node-healthcheck-port` is set)
+- Legacy dial check to management port IPs otherwise
+- Timeout: `egressip-reachability-total-timeout` (default: 1 second; 0 disables the check)
 
 ---
 
@@ -384,7 +382,7 @@ graph TB
 **Purpose**: Coordinate multi-network controllers
 
 **Responsibilities**:
-- Manage UDN-specific cluster controllers (subnet allocation per UDN)
+- Create a `networkClusterController` per user-defined network (subnet allocation per UDN) when the network manager calls `NewNetworkController()`
 - Coordinate between primary and secondary networks
 - Report UDN network status
 
@@ -445,26 +443,16 @@ graph TB
 **Purpose**: Resolve DNS names in EgressFirewall rules
 
 **Responsibilities**:
-1. **DNS Resolution**:
+1. **DNSNameResolver Object Management**:
    - Watches EgressFirewall CRDs with DNS names
-   - Resolves DNS names to IP addresses
-   - Periodically re-resolves (TTL-based)
-
-2. **DNSNameResolver CRD Management**:
-   - Creates DNSNameResolver CRDs for each unique DNS name
-   - Updates resolved IPs in CRD status
-   - Zone controllers consume these CRDs
+   - Creates one DNSNameResolver object for each unique DNS name and deletes it when no EgressFirewall uses the name
+   - The controller does not resolve names itself; the resolved addresses are written to the object's status by the cluster DNS component, and zone controllers consume them
 
 **Code**: `go-controller/pkg/clustermanager/dnsnameresolver/`
 
 **Kubernetes API Operations**:
 - Watches: EgressFirewall CRDs
 - Creates/Updates: DNSNameResolver CRDs
-
-**Resolution Strategy**:
-- Uses system DNS resolver
-- TTL-based refresh
-- Handles resolution failures gracefully
 
 ---
 
@@ -478,8 +466,8 @@ graph TB
    - Queries all networks (default + UDNs)
 
 2. **FRR Configuration Generation**:
-   - Generates FRR BGP configuration
-   - Writes to ConfigMap for FRR daemon consumption
+   - Generates `FRRConfiguration` objects (frr-k8s API) from RouteAdvertisements
+   - frr-k8s applies them to the FRR daemons
 
 3. **Dynamic Updates**:
    - Updates routes on network changes
@@ -488,10 +476,21 @@ graph TB
 **Code**: `go-controller/pkg/clustermanager/routeadvertisements/`
 
 **Kubernetes API Operations**:
-- Watches: Nodes, Networks
-- Updates: ConfigMap with FRR config
+- Watches: RouteAdvertisements, FRRConfiguration, NADs, Nodes, Namespaces
+- Creates/Updates: FRRConfiguration objects; updates RouteAdvertisements status
 
 **Feature Flag**: `EnableRouteAdvertisements`
+
+---
+
+#### Other controllers started by `NewClusterManager()`
+
+| Controller | Code | Started when |
+|------------|------|--------------|
+| Managed BGP | `go-controller/pkg/clustermanager/managedbgp/` | Route advertisements enabled and a managed FRR namespace is configured |
+| No-Overlay | `go-controller/pkg/clustermanager/nooverlay/` | Route advertisements enabled and the default transport is no-overlay |
+| Uplink | `go-controller/pkg/clustermanager/uplink/` | Uplink feature enabled |
+| VTEP | `go-controller/pkg/clustermanager/vtep/` | EVPN enabled |
 
 ---
 
@@ -504,23 +503,21 @@ sequenceDiagram
     participant K8s as Kubernetes API
     participant WF as Watch Factory
     participant Leader as Leader Election
-    participant DefaultCtrl as Default Network Controller
-    participant ZoneCtrl as Zone Controller
+    participant DefaultCtrl as Default Network Cluster Controller
+    participant ZoneCtrl as Node Allocation Controller
     participant Node as Node Annotation
 
     K8s->>WF: Node Added Event
     WF->>Leader: Check if active leader
     Leader-->>DefaultCtrl: Leader active
 
-    DefaultCtrl->>DefaultCtrl: Allocate pod subnet<br/>from cluster CIDR
-    DefaultCtrl->>DefaultCtrl: Allocate join subnet IP
-    DefaultCtrl->>DefaultCtrl: Allocate gateway MAC
-    DefaultCtrl->>Node: Write annotations:<br/>pod-subnet, join-subnet, MAC
+    DefaultCtrl->>DefaultCtrl: Allocate node subnet<br/>from cluster CIDR
+    DefaultCtrl->>Node: Write annotations:<br/>node-subnets, network-ids
 
     WF->>ZoneCtrl: Node Added Event
     ZoneCtrl->>ZoneCtrl: Allocate Node ID
-    ZoneCtrl->>ZoneCtrl: Allocate Tunnel ID
-    ZoneCtrl->>Node: Write annotations:<br/>zone-id, tunnel-id
+    ZoneCtrl->>ZoneCtrl: Generate transit switch port address
+    ZoneCtrl->>Node: Write annotations:<br/>node-id, node-transit-switch-port-ifaddr
 
     Node->>K8s: Updated Node object
 ```
@@ -542,11 +539,8 @@ sequenceDiagram
     K8s->>WF: EgressIP Created Event
     WF->>EgressIPCtrl: New EgressIP
 
-    EgressIPCtrl->>K8s: List nodes with<br/>egress-assignable label
-    K8s-->>EgressIPCtrl: Node list
-
-    EgressIPCtrl->>HealthCheck: Check node reachability
-    HealthCheck-->>EgressIPCtrl: Reachable nodes
+    HealthCheck-->>EgressIPCtrl: Periodic reachability results<br/>(cached per node)
+    EgressIPCtrl->>EgressIPCtrl: Assignable nodes from cache:<br/>match egress node selector,<br/>ready and reachable
 
     EgressIPCtrl->>EgressIPCtrl: Select node(s)<br/>based on capacity
     EgressIPCtrl->>K8s: Update EgressIP status<br/>with node assignment
@@ -592,7 +586,7 @@ sequenceDiagram
 
 - **Replicas**: 3 (on control plane nodes)
 - **Leader Election**: Active-passive (1 active leader)
-- **Failover**: ~10-20 seconds on leader failure
+- **Failover**: bounded by the leader election lease duration
 - **Consistency**: Leader writes to K8s API (serialized)
 
 ### Bottlenecks
@@ -611,7 +605,7 @@ sequenceDiagram
 - **Symptom**: No active leader, controllers not running
 - **Detection**: Lease not renewed
 - **Recovery**: Standby replica becomes leader automatically
-- **Impact**: ~10-20 second delay in processing events
+- **Impact**: events are not processed until a new leader acquires the lease
 
 ### Node Allocation Failures
 
@@ -637,11 +631,14 @@ All metrics exposed on port 9109 (`/metrics` endpoint).
 
 | Metric | Type | Description |
 |--------|------|-------------|
-| `ovnkube_clustermanager_leader_status` | Gauge | 1 if this replica is leader, 0 otherwise |
-| `ovnkube_clustermanager_subnet_allocations_total` | Counter | Total subnet allocations |
-| `ovnkube_clustermanager_egressip_assignments_total` | Counter | Total EgressIP assignments |
-| `ovnkube_clustermanager_egressip_node_health_total` | Counter | EgressIP node health check results |
-| `ovnkube_clustermanager_udn_count` | Gauge | Number of UserDefinedNetworks |
+| `ovnkube_clustermanager_leader` | Gauge | 1 if this replica is leader, 0 otherwise |
+| `ovnkube_clustermanager_num_v4_host_subnets` / `num_v6_host_subnets` | Gauge | Total host subnets possible per network |
+| `ovnkube_clustermanager_allocated_v4_host_subnets` / `allocated_v6_host_subnets` | Gauge | Host subnets allocated to nodes |
+| `ovnkube_clustermanager_num_egress_ips` | Gauge | Number of defined egress IP addresses |
+| `ovnkube_clustermanager_egress_ips_node_unreachable_total` | Counter | Times an assigned egress node was found unreachable |
+| `ovnkube_clustermanager_user_defined_networks` | Gauge | Number of UserDefinedNetworks |
+
+Metrics are defined in `go-controller/pkg/metrics/cluster_manager.go`.
 
 ---
 
@@ -661,3 +658,5 @@ All metrics exposed on port 9109 (`/metrics` endpoint).
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-16 | Documentation Team | Initial C3 Component - Cluster Manager (Interconnect Mode) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

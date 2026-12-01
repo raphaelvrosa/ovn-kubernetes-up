@@ -25,7 +25,7 @@ Create and manage OVN logical routers, ports, policies, and routes that enable p
 | **Runs On** | Every node (per-zone) |
 | **Scope** | Zone-local OVN topology |
 | **Leader Election** | No (each zone manages its own resources) |
-| **Metrics Port** | 9108 |
+| **Started By** | Default network controller, only when `util.IsNetworkConnectEnabled()` is true (`--enable-multi-network`, `--enable-network-segmentation` and `--enable-network-connect`) |
 
 ### API Versions
 
@@ -37,16 +37,17 @@ Create and manage OVN logical routers, ports, policies, and routes that enable p
 
 | File | Purpose |
 |------|---------|
-| `go-controller/pkg/ovn/controller/networkconnect/controller.go` | Main controller logic (417 lines) |
-| `go-controller/pkg/ovn/controller/networkconnect/topology.go` | OVN resource creation (972 lines) |
-| `go-controller/pkg/ovn/controller/networkconnect/static_subnet_and_tunnel_key_generator.go` | Tunnel key and P2P subnet calculation (199 lines) |
-| `go-controller/pkg/crd/clusternetworkconnect/v1/types.go` | ClusterNetworkConnect CRD types (189 lines) |
+| `go-controller/pkg/ovn/controller/networkconnect/controller.go` | Controller wiring, event filters, CNC/Node/NAD/Service reconcilers |
+| `go-controller/pkg/ovn/controller/networkconnect/topology.go` | OVN resource creation and cleanup (router, ports, policies, routes, load balancer group, ACLs) |
+| `go-controller/pkg/ovn/controller/networkconnect/repair.go` | Startup cleanup of OVN objects that belong to deleted CNCs |
+| `go-controller/pkg/ovn/controller/networkconnect/static_subnet_and_tunnel_key_generator.go` | Tunnel key and P2P subnet calculation |
+| `go-controller/pkg/crd/clusternetworkconnect/v1/types.go` | ClusterNetworkConnect CRD types |
 
 ---
 
 ## Architecture
 
-### Three-Tier Architecture
+### Two-Tier Architecture
 
 The Network Connect feature uses a **two-tier architecture** (no node-level component):
 
@@ -58,21 +59,25 @@ The Network Connect feature uses a **two-tier architecture** (no node-level comp
 │  ├─ Watches: ClusterNetworkConnect, NAD, Namespace         │
 │  ├─ Allocates: Connect subnets (per network)               │
 │  ├─ Allocates: Tunnel ID for connect-router                │
-│  └─ Updates: CNC annotations with allocations              │
+│  ├─ Updates: CNC annotations with allocations              │
+│  └─ Updates: CNC status condition "Accepted"               │
 └─────────────────────────────────────────────────────────────┘
                             │
-                            │ Annotations: network-connect-subnet
-                            │              connect-router-tunnel-key
+                            │ Annotations: k8s.ovn.org/network-connect-subnet
+                            │              k8s.ovn.org/connect-router-tunnel-key
                             ▼
 ┌─────────────────────────────────────────────────────────────┐
 │ Tier 2: Zone Controller (ovnkube-controller, THIS)         │
 │                                                             │
 │  Network Connect Controller (per-zone)                     │
-│  ├─ Watches: ClusterNetworkConnect, Node, NAD              │
+│  ├─ Watches: ClusterNetworkConnect, Node, Service          │
+│  ├─ Notified by network manager: NAD, node+network refs    │
 │  ├─ Creates: Connect-router (1 per CNC)                    │
 │  ├─ Creates: Patch ports (connect ↔ network routers)       │
 │  ├─ Creates: Routing policies (on network routers)         │
-│  └─ Creates: Static routes (on connect-router)             │
+│  ├─ Creates: Static routes (on connect-router)             │
+│  ├─ Creates: Load_Balancer_Group (ServiceNetwork)          │
+│  └─ Creates: ACLs + address set (ServiceNetwork only)      │
 └─────────────────────────────────────────────────────────────┘
                             │
                             │ OVN NBDB Operations
@@ -83,11 +88,13 @@ The Network Connect feature uses a **two-tier architecture** (no node-level comp
 │  ├─ Logical_Router: connect_router_<cnc-name>              │
 │  ├─ Logical_Router_Port: crtor-* and rtocr-* ports         │
 │  ├─ Logical_Router_Policy: priority 9001 reroute policies  │
-│  └─ Logical_Router_Static_Route: routes to pod subnets     │
+│  ├─ Logical_Router_Static_Route: routes to pod subnets     │
+│  ├─ Load_Balancer_Group: cnc_svc_<cnc-name>                │
+│  └─ ACL (priority 500/475/450) on network switches         │
 └─────────────────────────────────────────────────────────────┘
 ```
 
-**No Tier 3 Component**: Network Connect operates entirely at the OVN logical layer. There are no host-level configurations or iptables rules required.
+**No Tier 3 Component**: Network Connect operates entirely at the OVN logical layer. ovnkube-node has no network connect code.
 
 ### Component Diagram
 
@@ -97,12 +104,14 @@ graph TB
         CNC[ClusterNetworkConnect CR]
         NODE[Node]
         NAD[NetworkAttachmentDefinition]
+        SVC[Service]
     end
 
     subgraph "Network Connect Controller"
         CNCCTRL[CNC Controller<br/>Reconciles ClusterNetworkConnect]
         NODECTRL[Node Controller<br/>Reconciles Node changes]
-        NADREC[NAD Reconciler<br/>Handles NAD updates]
+        NADREC[NAD / network-ref Reconcilers<br/>Called by network manager]
+        SVCCTRL[Service Controller<br/>Reconciles Service create/protocol change]
         CACHE[CNC Cache<br/>networkConnectState]
     end
 
@@ -112,21 +121,27 @@ graph TB
         NRPORTS[Logical_Router_Port<br/>rtocr-* ports]
         LRP[Logical_Router_Policy<br/>priority 9001]
         LRSR[Logical_Router_Static_Route<br/>to pod subnets]
+        LBG[Load_Balancer_Group<br/>cnc_svc_*]
+        ACL[ACL + Address_Set<br/>ServiceNetwork without PodNetwork]
     end
 
     CNC -->|watch| CNCCTRL
     NODE -->|watch| NODECTRL
-    NAD -->|triggers| NADREC
+    NAD -->|via network manager| NADREC
+    SVC -->|watch| SVCCTRL
 
     CNCCTRL -->|queue| CACHE
     NODECTRL -->|requeue CNCs| CNCCTRL
     NADREC -->|requeue CNCs| CNCCTRL
+    SVCCTRL -->|requeue CNCs| CNCCTRL
 
     CACHE -->|create/update| CR
     CACHE -->|create/update| CRPORTS
     CACHE -->|create/update| NRPORTS
     CACHE -->|create/update| LRP
     CACHE -->|create/update| LRSR
+    CACHE -->|create/update| LBG
+    CACHE -->|create/update| ACL
 
     CR -.->|references| CRPORTS
     LRP -.->|nexthop| CRPORTS
@@ -138,34 +153,49 @@ graph TB
 | Resource | Events | Purpose |
 |----------|--------|---------|
 | **ClusterNetworkConnect** | Add, Update, Delete | Create/update/delete connect-router and routing topology |
-| **Node** | Add, Update, Delete | Update routing policies and static routes when nodes change zones or subnets |
-| **NetworkAttachmentDefinition** | Add, Update, Delete | Requeue CNCs when NADs matching network selectors change |
+| **Node** | Add, Update, Delete | Requeue every CNC so ports and static routes follow node changes |
+| **Service** | Add, Update | Requeue CNCs with `ServiceNetwork` connectivity whose connected networks contain the service |
+| **NetworkAttachmentDefinition** | (no informer) | Network manager calls the registered NAD reconciler; CNCs indexed by that network ID are requeued |
+| **Node + network activity** | (no informer) | Network manager calls the registered network-ref reconciler when a network becomes active/inactive on a node; CNCs indexed by that network are requeued |
 
 **Update Filters**:
-- **ClusterNetworkConnect**: Only process if annotations (`network-connect-subnet`, `connect-router-tunnel-key`) or `spec.connectivity` changed
-- **Node**: Only process if zone annotation, subnet annotation, or node ID annotation changed
-- **NAD**: NAD reconciler is triggered by network manager; requeues matching CNCs
+- **ClusterNetworkConnect** (`cncNeedsUpdate`): only process if the `k8s.ovn.org/network-connect-subnet` or `k8s.ovn.org/connect-router-tunnel-key` annotation changed, or `spec.connectivity` changed. Selector changes are not watched here: the cluster manager turns them into subnet annotation updates.
+- **Node** (`nodeNeedsUpdate`): only process if the node subnet annotation changed, or the node ID annotation was set for the first time.
+- **Service** (`serviceNeedsUpdate`): only process creates and updates that change the set of protocols in `spec.ports`. Deletes are ignored because `Load_Balancer_Group.load_balancer` is a weak reference that OVSDB garbage-collects.
 
 ### Manages
 
 | OVN Resource | Ownership | Lifecycle |
 |--------------|-----------|-----------|
-| **Logical_Router** | 1 per ClusterNetworkConnect | Created on CNC creation, deleted on CNC deletion |
-| **Logical_Router_Port** | Multiple per connected network | Created when network selected, deleted when network removed |
-| **Logical_Router_Policy** | N×(N-1) per CNC (full mesh) | Created for each network pair, deleted when network removed |
-| **Logical_Router_Static_Route** | Multiple per network | Created for each node subnet, deleted when network/node removed |
+| **Logical_Router** | 1 per ClusterNetworkConnect (`connect_router_<cnc>`) | Created once the tunnel key annotation is present, deleted on CNC deletion |
+| **Logical_Router_Port** | Per connected network (per node for Layer3) | Created when the network is connected and active on the node, deleted when the network is removed or inactive |
+| **Logical_Router_Policy** | On each locally active network router: one per destination network and IP family | Created for every other network in the subnet annotation, deleted when either network is removed |
+| **Logical_Router_Static_Route** | On the connect-router: per node subnet (Layer3) or per network subnet (Layer2) | Deleted when the network/node is removed or the network is inactive on the node |
+| **Load_Balancer_Group** | 1 per CNC with `ServiceNetwork` (`cnc_svc_<cnc>`) | Holds the `*_cluster` service load balancers of all connected networks; attached to each locally active network switch |
+| **ACL** + **Address_Set** | Only when `ServiceNetwork` is set without `PodNetwork` | `pass-service` (500), `pass-same-network-<id>` (475), `drop-pod` (450) on connected network switches |
 
 **ExternalIDs Ownership**:
+
+The connect-router carries only the owner keys:
+
 ```go
 {
+    "k8s.ovn.org/name":             "<cnc-name>",
     "k8s.ovn.org/owner-controller": "ovnkube-network-connect-controller",
     "k8s.ovn.org/owner-type":       "ClusterNetworkConnect",
-    "k8s.ovn.org/name":             "<cnc-name>",
-    "k8s.ovn.org/network-id":       "<network-id>",
-    "k8s.ovn.org/node-id":          "<node-id>",  // Layer3 only
-    "k8s.ovn.org/router-name":      "<router-name>",
 }
 ```
+
+Ports, policies, routes, ACLs and the address set are built from `DbObjectIDs` (see `go-controller/pkg/libovsdb/ops/db_object_types.go`), so they additionally carry `k8s.ovn.org/id` (the primary ID) and the type-specific keys below. Only `k8s.ovn.org/name` has the prefix; the other keys are bare:
+
+| Object | Extra keys |
+|--------|-----------|
+| Logical_Router_Port | `network-id`, `node-id` (`0` for Layer2), `router-name` |
+| Logical_Router_Policy | `source-network-id`, `destination-network-id`, `ip-family`, `router-name` |
+| Logical_Router_Static_Route | `network-id`, `node-id` (`0` for Layer2), `ip-family` |
+| ACL | `type` (`pass-service`, `drop-pod`, `pass-same-network-<network-id>`) |
+
+The `Load_Balancer_Group` has no external IDs; it is found by name.
 
 ### Dependencies
 
@@ -174,8 +204,9 @@ graph TB
 
 **Peer Dependencies**:
 - **Network Manager**: Provides network information (topology type, subnets, router names)
-- **Default Network Controller**: Creates network routers that connect-router links to
-- **User Defined Network Controller**: Creates UDN routers that connect-router links to
+- **Default Network Controller**: Creates and starts this controller (the default network itself is never connected)
+- **User Defined Network Controllers**: Create the Layer3 cluster routers and Layer2 transit routers that connect-router links to
+- **Services Controller**: Creates the per-network `*_cluster` load balancers added to the CNC's load balancer group
 
 **Downstream Dependencies**:
 - None (no Tier 3 component)
@@ -199,30 +230,36 @@ stateDiagram-v2
     WaitingTunnelID --> WatchingCNC: Wait for cluster manager
 
     CreateRouter --> CreatePorts: Connect router created
-    CreatePorts --> CreatePolicies: Ports created (local-active only)
+    CreatePorts --> CreatePolicies: Ports created
     CreatePolicies --> CreateRoutes: Policies created
     CreateRoutes --> WatchingCNC: Sync complete
 
     WatchingCNC --> RequeueCNCs: Node Add/Update/Delete
     RequeueCNCs --> ParseAnnotations: Reprocess all CNCs
 
-    WatchingCNC --> RequeueMatchingCNCs: NAD Update
+    WatchingCNC --> RequeueMatchingCNCs: NAD / network-ref / Service event
     RequeueMatchingCNCs --> ParseAnnotations: Reprocess matching CNCs
 
-    CleanupCNC --> DeletePorts: Remove network connections
-    DeletePorts --> DeletePolicies: Ports deleted
-    DeletePolicies --> DeleteRouter: Policies deleted
+    CleanupCNC --> DeleteLBGAndACLs: Remove service LBG and partial-connectivity ACLs
+    DeleteLBGAndACLs --> DeletePortsAndPolicies: Network router ports and policies
+    DeletePortsAndPolicies --> DeleteRouter: Connect router (with its ports and routes)
     DeleteRouter --> [*]: Cleanup complete
 ```
 
 ### Reconciliation Steps
 
-#### CNC Reconciliation (`reconcileCNC`)
+#### Startup (`Start`)
+
+`Start` registers the NAD and network-ref reconcilers with the network manager and then calls `controllerutil.StartWithInitialSync`. The initial sync is `repairStaleCNCs`, which runs once after informers sync and before workers start. It removes OVN objects owned by CNCs that no longer exist in the API, in this order: ACLs (and address sets), load balancer groups, network router ports and policies, connect routers.
+
+#### CNC Reconciliation (`reconcileCNC` → `syncCNC`)
+
+`reconcileCNC` takes the controller write lock, looks the CNC up in the lister and calls `cleanupCNC` if it is gone, `syncCNC` otherwise.
 
 ```go
-func (c *Controller) reconcileCNC(key string) error {
-    // STEP 1: Get or create CNC state
-    cncState := c.cncCache[cnc.Name]
+func (c *Controller) syncCNC(cnc *networkconnectv1.ClusterNetworkConnect) error {
+    // Get or create the cache entry
+    cncState, exists := c.cncCache[cnc.Name]
     if !exists {
         cncState = &networkConnectState{
             name:              cnc.Name,
@@ -231,186 +268,212 @@ func (c *Controller) reconcileCNC(key string) error {
         c.cncCache[cnc.Name] = cncState
     }
 
-    // STEP 2: Create connect router (one-time operation)
+    // Parse allocated subnets: map[owner][]*net.IPNet,
+    // e.g. {"layer3_1": [192.168.0.0/24], "layer2_2": [192.168.1.0/31]}
+    allocatedSubnets, err := util.ParseNetworkConnectSubnetAnnotation(cnc)
+    // ... (error handling)
+    // Refresh the networkID -> CNC index used by NAD / network-ref requeues
+    c.updateCNCNetworkIDsLocked(cnc.Name, networkIDsFromAllocatedSubnets(allocatedSubnets))
+
+    // STEP 1: create the connect router (one-time operation)
     if cncState.tunnelID == 0 {
-        tunnelID := ParseNetworkConnectTunnelKeyAnnotation(cnc)
+        tunnelID, err := util.ParseNetworkConnectTunnelKeyAnnotation(cnc)
+        // ... (error handling)
         if tunnelID == 0 {
-            return nil  // Wait for cluster manager to set annotation
+            // No error: the CNC update event from cluster manager triggers reconciliation again
+            return nil
         }
-        EnsureConnectRouter(cnc, tunnelID)
+        if err := c.ensureConnectRouter(cnc, tunnelID); err != nil {
+            return fmt.Errorf("failed to ensure connect router for CNC %s: %v", cnc.Name, err)
+        }
         cncState.tunnelID = tunnelID
     }
 
-    // STEP 3: Parse allocated subnets from annotation
-    allocatedSubnets := ParseNetworkConnectSubnetAnnotation(cnc)
-    // allocatedSubnets: map[owner]subnets
-    // Example: {"layer3_1": [192.168.0.0/24], "layer2_2": [10.0.0.0/31]}
-
-    // STEP 4: Sync network connections
-    syncNetworkConnections(cnc, allocatedSubnets)
+    return c.syncNetworkConnections(cnc, allocatedSubnets) // error wrapped in the real code
 }
 ```
 
-**Connect Router Creation** (one-time):
+**Connect Router Creation** (`ensureConnectRouter`, one-time):
 ```go
 router := &nbdb.LogicalRouter{
-    Name: "connect_router_<cnc-name>",
+    Name:        routerName, // "connect_router_<cnc-name>"
+    ExternalIDs: buildLRExternalIDs(cnc.Name),
     Options: map[string]string{
         "requested-tnl-key": strconv.Itoa(tunnelID),
     },
-    ExternalIDs: {
-        "k8s.ovn.org/name":             cnc.Name,
-        "k8s.ovn.org/owner-controller": "ovnkube-network-connect-controller",
-        "k8s.ovn.org/owner-type":       "ClusterNetworkConnect",
-    },
+    Copp: &copp.UUID, // default COPP
 }
-CreateOrUpdateLogicalRouter(router)
+err = libovsdbops.CreateOrUpdateLogicalRouter(c.nbClient, router, &router.ExternalIDs, &router.Options, &router.Copp)
 ```
 
 #### Network Connections Sync (`syncNetworkConnections`)
 
+The function body is long; this is its order of operations (abbreviated, not literal code):
+
 ```go
-func (c *Controller) syncNetworkConnections(cnc, allocatedSubnets) error {
-    // STEP 1: Calculate network changes
-    desiredNetworks := keys(allocatedSubnets)
-    connectedNetworks := cncState.connectedNetworks
-    networksToCreate := desiredNetworks - connectedNetworks
-    networksToDelete := connectedNetworks - desiredNetworks
+func (c *Controller) syncNetworkConnections(cnc *networkconnectv1.ClusterNetworkConnect, allocatedSubnets map[string][]*net.IPNet) error {
+    // List all nodes, record c.localZoneNode (the node whose name equals c.zone)
+    allNodes, currentNodeIDs, err := c.computeNodeInfo()
 
-    // STEP 2: For each desired network, ensure ports, policies, and routes
+    // desired = owners in the annotation; connected = cncState.connectedNetworks
+    networksToDelete := cncState.connectedNetworks.Difference(desiredNetworks)
+    networksToCreate := desiredNetworks.Difference(cncState.connectedNetworks)
+
+    serviceConnectivityDesired := serviceConnectivityEnabled(cnc)
+    podConnectivityDesired := podConnectivityEnabled(cnc)
+    partialConnectivityDesired := serviceConnectivityDesired && !podConnectivityDesired
+
+    // Before any connectivity exists: address set + ACL definitions (ServiceNetwork without PodNetwork)
+    if partialConnectivityDesired {
+        partialConnState, err = c.preparePartialConnectivityACLs(cncName, allocatedSubnets)
+    }
+    // Create the CNC's Load_Balancer_Group "cnc_svc_<cnc>" (ServiceNetwork)
+    if serviceConnectivityDesired {
+        // CreateOrUpdateLoadBalancerGroup + findCNCServiceLBGroup
+    }
+
+    // One transaction per desired network; errors are collected and the loop continues
     for owner, subnets := range allocatedSubnets {
-        netInfo := networkManager.GetNetworkByID(networkID)
-        localActive := localNode != nil && networkManager.NodeHasNetwork(localNode.Name, netInfo.GetNetworkName())
+        netInfo := c.networkManager.GetNetworkByID(networkID) // unknown network: skipped
+        localActive := c.localZoneNode != nil && c.networkManager.NodeHasNetwork(c.localZoneNode.Name, netInfo.GetNetworkName())
+        // localActive and network router missing in NBDB: error recorded, network retried later
 
-        // Create/update ports (local-active: full pair; remote nodes: connect-router port only)
-        ops = ensureConnectPortsOps(ops, cnc, netInfo, subnets, allNodes, localActive)
-
-        // Create/update routing policies (local-active only)
+        if partialConnectivityDesired && localActive {
+            createOps, err = c.ensurePartialConnectivityACLsOps(createOps, partialConnState, networkID)
+        }
+        createOps, err = c.ensureConnectPortsOps(createOps, cnc, netInfo, subnets, allNodes, localActive)
         if localActive {
-            ops = ensureRoutingPoliciesOps(ops, cncName, netInfo, allocatedSubnets, localNode)
+            createOps, err = c.ensureRoutingPoliciesOps(createOps, cncName, netInfo, allocatedSubnets)
         }
-
-        // Create/update static routes (local-active for Layer2, all zones for Layer3)
-        if netInfo.TopologyType() != Layer2 || localActive {
-            ops = ensureStaticRoutesOps(ops, cnc, netInfo, subnets, allNodes)
+        createOps, err = c.ensureStaticRoutesOps(createOps, cnc, netInfo, subnets, allNodes, localActive)
+        if serviceConnectivityDesired {
+            createOps, err = c.ensureLoadBalancerGroupOps(createOps, serviceLBG, netInfo, localActive)
         }
-
-        // Transact per network
-        TransactAndCheck(ops)
-        cncState.connectedNetworks.Insert(owner)
+        // libovsdbops.TransactAndCheck(c.nbClient, createOps)
+        // on success: cncState.connectedNetworks.Insert(owner)
     }
 
-    // STEP 3: Cleanup deleted nodes
-    DeleteLogicalRouterPortWithPredicate(connectRouterName, func(port) {
-        return port.ExternalIDs["name"] == cncName && !currentNodeIDs.Has(port.ExternalIDs["node-id"])
-    })
-    DeleteLogicalRouterStaticRoutesWithPredicate(connectRouterName, func(route) {
-        return route.ExternalIDs["name"] == cncName && !currentNodeIDs.Has(route.ExternalIDs["node-id"])
-    })
+    // One transaction: connect-router ports and static routes of this CNC whose
+    // node-id is neither "0" (Layer2) nor a current node ID
 
-    // STEP 4: Cleanup removed networks
-    for owner := range networksToDelete {
-        // Delete all ports for this network (both connect-router and network-router sides)
-        DeleteLogicalRouterPortWithPredicate(routerName, func(port) {
-            return port.ExternalIDs["name"] == cncName && port.ExternalIDs["network-id"] == networkID
-        })
+    // One transaction per removed network: its ports (found by network-id on every router),
+    // policies whose source-network-id or destination-network-id is this network,
+    // its static routes on the connect router, its LBs in the LBG and the LBG attachment
+    // on its switch, and its partial-connectivity ACLs
+    // on success: cncState.connectedNetworks.Delete(owner)
 
-        // Delete all routing policies (both FROM this network and TO this network)
-        DeleteLogicalRouterPoliciesWithPredicate(routerName, func(policy) {
-            return policy.ExternalIDs["name"] == cncName &&
-                   (policy.ExternalIDs["source-network-id"] == networkID ||
-                    policy.ExternalIDs["destination-network-id"] == networkID)
-        })
+    // ServiceNetwork was enabled and is no longer: c.cleanupServiceConnectivity(cncName)
+    // Partial connectivity was active and is no longer: c.cleanupPartialConnectivity(cncName)
 
-        // Delete all static routes for this network
-        DeleteLogicalRouterStaticRoutesWithPredicate(connectRouterName, func(route) {
-            return route.ExternalIDs["name"] == cncName && route.ExternalIDs["network-id"] == networkID
-        })
-
-        cncState.connectedNetworks.Delete(owner)
-    }
+    // The serviceNetworkConnectEnabled / podNetworkConnectEnabled flags in the cache
+    // are only updated when no error was collected
+    return utilerrors.Join(errs...)
 }
 ```
+
+Ports, routing policies and static routes are programmed for every connected network regardless of the `connectivity` value. When only `ServiceNetwork` is requested, pod-to-pod traffic between the networks is blocked by the partial-connectivity ACLs described below, not by omitting routes.
+
+#### CNC Deletion (`cleanupCNC`)
+
+1. Drop the CNC from the network ID index.
+2. If the CNC is not in `cncCache`, stop (stale OVN state from an earlier process is handled by `repairStaleCNCs`).
+3. `cleanupNetworkConnections`: remove the service LBG from all switches and delete it (if `ServiceNetwork` was enabled); remove partial-connectivity ACLs and the address set (if they were active); delete this CNC's ports and policies from the network routers.
+4. `deleteConnectRouter`: delete the connect router, which removes its ports and static routes.
+5. Delete the cache entry.
 
 #### Node Reconciliation (`reconcileNode`)
 
 ```go
 func (c *Controller) reconcileNode(key string) error {
-    // Node changes affect static routes and port types (local vs remote)
-    // Requeue ALL CNCs because connect-router needs routes to all nodes across all zones
-    cncs := c.cncLister.List(labels.Everything())
-    for _, cnc := range cncs {
-        c.cncController.Reconcile(cnc.Name)
+    _, err := c.nodeLister.Get(key)
+    if err != nil {
+        if apierrors.IsNotFound(err) {
+            // Node was deleted, requeue all CNCs to update routes
+            return c.requeueAllCNCs()
+        }
+        return err
     }
+    // All nodes are processed (not just the local zone) because the connect-router
+    // needs static routes to all node subnets across all zones.
+    return c.requeueAllCNCs()
 }
 ```
 
 **Why requeue all CNCs on node changes?**
-- Node zone change: Port type changes (local ↔ remote)
-- Node subnet change: Static routes need updating
-- Node add/delete: New routes or route cleanup needed
-- Connect-router needs routes to **all nodes across all zones** (not just local zone)
+- Node subnet change: static routes need updating
+- Node ID allocated: ports and routes for that node can be created
+- Node add/delete: new ports/routes, or cleanup of the deleted node's ports/routes
+- Connect-router needs routes to **all nodes across all zones** (not just the local zone)
 
-#### NAD Reconciliation (`syncNAD`)
+#### NAD and Network Activity (`syncNAD`, `syncNetworkRef`)
+
+Neither is fed by an informer; the network manager calls them. Both end in `reconcileCNCsForNetworkIDs`, which requeues the CNCs listed in the `cncsByNetworkID` index (built from each CNC's subnet annotation in `syncCNC`).
 
 ```go
 func (c *Controller) syncNAD(key string) error {
-    // NAD changes may affect which networks match CNC selectors
-    nadNetwork := networkManager.GetNetInfoForNADKey(key)
-    networkID := nadNetwork.GetNetworkID()
-
-    // Find CNCs that select this network
-    cncs := c.cncLister.List(labels.Everything())
-    for _, cnc := range cncs {
-        subnets := ParseNetworkConnectSubnetAnnotation(cnc)
-        for owner := range subnets {
-            ownerNetworkID := ParseNetworkOwner(owner)
-            if ownerNetworkID == networkID {
-                c.cncController.Reconcile(cnc.Name)  // Requeue matching CNC
-                break
-            }
+    // ...
+    nadNetwork := c.networkManager.GetNetInfoForNADKey(key)
+    if nadNetwork != nil {
+        // Common path: the NAD's network is rendered, requeue CNCs by its network ID
+        networkID := nadNetwork.GetNetworkID()
+        if networkID == types.InvalidID {
+            return nil
         }
+        c.reconcileCNCsForNetworkIDs(networkID)
+        return nil
     }
+    // Dynamic UDN: the network can be filtered out locally. Fall back to the
+    // network name and resolve matching indexed CNC network IDs.
+    networkName := c.networkManager.GetNetworkNameForNADKey(key)
+    c.reconcileCNCsForNetworkIDs(c.networkIDsForNetworkName(networkName)...)
+    return nil
 }
 ```
+
+`syncNetworkRef` handles `node/networkName` keys queued when the network manager reports that a network became active or inactive on a node. It resolves the network name to indexed network IDs and requeues the matching CNCs, so remote ports and routes follow dynamic UDN allocation.
+
+#### Service Reconciliation (`reconcileService`)
+
+For a created service (or one whose protocol set changed), the controller resolves the primary network of the service's namespace, and requeues every CNC that has `ServiceNetwork` in `spec.connectivity` and that network in its `connectedNetworks` cache. Services in namespaces on the default network are ignored.
 
 ### Concurrency
 
 **Single Global Lock**:
 ```go
 type Controller struct {
-    sync.RWMutex  // Protects all controller state
+    // ...
+    // Single global lock protecting all controller state
+    sync.RWMutex
     cncCache map[string]*networkConnectState
+    cncNetworkIDs map[string]sets.Set[int]
+    cncsByNetworkID map[int]sets.Set[string]
+    // ...
 }
 ```
 
-**Threadiness**: 1 worker per controller (CNC, Node, NAD reconcilers)
+**Threadiness**: 1 worker for each of the five queues (CNC, Node, Service controllers; NAD and network-ref reconcilers).
 
-**Why single-threaded?**
-- Complex interdependencies: Ports, policies, and routes reference each other
-- Full mesh topology: N networks create N×(N-1) policies
-- Transaction size control: Each network transacted separately
-- Cache consistency: `connectedNetworks` tracking requires serialized access
+`reconcileCNC` holds the write lock for the whole sync; `reconcileService` holds the read lock. Node, NAD and network-ref handlers only enqueue CNC keys.
 
 ### Error Handling
 
-**Transient Errors** (retry with backoff):
-- Network router not yet created (wait for network controller)
-- Node missing annotations (wait for node controller)
-- CNC missing tunnel key annotation (wait for cluster manager)
+**Retried through the workqueue** (rate limited; the CNC, Node and Service controllers use the framework default of 15 attempts, the NAD and network-ref reconcilers retry indefinitely):
+- Network router not yet in NBDB for a locally active network: that network is skipped, the other networks are still transacted, and the joined error requeues the CNC
+- Fewer `*_cluster` load balancers found than ClusterIP services expect: the LBs found are attached and the CNC is requeued
+- Any failed NBDB transaction
 
-**Permanent Errors** (log warning, continue):
-- Invalid owner key format: Skip network, continue with others
-- Network ID not found: Skip network (may have been deleted)
-- Failed to parse node annotations: Skip node, continue with others
+**Not retried, waits for the next event**:
+- CNC without tunnel key annotation: `syncCNC` returns nil; the annotation update from cluster manager triggers a new reconcile
+- Node without node ID: the node is skipped; the node update that sets the ID requeues all CNCs
 
-**Cleanup Errors** (retry indefinitely):
-- Failed to delete ports/policies/routes: Keep retrying until cleanup succeeds
+**Skipped with a log message**:
+- Invalid owner key in the subnet annotation: that entry is skipped
+- Network ID unknown to the network manager: that network is skipped
 
-**Suppressed Errors**:
+**Suppressed Errors** (remote node without chassis-id annotation, in `ensureConnectPortsOps`):
 ```go
 if util.IsAnnotationNotSetError(err) {
-    return ovntypes.NewSuppressedError(err)  // Don't log, normal wait state
+    return nil, ovntypes.NewSuppressedError(err)
 }
 ```
 
@@ -430,8 +493,8 @@ routerName := "connect_router_" + cncName
 
 **Tunnel Key Assignment**:
 ```go
-// Allocated by cluster manager, immutable
-tunnelID := ParseNetworkConnectTunnelKeyAnnotation(cnc)
+// Allocated by cluster manager, treated as immutable
+tunnelID, err := util.ParseNetworkConnectTunnelKeyAnnotation(cnc)
 
 router := &nbdb.LogicalRouter{
     Name: routerName,
@@ -443,7 +506,7 @@ router := &nbdb.LogicalRouter{
 
 **Lifecycle**:
 - **Created**: On first CNC reconciliation after cluster manager sets tunnel key annotation
-- **Updated**: Never (tunnel key is immutable)
+- **Updated**: Not after the tunnel ID is cached; a restarted controller re-applies the same router idempotently
 - **Deleted**: When CNC is deleted
 
 **OVN Northbound Schema**:
@@ -466,111 +529,92 @@ Logical_Router {
 
 **Purpose**: Connect network routers to the connect-router using point-to-point (/31 or /127) subnets.
 
-**Naming Convention**:
+The network router is `netInfo.GetNetworkScopedClusterRouterName()`: `<network>_ovn_cluster_router` for Layer3 and `<network>_transit_router` for Layer2, where `<network>` is the network-scoped name prefix.
+
+**Naming Convention** (`getConnectRouterToNetworkRouterPortName`, `getNetworkRouterToConnectRouterPortName`):
 ```go
 // Connect router → Network router port
-connectPortName := "crtor-" + cncName + "_" + networkName [+ "_" + nodeName]
+// Layer2: ovntypes.ConnectRouterToRouterPrefix + cncName + "_" + networkName
+// Layer3: ovntypes.ConnectRouterToRouterPrefix + cncName + "_" + networkName + "_" + nodeName
 // Examples:
 //   Layer2: "crtor-my-cnc_network1"
 //   Layer3: "crtor-my-cnc_network1_node1"
 
 // Network router → Connect router port
-networkPortName := "rtocr-" + networkName [+ "_" + nodeName] + "_" + cncName
+// Layer2: ovntypes.RouterToConnectRouterPrefix + networkName + "_" + cncName
+// Layer3: ovntypes.RouterToConnectRouterPrefix + networkName + "_" + nodeName + "_" + cncName
 // Examples:
 //   Layer2: "rtocr-network1_my-cnc"
 //   Layer3: "rtocr-network1_node1_my-cnc"
 ```
 
-**Layer3 Port Creation** (per-node):
-```go
-// Local node: full port pair
-if isLocalNode && localActive {
-    // Connect router side
-    connectPort := &nbdb.LogicalRouterPort{
-        Name: "crtor-my-cnc_network1_node1",
-        MAC: "0a:58:c0:a8:00:00",  // Derived from first IP
-        Networks: ["192.168.0.0/31"],  // P2P subnet
-        Peer: &networkPortName,  // "rtocr-network1_node1_my-cnc"
-        Options: {"requested-tnl-key": "1025"},  // Calculated tunnel key
-        ExternalIDs: {
-            "k8s.ovn.org/name": "my-cnc",
-            "k8s.ovn.org/network-id": "1",
-            "k8s.ovn.org/node-id": "1",
-            "k8s.ovn.org/router-name": "connect_router_my-cnc",
-        },
-    }
+**Layer3 Port Creation** (per node, `ensureConnectPortsOps`):
 
-    // Network router side
-    networkPort := &nbdb.LogicalRouterPort{
-        Name: "rtocr-network1_node1_my-cnc",
-        MAC: "0a:58:c0:a8:00:01",  // Derived from second IP
-        Networks: ["192.168.0.1/31"],  // P2P subnet
-        Peer: &connectPortName,  // "crtor-my-cnc_network1_node1"
-        ExternalIDs: {
-            "k8s.ovn.org/name": "my-cnc",
-            "k8s.ovn.org/network-id": "1",
-            "k8s.ovn.org/node-id": "1",
-            "k8s.ovn.org/router-name": "network1_cluster_router_local",
-        },
-    }
-}
+For every node that has a node ID, the controller computes the P2P addresses (`GetP2PAddresses`) and the tunnel key (`GetTunnelKey`), then:
 
-// Remote node: connect-router port only (type: remote in SB)
-if !isLocalNode {
-    connectPort := &nbdb.LogicalRouterPort{
-        Name: "crtor-my-cnc_network1_node2",
-        Networks: ["192.168.0.2/31"],  // P2P subnet for remote node
-        Peer: nil,  // No peer (remote port)
-        Options: {
-            "requested-tnl-key": "1026",
-            "requested-chassis": "chassis-uuid-node2",  // Makes it type: remote
-        },
-        ExternalIDs: {
-            "k8s.ovn.org/name": "my-cnc",
-            "k8s.ovn.org/network-id": "1",
-            "k8s.ovn.org/node-id": "2",
-            "k8s.ovn.org/router-name": "connect_router_my-cnc",
-        },
-    }
-    // Network router port deleted if exists (cleanup from when node was local)
-}
+| Node | Network active on node (`NodeHasNetwork`) | Result |
+|------|-------------------------------------------|--------|
+| Local (`node.Name == c.zone`) | yes | Connect-router port and network-router port, each with `peer` set to the other |
+| Remote | yes | Connect-router port only, no `peer`, `requested-chassis` set to the node's chassis ID; any network-router port of that name is deleted |
+| Local or remote | no | Both ports are deleted |
+
+Example for connect subnet `192.168.0.0/24` (network index 0, `networkPrefix` 24), network ID 1, `node1` with node ID 1 (local) and `node2` with node ID 2 (remote). Values are illustrative, shown in NBDB form:
+
+```
+# Local node: full port pair
+Logical_Router_Port (on connect_router_my-cnc)
+    name:     "crtor-my-cnc_network1_node1"
+    mac:      "0a:58:c0:a8:00:02"            # derived from the first IP
+    networks: ["192.168.0.2/31"]
+    peer:     "rtocr-network1_node1_my-cnc"
+    options:  {requested-tnl-key="2"}        # 0 * 256 + nodeID 1 + 1
+    external_ids: {"k8s.ovn.org/name"="my-cnc", network-id="1", node-id="1",
+                   router-name="connect_router_my-cnc", ...owner keys and k8s.ovn.org/id}
+
+Logical_Router_Port (on network1_ovn_cluster_router)
+    name:     "rtocr-network1_node1_my-cnc"
+    mac:      "0a:58:c0:a8:00:03"
+    networks: ["192.168.0.3/31"]
+    peer:     "crtor-my-cnc_network1_node1"
+    external_ids: {"k8s.ovn.org/name"="my-cnc", network-id="1", node-id="1",
+                   router-name="network1_ovn_cluster_router", ...}
+
+# Remote node: connect-router port only (type: remote in SB)
+Logical_Router_Port (on connect_router_my-cnc)
+    name:     "crtor-my-cnc_network1_node2"
+    networks: ["192.168.0.4/31"]
+    options:  {requested-tnl-key="3", requested-chassis="<node2 chassis-id>"}
+    external_ids: {"k8s.ovn.org/name"="my-cnc", network-id="1", node-id="2",
+                   router-name="connect_router_my-cnc", ...}
 ```
 
-**Layer2 Port Creation** (single port pair):
-```go
-// Layer2: single port pair to transit router (distributed router)
-connectPort := &nbdb.LogicalRouterPort{
-    Name: "crtor-my-cnc_network2",
-    MAC: "0a:58:0a:00:00:00",
-    Networks: ["10.0.0.0/127"],  // P2P subnet
-    Peer: &networkPortName,  // "rtocr-network2_my-cnc"
-    Options: {"requested-tnl-key": "2048"},
-    ExternalIDs: {
-        "k8s.ovn.org/name": "my-cnc",
-        "k8s.ovn.org/network-id": "2",
-        "k8s.ovn.org/node-id": "0",  // 0 for Layer2
-        "k8s.ovn.org/router-name": "connect_router_my-cnc",
-    },
-}
+Only the connect-router side gets `requested-tnl-key`; the network-router side is created with tunnel key 0, which means the option is not set.
 
-networkPort := &nbdb.LogicalRouterPort{
-    Name: "rtocr-network2_my-cnc",
-    MAC: "0a:58:0a:00:00:01",
-    Networks: ["10.0.0.1/127"],
-    Peer: &connectPortName,
-    ExternalIDs: {
-        "k8s.ovn.org/name": "my-cnc",
-        "k8s.ovn.org/network-id": "2",
-        "k8s.ovn.org/node-id": "0",
-        "k8s.ovn.org/router-name": "network2_cluster_router",
-    },
-}
+**Layer2 Port Creation** (single port pair to the transit router):
+
+The allocated subnet is already a /31 (or /127). The port pair is created only when the network is active on the local node; otherwise both ports are deleted from this zone's NBDB. Example for allocated subnet `192.168.1.0/31`, network ID 2:
+
+```
+Logical_Router_Port (on connect_router_my-cnc)
+    name:     "crtor-my-cnc_network2"
+    networks: ["192.168.1.0/31"]
+    peer:     "rtocr-network2_my-cnc"
+    options:  {requested-tnl-key="257"}      # 1 * 256 + subIndex 0 + 1
+    external_ids: {"k8s.ovn.org/name"="my-cnc", network-id="2", node-id="0",
+                   router-name="connect_router_my-cnc", ...}
+
+Logical_Router_Port (on network2_transit_router)
+    name:     "rtocr-network2_my-cnc"
+    networks: ["192.168.1.1/31"]
+    peer:     "crtor-my-cnc_network2"
+    external_ids: {"k8s.ovn.org/name"="my-cnc", network-id="2", node-id="0",
+                   router-name="network2_transit_router", ...}
 ```
 
 **Port Cleanup**:
-- **Node deleted**: Ports with matching node-id are removed
-- **Network removed from CNC**: All ports for that network (across all routers) are removed
-- **Node zone change**: Old zone deletes local ports, new zone creates local ports
+- **Node deleted**: connect-router ports with that `node-id` are removed
+- **Network removed from CNC**: all ports with that `network-id` (on every router) are removed
+- **Network no longer active on a node**: that node's ports are removed on the next reconcile
 
 ### 3. Routing Policies (Network Router)
 
@@ -578,124 +622,94 @@ networkPort := &nbdb.LogicalRouterPort{
 
 **Policy Characteristics**:
 - **Priority**: 9001 (constant `NetworkConnectPolicyPriority`)
-- **Action**: `reroute` (change next hop without changing destination)
-- **Nexthop**: Connect-router's port IP on the connect subnet
-- **Match**: Inbound from local switch AND destination in remote network's pod subnet
+- **Action**: `reroute`
+- **Nexthop**: Connect-router's port IP on the source network's connect subnet (first IP of the P2P pair)
+- **Match**: `inport == "<router-to-switch port>" && <ip4|ip6>.dst == <destination pod subnet>`; when the destination network has several subnets of one family they are OR'd in parentheses
+- **Granularity**: one policy per (source router, destination network, IP family)
+- **Where**: only on network routers of networks that are active on the local node
 
 **Full Mesh Creation**:
 ```
-For CNC connecting N networks:
-  Total policies = N × (N-1)
+For a CNC connecting N networks, each locally active network router gets
+(N-1) policies per IP family.
 
-Example with 3 networks (net1, net2, net3):
+Example with 3 single-stack networks (net1, net2, net3), all active locally:
   net1 router: 2 policies (to net2, to net3)
   net2 router: 2 policies (to net1, to net3)
   net3 router: 2 policies (to net1, to net2)
-  Total: 6 policies
+  Total in this zone: 6 policies
 ```
 
-**Layer3 Policy Creation** (local node only):
-```go
-// Traffic from net1 (10.244.0.0/24) to net2 (10.245.0.0/24)
-policy := &nbdb.LogicalRouterPolicy{
-    Priority: 9001,
-    Match: `inport == "rtos-net1_node1" && ip4.dst == 10.245.0.0/24`,
-    Action: "reroute",
-    Nexthops: ["192.168.0.0"],  // Connect-router port IP
-    ExternalIDs: {
-        "k8s.ovn.org/name": "my-cnc",
-        "k8s.ovn.org/source-network-id": "1",
-        "k8s.ovn.org/destination-network-id": "2",
-        "k8s.ovn.org/ip-family": "v4",
-        "k8s.ovn.org/router-name": "net1_cluster_router_local",
-    },
-}
-// Created on net1_cluster_router_local
+**Layer3 Policy** (local node only). The inport is `GetNetworkScopedRouterToSwitchPortName(localNode)`, i.e. `rtos-<network>_<node>`:
+```
+# Traffic from net1 on node1 (node ID 1, connect subnet 192.168.0.0/24) to net2 (10.245.0.0/16)
+Logical_Router_Policy (on net1_ovn_cluster_router)
+    priority: 9001
+    match:    inport == "rtos-net1_node1" && ip4.dst == 10.245.0.0/16
+    action:   reroute
+    nexthops: ["192.168.0.2"]                # connect-router port IP for node1
+    external_ids: {"k8s.ovn.org/name"="my-cnc", source-network-id="1",
+                   destination-network-id="2", ip-family="v4",
+                   router-name="net1_ovn_cluster_router", ...}
 ```
 
-**Layer2 Policy Creation** (single policy):
-```go
-policy := &nbdb.LogicalRouterPolicy{
-    Priority: 9001,
-    Match: `inport == "rtos-net2" && ip4.dst == 10.244.0.0/24`,
-    Action: "reroute",
-    Nexthops: ["10.0.0.0"],  // Connect-router port IP
-    ExternalIDs: {
-        "k8s.ovn.org/name": "my-cnc",
-        "k8s.ovn.org/source-network-id": "2",
-        "k8s.ovn.org/destination-network-id": "1",
-        "k8s.ovn.org/ip-family": "v4",
-        "k8s.ovn.org/router-name": "net2_cluster_router",
-    },
-}
-// Created on net2_cluster_router (distributed)
+**Layer2 Policy** (single policy per destination). With the transit-router Layer2 topology the inport is `trtos-<network>_ovn_layer2_switch`:
+```
+Logical_Router_Policy (on net2_transit_router)
+    priority: 9001
+    match:    inport == "trtos-net2_ovn_layer2_switch" && ip4.dst == 10.244.0.0/16
+    action:   reroute
+    nexthops: ["192.168.1.0"]                # connect-router port IP
+    external_ids: {"k8s.ovn.org/name"="my-cnc", source-network-id="2",
+                   destination-network-id="1", ip-family="v4",
+                   router-name="net2_transit_router", ...}
 ```
 
-**Why O(N²) is acceptable?**
-- Typical use case: 5-10 connected networks
-- Policies are lightweight (no address sets)
-- Full mesh is necessary for complete connectivity
-- Transacted per network to keep transaction sizes bounded
+The destination match uses the destination network's whole pod subnet (`dstNetwork.Subnets()`), not a per-node slice. The O(N²) policy count is intentional; the code comment expects a CNC to connect a small number of networks (around 10).
 
 **Policy Cleanup**:
-- **Network removed**: Delete policies FROM that network AND TO that network on all routers
-- **Node zone change**: Old zone deletes policies, new zone creates policies (Layer3 only)
+- **Network removed**: policies whose `source-network-id` or `destination-network-id` is that network are deleted from every router in this zone's NBDB
+- **CNC deleted**: all policies with this CNC's name are deleted
 
 ### 4. Static Routes (Connect Router)
 
 **Purpose**: Route traffic from connect-router to destination network's pod subnets.
 
 **Route Characteristics**:
-- **Destination**: Pod subnet (per-node for Layer3, aggregate for Layer2)
-- **Nexthop**: Network router's port IP on the connect subnet
+- **Destination**: Pod subnet (per-node for Layer3, the whole network subnet for Layer2)
+- **Nexthop**: Network router's port IP on the connect subnet (second IP of the P2P pair)
 - **Router**: Connect-router
 
-**Layer3 Route Creation** (per-node):
-```go
-// Route to node1's subnet on net1
-route := &nbdb.LogicalRouterStaticRoute{
-    IPPrefix: "10.244.0.0/26",  // Node1's subnet slice
-    Nexthop: "192.168.0.1",  // Network router port IP
-    ExternalIDs: {
-        "k8s.ovn.org/name": "my-cnc",
-        "k8s.ovn.org/network-id": "1",
-        "k8s.ovn.org/node-id": "1",
-        "k8s.ovn.org/ip-family": "v4",
-    },
-}
-// Created on connect_router_my-cnc
+**Layer3 Routes** (one per node subnet, for every node on which the network is active). The node subnet is read from the node's subnet annotation for that network:
+```
+# node1 (node ID 1)
+Logical_Router_Static_Route (on connect_router_my-cnc)
+    ip_prefix: 10.244.0.0/24                 # node1's subnet on net1
+    nexthop:   192.168.0.3                   # network-router side of node1's /31
+    external_ids: {"k8s.ovn.org/name"="my-cnc", network-id="1", node-id="1", ip-family="v4", ...}
 
-// Route to node2's subnet on net1
-route := &nbdb.LogicalRouterStaticRoute{
-    IPPrefix: "10.244.0.64/26",  // Node2's subnet slice
-    Nexthop: "192.168.0.3",  // Different nexthop (node2's network port IP)
-    ExternalIDs: {
-        "k8s.ovn.org/name": "my-cnc",
-        "k8s.ovn.org/network-id": "1",
-        "k8s.ovn.org/node-id": "2",
-        "k8s.ovn.org/ip-family": "v4",
-    },
-}
+# node2 (node ID 2)
+Logical_Router_Static_Route (on connect_router_my-cnc)
+    ip_prefix: 10.244.1.0/24                 # node2's subnet on net1
+    nexthop:   192.168.0.5
+    external_ids: {"k8s.ovn.org/name"="my-cnc", network-id="1", node-id="2", ip-family="v4", ...}
 ```
 
-**Layer2 Route Creation** (aggregate):
-```go
-route := &nbdb.LogicalRouterStaticRoute{
-    IPPrefix: "10.245.0.0/24",  // Entire network subnet
-    Nexthop: "10.0.0.1",  // Transit router port IP
-    ExternalIDs: {
-        "k8s.ovn.org/name": "my-cnc",
-        "k8s.ovn.org/network-id": "2",
-        "k8s.ovn.org/node-id": "0",  // 0 for Layer2
-        "k8s.ovn.org/ip-family": "v4",
-    },
-}
+For a remote node the nexthop address has no network-router port in this zone; it is reached through the connect-router's remote port for that node, which shares the /31.
+
+**Layer2 Route** (created only when the network is active on the local node):
+```
+Logical_Router_Static_Route (on connect_router_my-cnc)
+    ip_prefix: 10.245.0.0/16                 # entire network subnet
+    nexthop:   192.168.1.1                   # transit router port IP
+    external_ids: {"k8s.ovn.org/name"="my-cnc", network-id="2", node-id="0", ip-family="v4", ...}
 ```
 
 **Route Cleanup**:
-- **Node deleted**: Routes with matching node-id removed
-- **Network removed**: All routes for that network removed
-- **Node subnet change**: Existing routes updated with new IPPrefix/Nexthop
+- **Node deleted**: routes with that `node-id` are removed
+- **Network removed**: all routes with that `network-id` are removed
+- **Network inactive on a node** (Layer3) or on the local node (Layer2): the matching routes are removed
+- **Node subnet change**: the existing route is updated in place (same DB IDs, new `ip_prefix`/`nexthop`)
 
 **Why routes to ALL nodes across ALL zones?**
 - Connect-router is zone-local but needs cluster-wide visibility
@@ -709,7 +723,7 @@ route := &nbdb.LogicalRouterStaticRoute{
 
 **Algorithm**:
 ```
-maxNodes = 2^(TotalBits - NetworkPrefix)
+maxNodes = 2^(TotalBits - NetworkPrefix), capped at 5000
   Example: NetworkPrefix=24 → maxNodes = 2^(32-24) = 256
 
 networkIndex = position of network subnet in connect CIDR range
@@ -758,21 +772,17 @@ tunnelKey := 3 × 256 + 5 + 1 = 774
 **Allocation Algorithm**:
 ```go
 func GetP2PAddresses(subnets []*net.IPNet, nodeID int) (*connectPortPairInfo, error) {
-    generator := ip.NewIPGenerator(subnet.String())
-
-    // Generate /31 or /127 subnet for this nodeID
-    p2pSubnet, _, err := generator.GenerateIPPair(nodeID)
-
-    // First IP: connect router port
-    firstIP := p2pSubnet.IP
-
-    // Second IP: network router port
-    secondIP := p2pSubnet.IP + 1
-
-    return &connectPortPairInfo{
-        connectPortIPs: [firstIP/31],
-        networkPortIPs: [secondIP/31],
+    // ...
+    for _, subnet := range subnets {
+        generator, err := ip.NewIPGenerator(subnet.String())
+        // ...
+        // Two IPs forming the nodeID-th /31 or /127 of the subnet
+        p2pSubnet, _, err := generator.GenerateIPPair(nodeID)
+        // ...
+        // First IP  -> portPairInfo.connectPortIPs (connect router port)
+        // Second IP -> portPairInfo.networkPortIPs (network router port)
     }
+    return portPairInfo, nil
 }
 ```
 
@@ -804,100 +814,42 @@ portPairInfo := GetP2PAddresses([192.168.0.0/24, fd00::/120], nodeID=5)
 
 ### 7. Interconnect Mode Handling
 
-**Local vs Remote Ports**:
-```go
-func ensureConnectPortsOps(cnc, netInfo, nodes, localActive) {
-    for _, node := range nodes {
-        isLocalNode := util.GetNodeZone(node) == c.zone
+The controller assumes one node per zone: the local node is the node whose name equals the controller's zone (`node.Name == c.zone`, recorded as `c.localZoneNode` by `computeNodeInfo`). The node zone annotation is not consulted and zone annotation changes do not trigger a reconcile.
 
-        if isLocalNode {
-            if !localActive {
-                // Network not active on local node, delete ports
-                DeleteLogicalRouterPort(connectPortName)
-                DeleteLogicalRouterPort(networkPortName)
-                continue
-            }
-            // Create full port pair with peer relationship
-            CreateRouterPort(connectRouter, connectPortName, peer=networkPortName, tunnelKey)
-            CreateRouterPort(networkRouter, networkPortName, peer=connectPortName)
-        } else {
-            // Remote node: create connect-router port only
-            chassisID := util.ParseNodeChassisIDAnnotation(node)
-            CreateRouterPort(connectRouter, connectPortName,
-                options={"requested-chassis": chassisID}, tunnelKey)
-            // Delete network-router port if exists (cleanup)
-            DeleteLogicalRouterPort(networkPortName)
-        }
-    }
-}
-```
+**Local vs Remote Ports** (Layer3, per node, in `ensureConnectPortsOps`):
+
+| | Network active on that node | Network not active on that node |
+|---|---|---|
+| **Local node** | Full port pair with peer relationship; connect-router port has the tunnel key | Both ports deleted |
+| **Remote node** | Connect-router port only, with tunnel key and `requested-chassis`; network-router port deleted if present | Both ports deleted |
+
+"Active" is `c.networkManager.NodeHasNetwork(node.Name, networkName)`, which follows dynamic UDN allocation.
 
 **Remote Port Characteristics**:
-- **No peer**: `peer` field is nil
-- **requested-chassis**: Set to remote node's chassis UUID
+- **No peer**: `peer` field is unset
+- **requested-chassis**: Set to the remote node's chassis ID (`k8s.ovn.org/node-chassis-id` annotation)
 - **OVN SB type**: `remote` (enables cross-zone tunneling)
 - **Only on connect-router**: Network router port doesn't exist in this zone
 
-**Why remote ports on connect-router?**
-- Connect-router needs ports to ALL nodes for static routes
-- Static routes reference port IPs as nexthops
-- Without remote ports, routes to remote nodes would have no nexthop
-- OVN automatically tunnels traffic from remote ports to the correct chassis
+**Routing Policies**: created only when the source network is active on the local node (`localActive`). For Layer3 the policy matches the local node's router-to-switch port; other nodes' policies are created by their own zone controllers.
 
-**Routing Policies and Local-Active**:
-```go
-if localActive {
-    ensureRoutingPoliciesOps(...)  // Create policies on network router
-} else {
-    // Network not active locally, no policies created
-    // Another zone where the network is active will create policies
-}
-```
+**Static Routes** (`ensureStaticRoutesOps`):
+- **Layer3**: one route per node on which the network is active, local or remote; routes for nodes where it is not active are deleted.
+- **Layer2**: one route for the network's subnets when the network is active on the local node; otherwise this CNC's routes for that network are deleted.
 
-**Static Routes and Topology**:
-```go
-// Layer2: only create routes if network is local-active
-if netInfo.TopologyType() == Layer2Topology && !localActive {
-    // Skip route creation, transit router not in this zone
-    return ops, nil
-}
-
-// Layer3: always create routes (need routes to all nodes across zones)
-if netInfo.TopologyType() == Layer3Topology {
-    ensureStaticRoutesOps(...)  // Create routes for all nodes
-}
-```
-
-**Zone Transition Example**:
-```
-Initial State (node1 in zone1):
-  Zone1 Controller:
-    - Creates full port pair (connect ↔ net1 routers)
-    - Creates routing policies on net1 router
-    - Creates static routes for node1 subnet
-
-  Zone2 Controller:
-    - Creates remote port on connect-router
-    - No network router port
-    - No routing policies
-    - Creates static route for node1 subnet
-
-Node1 Moves to Zone2:
-  Zone1 Controller (via node annotation change):
-    - Deletes full port pair
-    - Deletes routing policies
-    - Static route remains (still routes to node1, now remote)
-
-  Zone2 Controller (via node annotation change):
-    - Deletes remote port
-    - Creates full port pair
-    - Creates routing policies
-    - Updates static route (now local nexthop)
-```
+**Load balancer group**: the network's `*_cluster` load balancers are always added to the CNC's LBG (each zone has its own NBDB), but the LBG is attached to the network's switch only when the network is active locally.
 
 ---
 
 ## Configuration
+
+### Feature Flag
+
+| Flag | Config file key (`[ovnkubernetesfeature]`) | Default | Notes |
+|------|--------------------------------------------|---------|-------|
+| `--enable-network-connect` | `enable-network-connect` | `false` | Effective only together with `--enable-multi-network` and `--enable-network-segmentation` (`util.IsNetworkConnectEnabled`) |
+
+There are no controller-specific tuning flags (threadiness and rate limiters are fixed in `NewController`).
 
 ### ClusterNetworkConnect Spec
 
@@ -931,14 +883,14 @@ spec:
 
   connectivity:
     - PodNetwork
-    - ClusterIPServiceNetwork
+    - ServiceNetwork
 ```
 
 **Field Descriptions**:
-- **networkSelectors**: Which UDNs/CUDNs to connect (cluster manager resolves to network IDs)
-- **connectSubnets**: CIDR range for inter-router links, must not overlap with pod/service/node subnets
-- **networkPrefix**: Subnet size per network (must contain 2× IPs per node for Layer3)
-- **connectivity**: Types of connectivity to enable (PodNetwork creates routes, ClusterIPServiceNetwork adds load balancer config)
+- **networkSelectors**: Which CUDNs / primary UDNs to connect (cluster manager resolves them to network IDs and writes the subnet annotation)
+- **connectSubnets**: CIDR range for inter-router links (1 or 2 entries, one per IP family; immutable)
+- **networkPrefix**: Prefix length of the block carved out per connected Layer3 network; each node consumes a /31 (or /127) of it
+- **connectivity**: `PodNetwork` and/or `ServiceNetwork`. `ServiceNetwork` adds the connected networks' ClusterIP load balancers to all connected network switches; `ServiceNetwork` without `PodNetwork` additionally installs ACLs that drop direct pod-to-pod traffic between the networks
 
 ### Connect Subnet Sizing
 
@@ -953,19 +905,6 @@ Recommended networkPrefix values:
   5000 nodes:  /17 (32768 IPs → 16384 /31 pairs)
 ```
 
-**Example Calculation**:
-```
-Scenario: Connect 5 Layer3 networks + 2 Layer2 networks, 100 nodes
-
-Layer3 needs: 5 networks × 100 nodes × 2 IPs = 1000 IPs
-Layer2 needs: 2 networks × 2 IPs = 4 IPs
-Total: 1004 IPs → Use /22 (1024 IPs)
-
-connectSubnets:
-  - cidr: "192.168.0.0/22"    # 1024 IPs
-    networkPrefix: 30         # 4 IPs per /30 block → 256 blocks
-```
-
 **Dual-Stack Requirement**:
 ```
 CEL Validation: (32 - IPv4NetworkPrefix) == (128 - IPv6NetworkPrefix)
@@ -978,7 +917,7 @@ Example:
 Invalid:
   IPv4: networkPrefix: 24  (8 bits)
   IPv6: networkPrefix: 112 (16 bits)
-  CEL Error: "networkPrefix must have matching host bits"
+  CEL Error: "For dual-stack, networkPrefix must have matching host bits: (32 - ipv4NetworkPrefix) must equal (128 - ipv6NetworkPrefix)"
 ```
 
 ### Annotations (Cluster Manager → Zone Controller)
@@ -1013,94 +952,63 @@ Invalid:
 
 ### Unit Tests
 
-**File**: `go-controller/pkg/ovn/controller/networkconnect/controller_components_test.go`
+All files are in `go-controller/pkg/ovn/controller/networkconnect/`.
 
-**Test Coverage**:
-- `cncNeedsUpdate`: Update filter logic (annotations, connectivity, selectors)
-- `nodeNeedsUpdate`: Node update filter logic (zone, subnet, node ID changes)
-- Tunnel key calculation (Layer3, Layer2, edge cases)
-- P2P subnet allocation (IPv4, IPv6, dual-stack)
-- Network index calculation (various CIDR/prefix combinations)
+**File**: `controller_components_test.go`
+- `TestCNCNeedsUpdate`, `TestNodeNeedsUpdate`, `TestServiceNeedsUpdate`: update filters
+- `TestController_reconcileNode`, `TestController_syncNAD`, `TestController_syncNetworkRef`, `TestController_syncNADRequeuesCNCForFilteredNAD`: requeue paths
+- `TestController_UpdateCNCNetworkIDsLocked`: network ID index
+- `TestMustProcessCNCForService`, `TestController_reconcileService`: service handling
 
-**File**: `go-controller/pkg/ovn/controller/networkconnect/static_subnet_and_tunnel_key_generator_test.go`
+**File**: `topology_test.go`
+- Router and port naming, `TestEnsureConnectRouter`, `TestDeleteConnectRouter`
+- `TestCreateRouterPortOps`, `TestEnsureConnectPortsOps` (including deletion of ports for inactive remote nodes)
+- `TestCreateRoutingPoliciesOps`, `TestEnsureRoutingPoliciesOps`
+- `TestCreateStaticRoutesOps`, `TestEnsureStaticRoutesOps` (including deletion of routes for inactive Layer3 nodes and Layer2 networks)
+- Load balancer group and partial-connectivity ACL helpers, `TestCleanupNetworkConnections`
 
-**Test Coverage**:
-- `GetNetworkIndexAndMaxNodes`: Subnet position calculation
-- `GetTunnelKey`: Layer3 and Layer2 tunnel key generation
-- `GetP2PAddresses`: /31 and /127 subnet allocation
-- Edge cases: Max nodes, large network indices, dual-stack
+**File**: `static_subnet_and_tunnel_key_generator_test.go`
+- `TestGetLayer2SubIndex`, `TestGetP2PAddresses`, `TestGetNetworkIndexAndMaxNodes`, `TestGetTunnelKey`
+
+**File**: `repair_test.go`
+- `TestRepairStaleCNCs_*`: startup cleanup of stale routers, LBGs, ACLs, ports and policies
 
 ### Integration Tests
 
-**Test Scenarios** (with OVSDB harness):
+**File**: `go-controller/pkg/ovn/controller/networkconnect/controller_test.go` (Ginkgo suite "OVNKube Network Connect Controller Integration Tests", run against the libovsdb test harness for each IP mode)
 
-1. **Single CNC, Single Network**:
-   - Create CNC with 1 Layer3 network
-   - Verify: 1 connect-router, 2 ports per node, 0 policies (need 2+ networks)
-
-2. **Single CNC, Multiple Networks**:
-   - Create CNC with 2 Layer3 networks
-   - Verify: Full mesh (2 policies per router), static routes to all nodes
-
-3. **Layer2 Network Connection**:
-   - Create CNC with 1 Layer2 network
-   - Verify: Single port pair to transit router, aggregate route
-
-4. **Node Addition**:
-   - Add node after CNC creation
-   - Verify: New ports and routes created for new node
-
-5. **Network Removal**:
-   - Remove network from CNC selector
-   - Verify: Ports, policies, and routes cleaned up
-
-6. **Zone Transition**:
-   - Change node zone annotation
-   - Verify: Ports transition from local to remote, policies removed in old zone
+| Context | Covers |
+|---------|--------|
+| CNC Lifecycle | Connect router creation with/without tunnel ID annotation, tunnel ID not updated once set, ports/policies/routes for one and several networks, deletion |
+| Network Changes | Networks connected/disconnected through annotation updates, Layer2 and mixed Layer2/Layer3 transitions, policy update when a Layer3 network adds a subnet |
+| Node Events | Node add/delete, node ID allocated later, node subnet annotation update, multiple zones, remote node becoming active through a network-ref event |
+| Multiple CNCs | Independent handling of several CNCs |
+| Repair | Stale object cleanup at startup |
+| Service Connectivity | LBG creation and switch attachment, services added/removed, protocol added, ServiceNetwork enabled/disabled, headless services skipped |
 
 ### E2E Tests
 
-**File**: `test/e2e/cluster_network_connect.go`
+**File**: `test/e2e/cluster_network_connect.go` (label `feature.NetworkConnect`)
 
-**Test Scenarios**:
+- `ClusterNetworkConnect ClusterManagerController`: annotation allocation by the cluster manager
+- `ClusterNetworkConnect ValidatingAdmissionPolicy`
+- `ClusterNetworkConnect OVN-Kubernetes Controller` (this controller):
+  - Pod to pod connectivity through the CNC lifecycle
+  - Dynamic UDN allocation: cross-node UDN pods
+  - Multiple CNCs selecting the same network: connectivity is not transitive, for pods and for services
+  - Service connectivity through the CNC lifecycle, toggling connectivity types, service protocol update
 
-1. **Pod-to-Pod Connectivity**:
-   - Create 2 UDNs with pods
-   - Create CNC connecting them
-   - Verify: Pods can ping each other across networks
-
-2. **Service Connectivity** (ClusterIPServiceNetwork):
-   - Create service in network1
-   - Create CNC with ClusterIPServiceNetwork connectivity
-   - Verify: Pods in network2 can access service in network1
-
-3. **Multi-Network Mesh**:
-   - Create 3 UDNs with pods
-   - Create CNC connecting all 3
-   - Verify: Full mesh connectivity (each pod can reach all others)
-
-4. **Network Isolation**:
-   - Create 2 CNCs (net1↔net2, net3↔net4)
-   - Verify: net1 cannot reach net3 (different CNCs)
-
-5. **Dynamic Network Updates**:
-   - Start with CNC connecting net1↔net2
-   - Add net3 to CNC selector
-   - Verify: net3 can now reach net1 and net2
+`test/scripts/e2e-cp.sh` skips these specs unless `WHAT` starts with `ClusterNetworkConnect`.
 
 **Running Tests**:
 ```bash
-# Unit tests
-make test GINKGO_FOCUS="Network Connect Controller"
+# Unit and integration tests for this package
+cd go-controller
+go test ./pkg/ovn/controller/networkconnect/...
 
-# Integration tests
-make test GINKGO_FOCUS="NetworkConnect"
-
-# E2E tests
-make test-e2e GINKGO_FOCUS="ClusterNetworkConnect"
-
-# Specific scenario
-make test-e2e GINKGO_FOCUS="should enable pod-to-pod communication across networks"
+# E2E tests (KinD cluster deployed with network segmentation and network connect enabled,
+# e.g. contrib/kind.sh --network-connect-enable plus the network segmentation options)
+make -C test control-plane WHAT="ClusterNetworkConnect"
 ```
 
 ---
@@ -1109,535 +1017,289 @@ make test-e2e GINKGO_FOCUS="should enable pod-to-pod communication across networ
 
 ### Prometheus Metrics
 
-**Endpoint**: `http://ovnkube-node:9108/metrics`
+The controller defines no metrics of its own. Its five work queues are named, so the generic workqueue metrics registered for ovnkube-controller (`go-controller/pkg/metrics/workqueue.go`) are available with the `name` label set to:
 
-**Controller-Specific Metrics**:
+- `ovnkube-network-connect-controller` (CNC)
+- `ovnkube-network-connect-node-controller`
+- `ovnkube-network-connect-service-controller`
+- `ovnkube-network-connect-nad`
+- `ovnkube-network-connect-network-ref`
+
 ```
-# CNC reconciliation latency
-ovnkube_controller_networkconnect_reconcile_duration_seconds{cnc="my-cnc"} 0.234
-
-# CNC reconciliation errors
-ovnkube_controller_networkconnect_reconcile_errors_total{cnc="my-cnc"} 3
-
-# Node reconciliation latency
-ovnkube_controller_networkconnect_node_reconcile_duration_seconds{node="node1"} 0.045
-
-# NAD reconciliation latency
-ovnkube_controller_networkconnect_nad_reconcile_duration_seconds{nad="ns1/nad1"} 0.012
-
-# Queue depth
-ovnkube_controller_networkconnect_queue_depth{controller="cnc"} 2
-ovnkube_controller_networkconnect_queue_depth{controller="node"} 0
-ovnkube_controller_networkconnect_queue_depth{controller="nad"} 1
-
-# NBDB transaction latency
-ovnkube_libovsdb_transaction_duration_seconds{operation="create_router"} 0.056
-ovnkube_libovsdb_transaction_duration_seconds{operation="create_ports"} 0.123
-ovnkube_libovsdb_transaction_duration_seconds{operation="create_policies"} 0.089
-```
-
-**General Metrics**:
-```
-# Controller running status
-ovnkube_controller_ready{controller="networkconnect"} 1
-
-# Workqueue metrics
-workqueue_depth{name="networkconnect_cnc"} 2
-workqueue_adds_total{name="networkconnect_cnc"} 145
-workqueue_retries_total{name="networkconnect_cnc"} 8
+ovnkube_controller_workqueue_depth{name="ovnkube-network-connect-controller"}
+ovnkube_controller_workqueue_adds_total{name="ovnkube-network-connect-controller"}
+ovnkube_controller_workqueue_retries_total{name="ovnkube-network-connect-controller"}
+ovnkube_controller_workqueue_queue_duration_seconds{name="ovnkube-network-connect-controller"}
+ovnkube_controller_workqueue_work_duration_seconds{name="ovnkube-network-connect-controller"}
+ovnkube_controller_workqueue_unfinished_work_seconds{name="ovnkube-network-connect-controller"}
+ovnkube_controller_workqueue_longest_running_processor_seconds{name="ovnkube-network-connect-controller"}
 ```
 
 ### Logging
 
 **Log Levels**:
-- **V(4)**: Major operations (CNC creation, network connections, cleanup)
-- **V(5)**: Detailed operations (port creation, policy creation, route creation)
+- **Info**: controller start/stop, executed create/delete operation counts, startup repair duration
+- **V(4)**: reconcile durations, CNC cleanup, waiting conditions
+- **V(5)**: per-object operations (port, policy, route, LBG) and the desired/connected network sets
 
 **Key Log Messages**:
 ```go
+// Controller lifecycle
+klog.Infof("Starting ovnkube network connect controller for zone %s", c.zone)
+klog.Infof("Repairing stale ClusterNetworkConnect OVN state took %v", time.Since(start))
+
 // CNC lifecycle
-klog.V(4).Infof("Reconciling CNC %s", cncName)
-klog.V(4).Infof("CNC %s does not have tunnel key annotation yet, waiting for cluster manager", cncName)
+klog.V(5).Infof("Reconciling CNC %s", cncName)
+klog.V(4).Infof("Reconciling CNC %s took %v", cncName, time.Since(startTime))
+klog.V(4).Infof("CNC %s does not have tunnel key annotation yet, waiting for cluster manager", cnc.Name)
 klog.V(4).Infof("Ensured connect router %s with tunnel ID %d", routerName, tunnelID)
 klog.V(4).Infof("Cleaning up CNC %s", cncName)
 klog.V(4).Infof("Cleaned up CNC %s", cncName)
 
 // Network operations
-klog.V(5).Infof("CNC %s: ensuring ports, policies and routes for network %s (new=%v)", cncName, networkName, isNewNetwork)
-klog.Infof("CNC %s: executed %d create operations for network %s", cncName, len(ops), networkName)
+klog.V(5).Infof("CNC %s: ensuring ports, policies and routes for network %s (new=%v)", cncName, netInfo.GetNetworkName(), isNewNetwork)
+klog.Infof("CNC %s: executed %d create operations for network %s", cncName, len(createOps), netInfo.GetNetworkName())
 klog.V(5).Infof("CNC %s: cleaning up network owner=%s", cncName, owner)
-klog.Infof("CNC %s: executed %d delete operations for network %s", cncName, len(ops), owner)
+klog.Infof("CNC %s: executed %d delete operations for network %s", cncName, len(deleteOps), owner)
 
-// Port operations
-klog.V(5).Infof("Created/updated router port ops %s on %s with peer %s and tunnel key %d", portName, routerName, peerPortName, tunnelKey)
+// Port, policy and route operations
+klog.V(5).Infof("Created/updated router port ops %s on %s with peer %s and tunnel key %d, options %v", portName, routerName, peerPortName, tunnelKey, options)
+klog.V(5).Infof("Created/updated routing policy ops on %s: %s -> %s", routerName, match, policyConfig.nexthop)
+klog.V(5).Infof("Created/updated static route ops on %s: %s via %s", routerName, dstSubnet.String(), nexthop)
 
-// Policy operations
-klog.V(5).Infof("Created/updated routing policy ops on %s: %s -> %s", routerName, match, nexthop)
-
-// Route operations
-klog.V(5).Infof("Created/updated static route ops on %s: %s via %s", routerName, dstSubnet, nexthop)
-
-// Node operations
-klog.V(5).Infof("Reconciling node %s for network connect", nodeName)
-klog.Infof("No local node found for zone %s, skipping routing policy creation for Layer3 network %s", zone, networkName)
-
-// Errors
-klog.Warningf("Failed parsing CNC %s subnet annotation: %v", cncName, err)
-klog.V(4).Infof("Network router %s does not exist yet, will retry: %v", routerName, err)
-klog.V(4).Infof("Node %s does not have node ID, skipping: %v", nodeName, err)
+// Waiting conditions
+klog.V(4).Infof("Network router %s for network %s does not exist yet, will retry: %v", networkRouterName, netInfo.GetNetworkName(), err)
+klog.V(4).Infof("Node %s does not have node ID, skipping: %v", node.Name, err)
+klog.V(4).Infof("Network with ID %d not found, skipping", networkID)
 ```
 
-**Structured Logging Example**:
+**Log Queries**:
 ```bash
 # Follow CNC reconciliation
 kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep "CNC my-cnc"
 
-# Check port creation
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep "router port ops"
-
-# Monitor policy creation
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller -v=5 | grep "routing policy"
+# Port, policy and route operations (requires ovnkube-controller log level 5)
+kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep -E "router port ops|routing policy ops|static route ops"
 
 # Track cleanup
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep "cleaning up"
+kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep -i "clean"
 ```
 
 ### Events
 
-**Kubernetes Events** (on ClusterNetworkConnect):
-```yaml
-# Success events
-Type: Normal
-Reason: ConnectRouterCreated
-Message: "Created connect router connect_router_my-cnc with tunnel ID 12345"
+The zone controller emits no Kubernetes events and writes no status. The only status on a ClusterNetworkConnect is the `Accepted` condition written by the cluster manager (reason `ResourceAllocationSucceeded` or `ResourceAllocationFailed`):
 
-Type: Normal
-Reason: NetworkConnected
-Message: "Connected network layer3_1 to CNC my-cnc"
-
-Type: Normal
-Reason: PoliciesCreated
-Message: "Created 6 routing policies for full mesh connectivity"
-
-# Warning events
-Type: Warning
-Reason: TunnelKeyMissing
-Message: "Waiting for cluster manager to allocate tunnel key"
-
-Type: Warning
-Reason: NetworkRouterNotFound
-Message: "Network router net1_cluster_router_local does not exist yet, will retry"
-
-Type: Warning
-Reason: NodeIDMissing
-Message: "Node node1 does not have node ID annotation, skipping"
-
-# Error events
-Type: Warning
-Reason: PortCreationFailed
-Message: "Failed to create router port crtor-my-cnc_net1_node1: transaction error"
-
-Type: Warning
-Reason: CleanupFailed
-Message: "Failed to cleanup network connections for CNC my-cnc: deletion error"
+```bash
+kubectl get clusternetworkconnect my-cnc -o jsonpath='{.status.conditions}'
 ```
 
 ### OVN Database Inspection
 
+Each zone has its own NBDB. Run the commands below in the `nb-ovsdb` container of the `ovnkube-node` pod on the node being inspected, for example:
+
+```bash
+kubectl exec -n ovn-kubernetes ovnkube-node-xxxxx -c nb-ovsdb -- ovn-nbctl lr-list
+```
+
+Network router names are `<network>_ovn_cluster_router` (Layer3) and `<network>_transit_router` (Layer2); `net1_ovn_cluster_router` below stands for the real network-scoped name.
+
 **Check Connect Router**:
 ```bash
 # List connect routers
-ovn-nbctl --db=tcp:127.0.0.1:6641 lr-list | grep connect_router
+ovn-nbctl lr-list | grep connect_router
 
 # Show connect router details
-ovn-nbctl --db=tcp:127.0.0.1:6641 lr-list connect_router_my-cnc
+ovn-nbctl show connect_router_my-cnc
 
 # Check tunnel key
-ovn-nbctl --db=tcp:127.0.0.1:6641 get Logical_Router connect_router_my-cnc options:requested-tnl-key
+ovn-nbctl get Logical_Router connect_router_my-cnc options:requested-tnl-key
 ```
 
 **Check Ports**:
 ```bash
 # List connect router ports
-ovn-nbctl --db=tcp:127.0.0.1:6641 lrp-list connect_router_my-cnc
+ovn-nbctl lrp-list connect_router_my-cnc
 
-# Show port details
-ovn-nbctl --db=tcp:127.0.0.1:6641 lrp-get-external-ids crtor-my-cnc_net1_node1
+# Show port details (peer, options, external_ids)
+ovn-nbctl list Logical_Router_Port crtor-my-cnc_net1_node1
 
-# Check peer relationship
-ovn-nbctl --db=tcp:127.0.0.1:6641 get Logical_Router_Port crtor-my-cnc_net1_node1 peer
+# All ports owned by a CNC
+ovn-nbctl find Logical_Router_Port 'external_ids:"k8s.ovn.org/name"=my-cnc'
 ```
 
 **Check Policies**:
 ```bash
 # List policies on network router
-ovn-nbctl --db=tcp:127.0.0.1:6641 lr-policy-list net1_cluster_router_local
+ovn-nbctl lr-policy-list net1_ovn_cluster_router
 
 # Show policy details (priority 9001 = NetworkConnect policies)
-ovn-nbctl --db=tcp:127.0.0.1:6641 find Logical_Router_Policy priority=9001 external_ids:name=my-cnc
+ovn-nbctl find Logical_Router_Policy priority=9001 'external_ids:"k8s.ovn.org/name"=my-cnc'
 ```
 
 **Check Static Routes**:
 ```bash
 # List routes on connect router
-ovn-nbctl --db=tcp:127.0.0.1:6641 lr-route-list connect_router_my-cnc
+ovn-nbctl lr-route-list connect_router_my-cnc
 
-# Show route details
-ovn-nbctl --db=tcp:127.0.0.1:6641 find Logical_Router_Static_Route external_ids:name=my-cnc external_ids:network-id=1
+# Routes of one connected network
+ovn-nbctl find Logical_Router_Static_Route 'external_ids:"k8s.ovn.org/name"=my-cnc' external_ids:network-id=1
+```
+
+**Check Service Connectivity** (`ServiceNetwork`):
+```bash
+# Load balancer group of the CNC and the load balancers it holds
+ovn-nbctl find Load_Balancer_Group name=cnc_svc_my-cnc
+
+# Switches the group is attached to
+ovn-nbctl --columns=name,load_balancer_group list Logical_Switch
+
+# Partial-connectivity ACLs (ServiceNetwork without PodNetwork)
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=ClusterNetworkConnect'
 ```
 
 ---
 
 ## Troubleshooting
 
+`ovn-nbctl` commands are run in the `nb-ovsdb` container of the affected node's `ovnkube-node` pod (see [OVN Database Inspection](#ovn-database-inspection)).
+
+Annotating a CNC or a node with an arbitrary key does **not** force a reconcile in this controller: the update filters only pass the subnet/tunnel-key annotations and `spec.connectivity` (CNC), or the node subnet / node ID annotations (Node). Restarting the `ovnkube-node` pod re-runs the startup repair and a full sync.
+
 ### Scenario 1: CNC Created but No Connect Router
 
 **Symptoms**:
 - ClusterNetworkConnect CR exists
 - No `connect_router_*` in OVN NBDB
-- Controller logs: "waiting for cluster manager to allocate tunnel key"
+- Controller log (level 4): "does not have tunnel key annotation yet, waiting for cluster manager"
 
 **Diagnosis**:
 ```bash
+# Is the feature enabled? The controller logs this line at startup when it is
+kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep "Starting ovnkube network connect controller"
+
 # Check CNC annotations
 kubectl get clusternetworkconnect my-cnc -o jsonpath='{.metadata.annotations}' | jq
 
 # Expected annotations:
 # {
 #   "k8s.ovn.org/network-connect-subnet": "{...}",
-#   "k8s.ovn.org/connect-router-tunnel-key": "12345"
+#   "k8s.ovn.org/connect-router-tunnel-key": "<id>"
 # }
+
+# Check the Accepted condition written by cluster manager
+kubectl get clusternetworkconnect my-cnc -o jsonpath='{.status.conditions}'
 
 # Check cluster manager logs
 kubectl logs -n ovn-kubernetes ovnkube-control-plane-xxxxx -c ovnkube-cluster-manager | grep "my-cnc"
 ```
 
 **Root Cause**:
-- Cluster manager has not allocated tunnel ID yet
-- Tunnel ID annotation missing or invalid
-
-**Resolution**:
-```bash
-# Check cluster manager controller status
-kubectl get pods -n ovn-kubernetes -l app=ovnkube-control-plane
-
-# Check if cluster manager is leader
-kubectl logs -n ovn-kubernetes ovnkube-control-plane-xxxxx -c ovnkube-cluster-manager | grep "leader election"
-
-# Force reconciliation by updating CNC
-kubectl annotate clusternetworkconnect my-cnc force-reconcile="$(date +%s)" --overwrite
-```
-
-**Prevention**:
-- Ensure cluster manager is running and has elected a leader
-- Check for cluster manager errors in logs
-- Verify CNC spec is valid (CEL validation passed)
+- Network connect is not enabled (requires multi-network, network segmentation and network connect flags)
+- Cluster manager has not written the tunnel key annotation (not running, not leader, or allocation failed; see the `Accepted` condition)
 
 ### Scenario 2: Ports Not Created for Some Networks
 
 **Symptoms**:
 - Connect router exists
 - Some networks have ports, others don't
-- Controller logs: "network router does not exist yet"
 
 **Diagnosis**:
 ```bash
 # List all ports on connect router
-ovn-nbctl --db=tcp:127.0.0.1:6641 lrp-list connect_router_my-cnc
+ovn-nbctl lrp-list connect_router_my-cnc
 
-# Check which networks are connected
+# Check which networks are allocated (owner keys are <topology>_<network-id>)
 kubectl get clusternetworkconnect my-cnc -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/network-connect-subnet}' | jq
 
-# Check if network routers exist
-ovn-nbctl --db=tcp:127.0.0.1:6641 lr-list | grep cluster_router
+# Check if network routers exist in this zone
+ovn-nbctl lr-list | grep -E "ovn_cluster_router|transit_router"
 
-# Check controller logs for network
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep "net1"
+# Check controller logs for the network
+kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep -E "does not exist yet|not found, skipping|does not have node ID"
 ```
 
 **Root Cause**:
-- Network router not yet created by network controller
-- Network not active on this node (Layer2)
-- NAD not found for selected network
-
-**Resolution**:
-```bash
-# Check if network exists in network manager
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller -v=5 | grep "GetNetworkByID"
-
-# For UDN, check UserDefinedNetwork CR
-kubectl get userdefinednetwork -A
-
-# For NAD-based networks, check NAD
-kubectl get network-attachment-definitions -A
-
-# Wait for network controller to create router
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep "Created network router"
-
-# Force CNC reconciliation after network is ready
-kubectl annotate clusternetworkconnect my-cnc force-reconcile="$(date +%s)" --overwrite
-```
-
-**Prevention**:
-- Ensure networks exist before creating CNC
-- Check network controller logs for errors
-- Verify NAD/UDN CRs are valid
+- The network is missing from the subnet annotation: the cluster manager did not select it (check `spec.networkSelectors` and the network/namespace labels)
+- Network router not yet created by the network controller in this zone; the CNC is retried
+- Network not active on the node (dynamic UDN allocation): for Layer3 no ports are created for that node, for Layer2 no port pair is created in this zone
+- Node has no node ID annotation yet (`k8s.ovn.org/node-id`)
+- Remote node has no `k8s.ovn.org/node-chassis-id` annotation yet
 
 ### Scenario 3: Routing Policies Not Created
 
 **Symptoms**:
 - Ports exist
-- No routing policies on network routers
+- No priority 9001 policies on a network router
 - Pods cannot communicate across networks
 
 **Diagnosis**:
 ```bash
 # Check policies on network router
-ovn-nbctl --db=tcp:127.0.0.1:6641 lr-policy-list net1_cluster_router_local | grep 9001
+ovn-nbctl lr-policy-list net1_ovn_cluster_router | grep 9001
 
-# Check if network is local-active
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller -v=5 | grep "local-active"
+# Check for policy creation in logs (log level 5)
+kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep "routing policy ops"
 
-# Check for policy creation errors
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep "routing policy"
+# Check connectivity types
+kubectl get clusternetworkconnect my-cnc -o jsonpath='{.spec.connectivity}'
 ```
 
 **Root Cause**:
-- Network not local-active (Layer3 network not scheduled on this node)
-- CNC has only 1 network selected (need 2+ for policies)
-- Policy creation transaction failed
-
-**Resolution**:
-```bash
-# For Layer3, check if network has pods on this node
-kubectl get pods -A -o wide | grep <node-name>
-
-# Check network manager state
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller -v=5 | grep "NodeHasNetwork"
-
-# If network should be active, check network controller
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep "network1"
-
-# For full mesh, ensure CNC selects 2+ networks
-kubectl get clusternetworkconnect my-cnc -o yaml | grep networkSelectors -A 20
-
-# Force reconciliation
-kubectl annotate clusternetworkconnect my-cnc force-reconcile="$(date +%s)" --overwrite
-```
-
-**Prevention**:
-- Ensure CNC selects at least 2 networks
-- Verify networks are active on nodes (have pods scheduled)
-- Check NBDB transaction limits (increase if hitting timeouts)
+- Source network not active on this node: policies are only created on locally active network routers
+- CNC has only one allocated network (a policy needs a second network as destination)
+- Destination network unknown to the network manager in this zone: its policy is skipped
+- `spec.connectivity` contains only `ServiceNetwork`: policies exist, but ACLs on the network switches drop new pod-to-pod connections between the networks by design
 
 ### Scenario 4: Static Routes Missing for Remote Nodes
 
 **Symptoms**:
 - Pods on local node can communicate across networks
 - Pods on remote nodes cannot be reached
-- Connect router has routes for local node only
+- Connect router has no route for a remote node's subnet
 
 **Diagnosis**:
 ```bash
 # List all routes on connect router
-ovn-nbctl --db=tcp:127.0.0.1:6641 lr-route-list connect_router_my-cnc
+ovn-nbctl lr-route-list connect_router_my-cnc
 
 # Check which node subnets have routes
-ovn-nbctl --db=tcp:127.0.0.1:6641 find Logical_Router_Static_Route external_ids:name=my-cnc
+ovn-nbctl find Logical_Router_Static_Route 'external_ids:"k8s.ovn.org/name"=my-cnc'
 
-# Check controller logs for node reconciliation
+# Check controller logs for node reconciliation (log level 5)
 kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep "Reconciling node"
 
-# Check if nodes have required annotations
-kubectl get nodes -o custom-columns=NAME:.metadata.name,ZONE:.metadata.annotations.k8s\.ovn\.org/zone-name,SUBNET:.metadata.annotations.k8s\.ovn\.org/node-subnets
-```
-
-**Root Cause**:
-- Node missing subnet annotation
-- Node reconciliation not triggered
-- Remote node not visible to this zone's node lister
-
-**Resolution**:
-```bash
-# Check if node has subnet annotation
+# Check node annotations
 kubectl get node <remote-node> -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/node-subnets}' | jq
-
-# If missing, check default network controller on that node
-kubectl logs -n ovn-kubernetes ovnkube-node-<remote-node> -c ovnkube-controller | grep "node subnet"
-
-# Force node reconciliation in this zone
-kubectl annotate node <remote-node> force-reconcile="$(date +%s)" --overwrite
-
-# Force CNC reconciliation
-kubectl annotate clusternetworkconnect my-cnc force-reconcile="$(date +%s)" --overwrite
-```
-
-**Prevention**:
-- Ensure default network controller is running on all nodes
-- Verify node subnet annotations are set
-- Check node informer is receiving updates
-
-### Scenario 5: Zone Transition Leaves Stale Ports
-
-**Symptoms**:
-- Node moved from zone1 to zone2
-- Both local and remote ports exist on connect router
-- Duplicate port errors in logs
-
-**Diagnosis**:
-```bash
-# List all ports for this network on connect router
-ovn-nbctl --db=tcp:127.0.0.1:6641 lrp-list connect_router_my-cnc | grep "net1_node1"
-
-# Check port ExternalIDs
-ovn-nbctl --db=tcp:127.0.0.1:6641 lrp-get-external-ids crtor-my-cnc_net1_node1
-
-# Check node zone annotation
-kubectl get node node1 -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/zone-name}'
-
-# Check controller logs in both zones
-kubectl logs -n ovn-kubernetes ovnkube-node-<zone1> -c ovnkube-controller | grep "node1"
-kubectl logs -n ovn-kubernetes ovnkube-node-<zone2> -c ovnkube-controller | grep "node1"
+kubectl get node <remote-node> -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/node-id}'
 ```
 
 **Root Cause**:
-- Old zone didn't cleanup ports when node left
-- New zone created ports before old zone cleaned up
-- Concurrent reconciliation in both zones
-
-**Resolution**:
-```bash
-# Manually delete stale port (temporary fix)
-ovn-nbctl --db=tcp:127.0.0.1:6641 lrp-del crtor-my-cnc_net1_node1
-
-# Force CNC reconciliation in both zones
-kubectl annotate clusternetworkconnect my-cnc force-reconcile="$(date +%s)" --overwrite
-
-# Wait for both zones to converge
-sleep 10
-
-# Verify port state
-ovn-nbctl --db=tcp:127.0.0.1:6641 lrp-list connect_router_my-cnc | grep "net1_node1"
-```
-
-**Prevention**:
-- Don't change node zone annotations manually (let cluster manager do it)
-- Ensure controller watches are receiving node updates
-- Increase reconciliation delay to allow cleanup before recreation
+- Remote node has no subnet for that network in `k8s.ovn.org/node-subnets`: the node is skipped until the annotation update requeues the CNCs
+- Remote node has no node ID yet
+- The network is not active on the remote node (dynamic UDN allocation): its port and route are intentionally absent
 
 ---
 
 ## Performance
 
-### Resource Requirements
+No measured CPU, memory, latency or throughput figures for this controller are recorded in the repository. What the code fixes:
 
-**CPU**:
-- **Baseline**: 10-20m (idle with 5 CNCs)
-- **Reconciliation**: 50-100m per CNC
-- **Node Change**: 20-50m (requeues all CNCs)
+### NBDB Transaction Pattern
 
-**Memory**:
-- **Baseline**: 50-100 MB
-- **Per CNC**: +10 MB (cache, state tracking)
-- **Per Connected Network**: +5 MB (policy/route data)
-
-**NBDB Transaction Load**:
-- **CNC Create**: 1 transaction (router) + N transactions (networks)
-- **Network Add**: 1 transaction (ports, policies, routes per network)
-- **Node Add**: 1 transaction per CNC (new ports and routes)
-- **CNC Delete**: 1 transaction (cleanup all)
-
-### Latency
-
-**Reconciliation Latency** (single CNC):
-```
-CNC with 2 networks, 10 nodes:
-  - Router creation: 50-100ms
-  - Port creation (20 ports): 200-400ms
-  - Policy creation (2 policies): 50-100ms
-  - Route creation (20 routes): 150-300ms
-  Total: 450-900ms
-```
-
-**Full Mesh Latency** (CNC with N networks, M nodes):
-```
-Ports: N × M × 2 ports (Layer3) or N × 2 ports (Layer2)
-Policies: N × (N-1) policies per zone
-Routes: N × M routes (Layer3) or N routes (Layer2)
-
-Example: 5 networks, 100 nodes
-  Ports: 5 × 100 × 2 = 1000 ports
-  Policies: 5 × 4 = 20 policies per zone
-  Routes: 5 × 100 = 500 routes
-  Estimated latency: 10-20 seconds
-```
-
-**Node Change Latency**:
-```
-Requeue all CNCs: O(numCNCs)
-Each CNC reconciles: O(numNetworks × numNodes)
-
-Example: 10 CNCs, 5 networks each, 100 nodes
-  Total reconciliations: 10 CNCs
-  Total port updates: 10 × 5 × 2 = 100 port checks
-  Total route updates: 10 × 5 × 1 = 50 route updates
-  Estimated latency: 5-10 seconds
-```
-
-### Throughput
-
-**Reconciliation Throughput**:
-- **CNCs per second**: 1-2 (single-threaded)
-- **Networks per second**: 5-10 (transacted per network)
-- **Nodes per second**: 10-20 (requeues all CNCs)
-
-**Steady-State Load**:
-```
-10 CNCs × 5 networks = 50 network connections
-Reconciliation every 10 minutes (config changes)
-Load: 5 reconciliations/minute = 0.08 RPS
-```
-
-**Burst Load** (node rolling update):
-```
-100 nodes × 1 node update/second = 100 node events/second
-Each node event requeues all CNCs: 10 CNCs
-Queue depth: 1000 items
-Processing time: 1000 items / 1 item/second = 16 minutes
-```
+- **CNC sync**: one transaction per desired network (ACL attachment, ports, policies, routes, LBG ops together), one for ports/routes of deleted nodes, one per removed network
+- **Connect router, address set and LBG creation**: separate direct writes before the per-network loop
+- **CNC delete**: service LBG cleanup, partial-connectivity cleanup, one transaction for network router ports and policies, then the connect router delete
+- **Node event**: every CNC is requeued and fully re-synced (all operations are idempotent create-or-update)
 
 ### Scalability
 
-**Limits**:
-- **Max CNCs per cluster**: 100 (reasonable, not hard limit)
-- **Max networks per CNC**: 10-20 (full mesh complexity O(N²))
-- **Max nodes per cluster**: 5000 (OVN routing table size)
-- **Max tunnel keys per router**: 32K (OVN limit 2^15)
-
-**Scaling Factors**:
-
-| Factor | Impact | Mitigation |
-|--------|--------|------------|
-| Number of CNCs | Linear (each CNC independent) | Per-CNC caching |
-| Networks per CNC | Quadratic (full mesh policies) | Limit to 10-20 networks |
-| Nodes per CNC | Linear (ports and routes scale) | Transaction batching |
-| Node update frequency | High (requeues all CNCs) | Rate limiting, node annotation stability |
-
-**Performance Tuning**:
-```yaml
-# Increase threadiness (experimental, may cause conflicts)
---network-connect-threads=2
-
-# Adjust rate limiter
---network-connect-rate-limit-qps=10
---network-connect-rate-limit-burst=20
-
-# Increase transaction timeout
---nbdb-transaction-timeout=30s
-
-# Increase reconciliation delay (reduce churn)
---network-connect-reconcile-delay=5s
-```
+| Factor | Behaviour |
+|--------|-----------|
+| Networks per CNC | Each locally active network router gets (N-1) policies per IP family, so the total grows quadratically; the code comment expects a CNC to connect a small number of networks (around 10) |
+| Nodes | Layer3 ports and routes grow linearly with nodes on which the network is active |
+| Node churn | Each processed node event requeues all CNCs; the CNC queue deduplicates keys and has a single worker |
+| Tunnel keys | OVN allows 32K (2^15) tunnel keys per router, which is why a connect CIDR larger than /16 cannot be fully used |
+| `networkPrefix` | `maxNodes = 2^(bits - networkPrefix)`, capped at 5000 |
 
 ---
 
@@ -1648,104 +1310,57 @@ Processing time: 1000 items / 1 item/second = 16 minutes
 **NBDB**: **Per-Zone** (local standalone database)
 
 ```
-Zone 1:
+Zone 1 (node1):
   ├─ connect_router_my-cnc (with requested-tnl-key)
-  ├─ Ports: crtor-* (all nodes, local and remote)
-  ├─ Ports: rtocr-* (local node only)
-  ├─ Policies: On net1 router (local-active only)
-  └─ Routes: To all nodes across all zones
+  ├─ Ports: crtor-* (every node on which the network is active; remote ones have requested-chassis)
+  ├─ Ports: rtocr-* (node1 only)
+  ├─ Policies: on network routers of networks active on node1
+  └─ Routes: to the subnets of every node on which the network is active
 
-Zone 2:
+Zone 2 (node2):
   ├─ connect_router_my-cnc (same tunnel key)
-  ├─ Ports: crtor-* (all nodes, local and remote)
-  ├─ Ports: rtocr-* (different local node)
-  ├─ Policies: On net1 router (different local node)
-  └─ Routes: To all nodes across all zones
+  ├─ Ports: crtor-* (same set, node2's is the local one)
+  ├─ Ports: rtocr-* (node2 only)
+  ├─ Policies: on network routers of networks active on node2
+  └─ Routes: same set
 ```
 
-**Key Differences from Central Mode**:
-- Each zone has its own NBDB with its own copy of connect-router
-- Tunnel keys must be identical across zones (ensures traffic routing works)
-- Ports are created in multiple zones but with different `requested-chassis` options
-- Policies are per-zone (only for local-active networks)
-- Routes are cluster-wide (all zones have routes to all nodes)
+- Each zone has its own NBDB with its own copy of the connect-router
+- The connect-router tunnel key comes from the CNC annotation, so it is identical in every zone
+- Port tunnel keys are computed from the allocated subnet and node ID, so they are identical in every zone
+- Policies are per-zone (only for locally active networks)
 
 ### NBDB Operations
 
-**Connect Router Creation** (per-zone):
+The objects written per zone are the ones described under [Patch Ports](#2-patch-ports-router-to-router-links), [Routing Policies](#3-routing-policies-network-router) and [Static Routes](#4-static-routes-connect-router). All router port writes go through `createRouterPortOps`:
+
 ```go
-router := &nbdb.LogicalRouter{
-    Name: "connect_router_my-cnc",
-    Options: {"requested-tnl-key": "12345"},  // Same across zones
-}
-CreateOrUpdateLogicalRouter(c.nbClient, router)
-// Creates in local NBDB only
-```
-
-**Local Port Pair Creation** (local node only):
-```go
-if isLocalNode && localActive {
-    // Connect router side (local NBDB)
-    connectPort := &nbdb.LogicalRouterPort{
-        Name: "crtor-my-cnc_net1_node1",
-        Networks: ["192.168.0.0/31"],
-        Peer: &networkPortName,
-        Options: {"requested-tnl-key": "1025"},
+func (c *Controller) createRouterPortOps(ops []ovsdb.Operation, routerName, portName string, ipNets []*net.IPNet, peerPortName string,
+    cncName string, networkID, nodeID, tunnelKey int, remoteChassisName string) ([]ovsdb.Operation, error) {
+    // ...
+    port := &nbdb.LogicalRouterPort{
+        Name:        portName,
+        MAC:         util.IPAddrToHWAddr(ipNets[0].IP).String(),
+        Networks:    util.IPNetsToStringSlice(ipNets),
+        ExternalIDs: dbIndexes.GetExternalIDs(),
     }
-
-    // Network router side (local NBDB)
-    networkPort := &nbdb.LogicalRouterPort{
-        Name: "rtocr-net1_node1_my-cnc",
-        Networks: ["192.168.0.1/31"],
-        Peer: &connectPortName,
+    if peerPortName != "" {
+        port.Peer = &peerPortName
     }
-
-    CreateOrUpdateLogicalRouterPort(c.nbClient, ..., connectPort)
-    CreateOrUpdateLogicalRouterPort(c.nbClient, ..., networkPort)
+    options := map[string]string{}
+    if tunnelKey != 0 {
+        options[libovsdbops.RequestedTnlKey] = strconv.Itoa(tunnelKey)
+    }
+    if remoteChassisName != "" {
+        options[libovsdbops.RequestedChassis] = remoteChassisName
+    }
+    // ...
+    ops, err = libovsdbops.CreateOrUpdateLogicalRouterPortOps(c.nbClient, ops, router, port, nil)
+    // ...
 }
 ```
 
-**Remote Port Creation** (remote nodes):
-```go
-if !isLocalNode {
-    // Only create connect router side port
-    connectPort := &nbdb.LogicalRouterPort{
-        Name: "crtor-my-cnc_net1_node2",
-        Networks: ["192.168.0.2/31"],
-        Options: {
-            "requested-tnl-key": "1026",
-            "requested-chassis": "chassis-uuid-node2",  // Remote chassis
-        },
-    }
-    CreateOrUpdateLogicalRouterPort(c.nbClient, ..., connectPort)
-    // No network router port created (not in this zone)
-}
-```
-
-**OVN Southbound Mapping**:
-```
-NBDB (Zone1):
-  Logical_Router_Port: crtor-my-cnc_net1_node2
-    options: requested-chassis = "chassis-uuid-node2"
-
-SBDB (Zone1):
-  Port_Binding: crtor-my-cnc_net1_node2
-    type: remote
-    chassis: <empty, not bound locally>
-    tunnel_key: 1026
-
-SBDB (Zone2):
-  Port_Binding: crtor-my-cnc_net1_node2
-    type: patch
-    chassis: chassis-uuid-node2
-    tunnel_key: 1026
-```
-
-**Why remote ports work**:
-- OVN creates tunnel between chassis when remote port is referenced
-- Static routes point to remote port IPs as nexthops
-- Traffic automatically tunneled to the chassis hosting the remote port
-- No need for distributed logical router ports (DGP)
+A connect-router port with `requested-chassis` and no peer becomes a `remote` port binding in this zone's SBDB; traffic sent to it is tunnelled to the chassis of the remote node, where that zone's controller has created the same port as the local half of a peered pair.
 
 ### Cross-Zone Coordination
 
@@ -1783,44 +1398,19 @@ Zone Controllers (Tier 2):
 
 ### Zone Locality
 
-**Local-Active Networks**:
+**Local-Active Networks** (in `syncNetworkConnections`):
 ```go
-localActive := localNode != nil &&
-               networkManager.NodeHasNetwork(localNode.Name, netInfo.GetNetworkName())
-
-if localActive {
-    // Create full port pair (connect ↔ network routers)
-    ensureConnectPortsOps(..., localActive=true)
-
-    // Create routing policies on network router
-    ensureRoutingPoliciesOps(...)
-} else {
-    // Network not active locally
-    // Delete local ports if they exist
-    DeleteLogicalRouterPort(connectPortName)
-    DeleteLogicalRouterPort(networkPortName)
-
-    // No routing policies created (another zone handles this)
-}
+localActive := c.localZoneNode != nil && c.networkManager.NodeHasNetwork(c.localZoneNode.Name, netInfo.GetNetworkName())
 ```
 
-**Why local-active matters?**
-- **Layer3**: Network router is per-node, only exists if network is active on node
-- **Layer2**: Transit router is distributed, but may not have local switch
-- **Policies**: Only created where network router exists
-- **Ports**: Full pair only created where both routers exist
+What `localActive` gates:
+- **Network router check**: only for locally active networks does the controller require the network router to exist in NBDB before building ops
+- **Partial-connectivity ACLs**: attached to the network's switch only when it exists locally
+- **Routing policies**: created only on locally active network routers
+- **Layer2 port pair and route**: created when locally active, deleted from this zone otherwise
+- **LBG attachment**: the LBG is attached to the network's switch only when locally active
 
-**Layer2 Special Case**:
-```go
-// Layer2: transit router is distributed, exists in all zones
-// But we still need to check if network has local pods
-
-if netInfo.TopologyType() == Layer2Topology && !localActive {
-    // No local pods on this network, don't create ports
-    // Another zone with local pods will create the port pair
-    return ops, nil
-}
-```
+Layer3 ports and routes are decided per node with `NodeHasNetwork(node.Name, networkName)`, not with `localActive`.
 
 ---
 
@@ -1828,32 +1418,59 @@ if netInfo.TopologyType() == Layer2Topology && !localActive {
 
 ### Data Structures
 
-**Controller**:
+**Controller** (comments shortened):
 ```go
 type Controller struct {
-    zone           string                        // Zone name (e.g., "local")
-    nbClient       libovsdbclient.Client         // NBDB client
-    wf             *factory.WatchFactory         // Watch factory
-    cncLister      networkconnectlisters.ClusterNetworkConnectLister
-    nodeLister     corev1listers.NodeLister
-    nadLister      nadlisters.NetworkAttachmentDefinitionLister
-    networkManager networkmanager.Interface      // Network info provider
+    // zone is the name of the zone that this controller manages
+    zone string
+    nbClient libovsdbclient.Client
+    wf *factory.WatchFactory
 
-    cncController  controllerutil.Controller     // CNC reconciler
-    nodeController controllerutil.Controller     // Node reconciler
-    nadReconciler  networkmanager.NADReconciler  // NAD reconciler
+    cncLister     networkconnectlisters.ClusterNetworkConnectLister
+    nodeLister    corev1listers.NodeLister
+    nadLister     nadlisters.NetworkAttachmentDefinitionLister
+    serviceLister corev1listers.ServiceLister
 
-    sync.RWMutex                                 // Global lock
-    cncCache       map[string]*networkConnectState  // CNC state cache
+    networkManager networkmanager.Interface
+    addressSetFactory addressset.AddressSetFactory
+
+    cncController controllerutil.Controller
+    nodeController controllerutil.Controller
+    nadReconciler   networkmanager.NADReconciler
+    nadReconcilerID uint64
+    serviceController controllerutil.Controller
+    networkRefQueue controllerutil.Reconciler
+    networkRefReconciler   networkmanager.NetworkRefReconciler
+    networkRefReconcilerID uint64
+
+    // Single global lock protecting all controller state
+    sync.RWMutex
+
+    // cncCache holds the state for each CNC keyed by CNC name
+    cncCache map[string]*networkConnectState
+    // cncNetworkIDs tracks desired owner network IDs from each CNC's subnet annotation.
+    cncNetworkIDs map[string]sets.Set[int]
+    // cncsByNetworkID indexes CNCs by desired owner network ID for targeted requeues.
+    cncsByNetworkID map[int]sets.Set[string]
+
+    // localZoneNode is the node in this controller's zone.
+    // We only support 1 node per zone for this feature.
+    localZoneNode *corev1.Node
 }
 ```
 
 **networkConnectState**:
 ```go
 type networkConnectState struct {
-    name              string           // CNC name
-    tunnelID          int              // Connect router tunnel key
-    connectedNetworks sets.Set[string] // Owner keys (e.g., "layer3_1")
+    name string
+    // tunnelID for the connect router
+    tunnelID int
+    // owner keys (e.g., "layer3_1", "layer2_2") for networks connected by this CNC
+    connectedNetworks sets.Set[string]
+    // whether ServiceNetwork connectivity was programmed (used for cleanup)
+    serviceNetworkConnectEnabled bool
+    // whether PodNetwork connectivity was enabled (used to detect partial connectivity)
+    podNetworkConnectEnabled bool
 }
 ```
 
@@ -1869,100 +1486,76 @@ type connectPortPairInfo struct {
 
 **ensureConnectRouter**:
 ```go
-func (c *Controller) ensureConnectRouter(
-    cnc *networkconnectv1.ClusterNetworkConnect,
-    tunnelID int,
-) error
+func (c *Controller) ensureConnectRouter(cnc *networkconnectv1.ClusterNetworkConnect, tunnelID int) error
 ```
-- **Purpose**: Create or update connect router with tunnel key
-- **Called**: Once per CNC on first reconciliation
-- **OVN**: Creates `Logical_Router` with `requested-tnl-key` option
-- **Idempotent**: Yes (CreateOrUpdateLogicalRouter)
+- **Purpose**: Create or update connect router with tunnel key and the default COPP
+- **Called**: From `syncCNC` while the cached tunnel ID is 0
+- **Idempotent**: Yes (`CreateOrUpdateLogicalRouter`)
 
 **syncNetworkConnections**:
 ```go
-func (c *Controller) syncNetworkConnections(
-    cnc *networkconnectv1.ClusterNetworkConnect,
-    allocatedSubnets map[string][]*net.IPNet,
-) error
+func (c *Controller) syncNetworkConnections(cnc *networkconnectv1.ClusterNetworkConnect, allocatedSubnets map[string][]*net.IPNet) error
 ```
-- **Purpose**: Ensure ports, policies, and routes for all connected networks
+- **Purpose**: Ensure ACLs, ports, policies, routes and LBG membership for all connected networks; clean up removed nodes and networks
 - **Called**: Every CNC reconciliation
-- **Algorithm**: Calculate desired vs connected networks, create/update/delete
-- **Transactions**: One per network + one for node cleanup + one per deleted network
+- **Transactions**: One per network + one for node cleanup + one per removed network
 
 **ensureConnectPortsOps**:
 ```go
-func (c *Controller) ensureConnectPortsOps(
-    ops []ovsdb.Operation,
-    cnc *networkconnectv1.ClusterNetworkConnect,
-    netInfo util.NetInfo,
-    subnets []*net.IPNet,
-    nodes []*corev1.Node,
-    localActive bool,
-) ([]ovsdb.Operation, error)
+func (c *Controller) ensureConnectPortsOps(ops []ovsdb.Operation, cnc *networkconnectv1.ClusterNetworkConnect, netInfo util.NetInfo,
+    subnets []*net.IPNet, nodes []*corev1.Node, localActive bool) ([]ovsdb.Operation, error)
 ```
-- **Purpose**: Build OVS operations to create ports
-- **Layer3**: Creates 2 ports per node (local: full pair, remote: connect-router only)
-- **Layer2**: Creates 2 ports total (single pair to transit router)
+- **Layer3**: per node: local full pair, remote connect-router port only, delete when the network is not active on the node
+- **Layer2**: one pair to the transit router when locally active, delete otherwise
 - **Returns**: Accumulated ops (caller transacts)
 
 **ensureRoutingPoliciesOps**:
 ```go
-func (c *Controller) ensureRoutingPoliciesOps(
-    ops []ovsdb.Operation,
-    cncName string,
-    srcNetwork util.NetInfo,
-    allocatedSubnets map[string][]*net.IPNet,
-    localNode *corev1.Node,
-) ([]ovsdb.Operation, error)
+func (c *Controller) ensureRoutingPoliciesOps(ops []ovsdb.Operation, cncName string, srcNetwork util.NetInfo,
+    allocatedSubnets map[string][]*net.IPNet) ([]ovsdb.Operation, error)
 ```
-- **Purpose**: Build OVS operations to create routing policies
-- **Full Mesh**: For each destination network, create policy on source network router
-- **Match**: `inport == "<rtos-port>" && ip4.dst == <dst-subnet>`
+- **Purpose**: For each other network in the annotation, a reroute policy on the source network router
+- **Match**: `inport == "<router-to-switch port>" && ip4.dst == <dst-subnet>`
 - **Nexthop**: Connect-router port IP
-- **Returns**: Accumulated ops
 
 **ensureStaticRoutesOps**:
 ```go
-func (c *Controller) ensureStaticRoutesOps(
-    ops []ovsdb.Operation,
-    cnc *networkconnectv1.ClusterNetworkConnect,
-    netInfo util.NetInfo,
-    subnets []*net.IPNet,
-    nodes []*corev1.Node,
-) ([]ovsdb.Operation, error)
+func (c *Controller) ensureStaticRoutesOps(ops []ovsdb.Operation, cnc *networkconnectv1.ClusterNetworkConnect,
+    netInfo util.NetInfo, subnets []*net.IPNet, nodes []*corev1.Node, localActive bool) ([]ovsdb.Operation, error)
 ```
-- **Purpose**: Build OVS operations to create static routes
-- **Layer3**: One route per node subnet
-- **Layer2**: One route for entire network subnet
-- **Destination**: Pod subnet (from node annotation or network config)
+- **Layer3**: One route per node subnet (from the node subnet annotation) for nodes on which the network is active
+- **Layer2**: One route per network subnet when locally active
 - **Nexthop**: Network router port IP
-- **Returns**: Accumulated ops
+
+**ensureLoadBalancerGroupOps**:
+```go
+func (c *Controller) ensureLoadBalancerGroupOps(ops []ovsdb.Operation,
+    lbg *nbdb.LoadBalancerGroup, netInfo util.NetInfo, localActive bool) ([]ovsdb.Operation, error)
+```
+- **Purpose**: Add the network's ClusterIP load balancers (service LBs of that network whose name ends in `_cluster`) to the CNC's LBG and attach the LBG to the network's switch when locally active
+- **Validation**: Returns an error (after building the ops) when fewer LBs are found than the ClusterIP services of the network's namespaces require, so the CNC is retried
+
+**preparePartialConnectivityACLs** / **ensurePartialConnectivityACLsOps**:
+```go
+func (c *Controller) preparePartialConnectivityACLs(cncName string, allocatedSubnets map[string][]*net.IPNet) (*partialConnectivityState, error)
+```
+- **When**: `ServiceNetwork` without `PodNetwork`
+- **Address set**: pod subnets of all connected networks
+- **ACLs** (all `from-lport`, attached to the network switches): `pass` to the service CIDRs at priority 500 (`NetworkConnectPassServiceTrafficPriority`), `pass` to the network's own subnets at 475 (`NetworkConnectPassSameNetworkPriority`), `drop` of new connections (`ct.new`) to the address set at 450 (`NetworkConnectDropPodTrafficPriority`)
 
 **GetTunnelKey**:
 ```go
-func GetTunnelKey(
-    connectSubnets []networkconnectv1.ConnectSubnet,
-    allocatedSubnets []*net.IPNet,
-    topologyType string,
-    nodeID int,
-) (int, error)
+func GetTunnelKey(connectSubnets []networkconnectv1.ConnectSubnet, allocatedSubnets []*net.IPNet, topologyType string, nodeID int) (int, error)
 ```
-- **Purpose**: Calculate tunnel key for router port
 - **Layer3**: `networkIndex × maxNodes + nodeID + 1`
 - **Layer2**: `networkIndex × maxNodes + subIndex + 1`
 - **Deterministic**: Same inputs → same tunnel key across zones
 
 **GetP2PAddresses**:
 ```go
-func GetP2PAddresses(
-    subnets []*net.IPNet,
-    nodeID int,
-) (*connectPortPairInfo, error)
+func GetP2PAddresses(subnets []*net.IPNet, nodeID int) (*connectPortPairInfo, error)
 ```
 - **Purpose**: Calculate /31 or /127 P2P subnet for router link
-- **Algorithm**: Use IP generator to get nodeID-th /31 subnet
 - **Returns**: First IP (connect router), Second IP (network router)
 
 ### Update Filters
@@ -1976,8 +1569,7 @@ func cncNeedsUpdate(oldObj, newObj *networkconnectv1.ClusterNetworkConnect) bool
     }
 
     // Process if annotations changed (cluster manager updates)
-    if util.NetworkConnectSubnetAnnotationChanged(oldObj, newObj) ||
-       util.NetworkConnectTunnelKeyAnnotationsChanged(oldObj, newObj) {
+    if util.NetworkConnectSubnetAnnotationChanged(oldObj, newObj) || util.NetworkConnectTunnelKeyAnnotationsChanged(oldObj, newObj) {
         return true
     }
 
@@ -1998,19 +1590,13 @@ func nodeNeedsUpdate(oldObj, newObj *corev1.Node) bool {
         return true
     }
 
-    // Process if zone annotation changed (affects port types)
-    if util.NodeZoneAnnotationChanged(oldObj, newObj) {
-        return true
-    }
-
-    // Process if subnet annotation changed (affects routes)
+    // Process if node subnet annotation changed (affects static routes)
     if util.NodeSubnetAnnotationChanged(oldObj, newObj) {
         return true
     }
 
-    // Process if node ID added (node initialization)
-    return util.NodeIDAnnotationChanged(oldObj, newObj) &&
-           oldObj.Annotations[util.OvnNodeID] == ""
+    // Process if node ID annotation changed (only when it is set for the first time)
+    return util.NodeIDAnnotationChanged(oldObj, newObj) && oldObj.Annotations[util.OvnNodeID] == ""
 }
 ```
 
@@ -2056,16 +1642,15 @@ spec:
   # Connectivity types
   connectivity:
     - PodNetwork
-    - ClusterIPServiceNetwork
+    - ServiceNetwork
 
 status:
-  status: Success
   conditions:
-    - type: Ready
+    - type: Accepted
       status: "True"
       lastTransitionTime: "2026-04-17T10:00:00Z"
-      reason: TopologyCreated
-      message: "Network connectivity established"
+      reason: ResourceAllocationSucceeded
+      message: "All validation checks passed successfully"
 ```
 
 **Field Descriptions**:
@@ -2079,33 +1664,20 @@ status:
 | `spec.connectSubnets` | []ConnectSubnet | Yes | CIDR ranges for inter-router links (max 2, one per IP family) |
 | `spec.connectSubnets[].cidr` | CIDR | Yes | Base CIDR (e.g., "192.168.0.0/16") |
 | `spec.connectSubnets[].networkPrefix` | int32 | Yes | Prefix length per network (e.g., 24) |
-| `spec.connectivity` | []ConnectivityType | Yes | Types: `PodNetwork`, `ClusterIPServiceNetwork` |
-| `status.status` | enum | No | Overall status: `Success` or `Failure` |
-| `status.conditions` | []Condition | No | Detailed conditions |
+| `spec.connectivity` | []ConnectivityType | Yes | 1 or 2 of `PodNetwork`, `ServiceNetwork`, no duplicates |
+| `status.status` | enum | No | `Success` or `Failure`; the controllers in this repository do not set it |
+| `status.conditions` | []Condition | No | `Accepted` condition written by the cluster manager |
 
-**Validation Rules** (CEL):
-```yaml
-# Only CUDN or PUDN selectors allowed
-!self.networkSelectors.exists(i, i.networkSelectionType != 'ClusterUserDefinedNetworks' && i.networkSelectionType != 'PrimaryUserDefinedNetworks')
+**Validation Rules** (CEL markers in `types.go`, summarized):
 
-# connectSubnets is immutable
-self.connectSubnets == oldSelf.connectSubnets
-
-# Max 2 CIDRs, one per IP family
-size(self.connectSubnets) <= 2
-
-# If 2 CIDRs, must be different IP families
-size(self.connectSubnets) != 2 || cidr(self.connectSubnets[0].cidr).ip().family() != cidr(self.connectSubnets[1].cidr).ip().family()
-
-# Dual-stack: matching host bits
-(32 - ipv4NetworkPrefix) == (128 - ipv6NetworkPrefix)
-
-# networkPrefix > CIDR prefix
-self.networkPrefix > cidr(self.cidr).prefixLength()
-
-# Connectivity no duplicates
-self.connectivity.all(x, self.connectivity.exists_one(y, x == y))
-```
+| Scope | Rule |
+|-------|------|
+| `spec` | Only `ClusterUserDefinedNetworks` or `PrimaryUserDefinedNetworks` selectors can be used |
+| `spec.connectSubnets` | 1 to 2 items; immutable (`self == oldSelf`); when 2 CIDRs are set they must be from different IP families |
+| `spec.connectSubnets` (dual-stack) | `(32 - ipv4NetworkPrefix)` must equal `(128 - ipv6NetworkPrefix)` |
+| `cidr` | Must be a valid, masked network address |
+| `networkPrefix` | 1 to 127; must be longer than the CIDR prefix length; must be < 32 for an IPv4 CIDR |
+| `spec.connectivity` | 1 to 2 items, no duplicates |
 
 **Annotations** (set by cluster manager):
 ```yaml
@@ -2128,9 +1700,10 @@ annotations:
 
 ### Related Controllers
 
-- **Network Connect Cluster Controller** (Tier 1): Allocates connect subnets and tunnel IDs
-- **Default Network Controller** (Tier 2): Creates default network routers that CNC connects to
-- **User Defined Network Controller** (Tier 2): Creates UDN routers that CNC connects to
+- **[Network Connect Cluster Controller](../cluster-manager/networkconnect-cluster.md)** (Tier 1): Allocates connect subnets and tunnel IDs, writes the `Accepted` condition
+- **Default Network Controller** (Tier 2): Creates and starts this controller; the default network itself cannot be selected by a CNC
+- **User Defined Network Controllers** (Tier 2): Create the Layer3 cluster routers and Layer2 transit routers that the connect-router links to
+- **Services Controller** (Tier 2): Creates the per-network `*_cluster` load balancers that are added to the CNC's load balancer group
 
 ### Architecture Documents
 
@@ -2144,7 +1717,6 @@ annotations:
 - [OVN Routing Policies](https://www.ovn.org/support/dist-docs/ovn-nb.5.html#Logical_Router_Policy_TABLE)
 - [OVN Static Routes](https://www.ovn.org/support/dist-docs/ovn-nb.5.html#Logical_Router_Static_Route_TABLE)
 - [OVN Tunnel Keys](https://www.ovn.org/support/dist-docs/ovn-architecture.7.html#Tunnel_Encapsulations)
-- [Kubernetes NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
 
 ### Code References
 
@@ -2160,3 +1732,5 @@ annotations:
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-17 | Documentation Team | Initial Network Connect Controller documentation |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

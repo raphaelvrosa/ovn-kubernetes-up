@@ -52,35 +52,35 @@ stateDiagram-v2
     end note
     
     note right of Run
-        - Watch pods, nodes, namespaces
-        - Watch MultiNetworkPolicies
-        - Watch IPAMClaims (if persistent IPs enabled)
+        - Watch namespaces and pods
+        - Watch MultiNetworkPolicies (if enabled)
+        - Start NetworkQoS controller (if enabled)
     end note
 ```
 
 ### Instantiation
 
-**Location**: `go-controller/pkg/controllermanager/controller_manager.go:90`
+**Location**: `go-controller/pkg/controllermanager/controller_manager.go` (`NewNetworkController`)
 
 The localnet controller is instantiated by the `ControllerManager` when a `NetworkAttachmentDefinition` (NAD) with localnet topology is created:
 
 ```go
-// From controller_manager.go
-case types.LocalnetTopology:
-    nc = ovn.NewLocalnetUserDefinedNetworkController(
-        cm.commonInfo,
-        nInfo,
-        cm.networkManager,
-    )
+// From controller_manager.go (NewNetworkController)
+case ovntypes.LocalnetTopology:
+    oc := ovn.NewLocalnetUserDefinedNetworkController(cnci, nInfo, cm.networkManager.Interface(), cm.addressSetManager,
+        cm.nodeController)
+    return oc, nil
 ```
 
-**Constructor**: `go-controller/pkg/ovn/localnet_user_defined_network_controller.go:192`
+**Constructor**: `go-controller/pkg/ovn/localnet_user_defined_network_controller.go` (`NewLocalnetUserDefinedNetworkController`)
 
 ```go
 func NewLocalnetUserDefinedNetworkController(
     cnci *CommonNetworkControllerInfo,
     netInfo util.NetInfo,
     networkManager networkmanager.Interface,
+    addressSetManager *addresssetmanager.AddressSetManager,
+    nodeReconciler *nodecontroller.NodeController,
 ) *LocalnetUserDefinedNetworkController
 ```
 
@@ -88,8 +88,10 @@ func NewLocalnetUserDefinedNetworkController(
 - `cnci`: Shared components (watch factory, kube client, OVN NBDB client)
 - `netInfo`: Network configuration (name, topology, subnets, VLAN)
 - `networkManager`: Manages network lifecycle across the cluster
+- `addressSetManager`: Shared address set manager, used to clean up the controller's address sets
+- `nodeReconciler`: Shared node controller; the localnet controller only uses its node annotation cache and does not register a node handler
 
-**Struct Definition** (`localnet_user_defined_network_controller.go:187`):
+**Struct Definition** (`localnet_user_defined_network_controller.go`):
 
 ```go
 type LocalnetUserDefinedNetworkController struct {
@@ -102,23 +104,25 @@ type LocalnetUserDefinedNetworkController struct {
 - `BaseNetworkController`: Common network operations
 - `logicalPortCache`: Pod to OVN port mapping
 - `addressSetFactory`: Creates OVN address sets for NetworkPolicies
-- `podAnnotationAllocator`: Allocates IP addresses (if IPAM enabled)
-- `ipamClaimsReconciler`: Manages persistent IP claims
+- `podAnnotationAllocator`: Allocates IP addresses (set only when `allocatesPodAnnotation()` is true)
 
 ### Start Phase
 
 **Method**: `Start(ctx context.Context) error`  
-**Location**: `localnet_user_defined_network_controller.go:254`
+**Location**: `localnet_user_defined_network_controller.go`
 
 ```go
-func (oc *LocalnetUserDefinedNetworkController) Start(_ context.Context) error {
+func (oc *LocalnetUserDefinedNetworkController) Start(ctx context.Context) error {
     klog.Infof("Starting controller for UDN %s", oc.GetNetworkName())
-    
+    // ... (logs how long the start took)
+
     if err := oc.init(); err != nil {
         return err
     }
-    
-    return oc.run()
+    if err := oc.run(ctx); err != nil {
+        return err
+    }
+    return nil
 }
 ```
 
@@ -129,7 +133,7 @@ func (oc *LocalnetUserDefinedNetworkController) Start(_ context.Context) error {
 ### Initialization Phase
 
 **Method**: `init() error`  
-**Location**: `localnet_user_defined_network_controller.go:279`
+**Location**: `localnet_user_defined_network_controller.go`
 
 The initialization creates the localnet switch and localnet port that bridges to the physical network:
 
@@ -198,30 +202,30 @@ func (oc *LocalnetUserDefinedNetworkController) localnetPortNetworkNameOptions()
 
 ### Run Phase
 
-**Method**: `run() error`  
-**Location**: `localnet_user_defined_network_controller.go:269`
+**Method**: `run(ctx context.Context) error`  
+**Location**: `localnet_user_defined_network_controller.go`
 
 ```go
-func (oc *LocalnetUserDefinedNetworkController) run() error {
-    return oc.BaseLayer2UserDefinedNetworkController.run()
+func (oc *LocalnetUserDefinedNetworkController) run(ctx context.Context) error {
+    return oc.BaseLayer2UserDefinedNetworkController.run(ctx)
 }
 ```
 
-Delegates to base controller which starts watchers for:
+Delegates to base controller (`go-controller/pkg/ovn/base_secondary_layer2_network_controller.go`) which starts watchers for:
+- **Namespaces**: Required for MultiNetworkPolicy support (only registered when multi-network policy is enabled)
 - **Pods**: Creates logical switch ports for pod interfaces
-- **Nodes**: Tracks node availability for pod scheduling
-- **Namespaces**: Required for MultiNetworkPolicy support
-- **MultiNetworkPolicies**: Creates ACLs and port groups
-- **IPAMClaims**: Manages persistent IP allocations (if enabled)
+- **MultiNetworkPolicies**: Creates ACLs and port groups (if multi-network policy is enabled)
+
+It also starts the NetworkQoS controller when `EnableNetworkQoS` is set. The localnet controller does not watch nodes or IPAMClaims; IPAMClaims are handled by cluster manager.
 
 ### Stop Phase
 
 **Method**: `Stop()`  
-**Location**: `localnet_user_defined_network_controller.go:310`
+**Location**: `localnet_user_defined_network_controller.go`
 
 ```go
 func (oc *LocalnetUserDefinedNetworkController) Stop() {
-    klog.Infof("Stoping controller for UDN %s", oc.GetNetworkName())
+    klog.Infof("Stopping controller for UDN %s", oc.GetNetworkName())
     oc.BaseLayer2UserDefinedNetworkController.stop()
 }
 ```
@@ -234,11 +238,11 @@ func (oc *LocalnetUserDefinedNetworkController) Stop() {
 
 ### Cleanup Phase
 
-**Method**: `Cleanup() error`  
-**Location**: `localnet_user_defined_network_controller.go:275`
+**Method**: `Cleanup(_ context.Context) error`  
+**Location**: `localnet_user_defined_network_controller.go`
 
 ```go
-func (oc *LocalnetUserDefinedNetworkController) Cleanup() error {
+func (oc *LocalnetUserDefinedNetworkController) Cleanup(_ context.Context) error {
     return oc.BaseLayer2UserDefinedNetworkController.cleanup()
 }
 ```
@@ -327,7 +331,7 @@ Logical_Switch_Port: net1_localnet_port
 **Actions**:
 1. **IP Allocation** (if IPAM enabled):
    - Allocates IP from localnet subnet pool
-   - For persistent IPs: checks IPAMClaim and reconciles
+   - For persistent IPs: the IPAMClaim is handled by cluster manager, which writes the allocated IPs to the pod annotation
 2. **Logical Switch Port Creation**:
    ```
    Name: <namespace>_<pod-name>
@@ -376,14 +380,8 @@ Logical_Switch_Port: net1_localnet_port
 
 ```go
 func (oc *LocalnetUserDefinedNetworkController) initRetryFramework() {
-    oc.retryNodes = oc.newRetryFramework(factory.NodeType)
     oc.retryPods = oc.newRetryFramework(factory.PodType)
-    
-    // Persistent IPs support
-    if oc.allocatesPodAnnotation() && oc.AllowsPersistentIPs() {
-        oc.retryIPAMClaims = oc.newRetryFramework(factory.IPAMClaimsType)
-    }
-    
+
     // MultiNetworkPolicy support
     if util.IsMultiNetworkPoliciesSupportEnabled() {
         oc.retryNamespaces = oc.newRetryFramework(factory.NamespaceType)
@@ -683,3 +681,5 @@ export ENABLE_UDN=true
 - **External IPAM Integration**: Native integration with IPAM providers (Infoblox, Bluecat)
 - **Load Balancer Integration**: Localnet-aware service load balancing
 - **Advanced Policies**: Hardware offload for NetworkPolicy enforcement
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

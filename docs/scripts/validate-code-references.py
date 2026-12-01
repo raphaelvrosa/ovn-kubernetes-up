@@ -10,7 +10,7 @@ Validates code references in documentation:
 - Stale references detection
 
 Usage:
-    ./validate-code-references.py [file_or_directory]
+    ./validate-code-references.py [file_or_directory ...]
     ./validate-code-references.py --all                  # Validate all docs
     ./validate-code-references.py --source-dir <path>    # Specify source directory
     ./validate-code-references.py --format json          # Output JSON format
@@ -28,6 +28,9 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Dict, Optional, Set, Tuple
+
+from code_ref_checks import check_page
+from go_symbols import RepoIndex
 
 
 @dataclass
@@ -102,14 +105,16 @@ class CodeReferenceValidator:
 
     # Patterns for extracting code references
     # More specific: require path separator or specific context to avoid false positives
-    FILE_PATH_PATTERN = re.compile(r'`([a-zA-Z0-9_-]+/[a-zA-Z0-9_/-]+\.(go|yaml|json|sh|py))`')
-    FILE_LINE_PATTERN = re.compile(r'`([a-zA-Z0-9_-]+/[a-zA-Z0-9_/-]+\.(go|yaml|json|sh|py)):(\d+)`')
+    # Go files are checked by code_ref_checks.check_page, which also reads code blocks and links.
+    FILE_PATH_PATTERN = re.compile(r'`([a-zA-Z0-9_-]+/[a-zA-Z0-9_/-]+\.(yaml|json|sh|py))`')
+    FILE_LINE_PATTERN = re.compile(r'`([a-zA-Z0-9_-]+/[a-zA-Z0-9_/-]+\.(yaml|json|sh|py)):(\d+)`')
     # Still check single-file .md references for docs (e.g., `STYLE_GUIDE.md`)
     DOC_FILE_PATTERN = re.compile(r'`([A-Z_][A-Z0-9_]*\.md)`')
     FUNCTION_PATTERN = re.compile(r'`([A-Z][a-zA-Z0-9_]*)\(\)`')  # Simplified function detection
 
-    def __init__(self, source_dirs: List[Path]):
+    def __init__(self, source_dirs: List[Path], repo_root: Path):
         self.source_dirs = [d.resolve() for d in source_dirs]
+        self.repo_index = RepoIndex(repo_root)
         self.result = ValidationResult()
         self.source_files_cache: Set[Path] = set()
         self.build_source_cache()
@@ -151,6 +156,8 @@ class CodeReferenceValidator:
         except Exception as e:
             self.result.add_error('file-read', f"Cannot read file: {e}", file_str)
             return
+
+        check_page(self.repo_index, self.result, file_str, lines)
 
         # Validate references
         in_code_block = False
@@ -213,8 +220,9 @@ class CodeReferenceValidator:
         # Try to find file in source cache
         path_obj = Path(file_path)
 
-        # Check if file exists in cache
-        found = path_obj in self.source_files_cache
+        # Reason: the tracked-file index is used instead of the directory walk,
+        # which skips real directories such as dist/ and build/.
+        found = self.repo_index.has_path(file_path)
 
         if not found:
             # Try without leading directory components
@@ -359,8 +367,8 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__
     )
-    parser.add_argument('path', nargs='?', default='docs',
-                       help='File or directory to validate (default: docs/)')
+    parser.add_argument('paths', nargs='*', default=['docs'],
+                       help='Files or directories to validate (default: docs/)')
     parser.add_argument('--all', action='store_true',
                        help='Validate all documentation in docs/')
     parser.add_argument('--source-dir', type=str, action='append', dest='source_dirs',
@@ -370,24 +378,21 @@ def main():
 
     args = parser.parse_args()
 
-    # Determine path to validate
-    if args.all:
-        validate_path = Path('docs')
-    else:
-        validate_path = Path(args.path)
+    # Reason: resolving against the script location lets the validator run from any directory.
+    repo_root = Path(__file__).resolve().parent.parent.parent
 
-    if not validate_path.exists():
-        print(f"Error: Path does not exist: {validate_path}", file=sys.stderr)
-        sys.exit(1)
+    validate_paths = [Path('docs')] if args.all else [Path(p) for p in args.paths]
+    for validate_path in validate_paths:
+        if not validate_path.exists():
+            print(f"Error: Path does not exist: {validate_path}", file=sys.stderr)
+            sys.exit(1)
 
     # Determine source directories
     if args.source_dirs:
         source_dirs = [Path(d) for d in args.source_dirs]
     else:
         # Default: search current directory and go-controller if it exists
-        source_dirs = [Path('.')]
-        if Path('go-controller').exists():
-            source_dirs.append(Path('go-controller'))
+        source_dirs = [repo_root, repo_root / 'go-controller']
 
     # Validate source directories exist
     for source_dir in source_dirs:
@@ -396,12 +401,13 @@ def main():
             sys.exit(1)
 
     # Create validator and run
-    validator = CodeReferenceValidator(source_dirs=source_dirs)
+    validator = CodeReferenceValidator(source_dirs=source_dirs, repo_root=repo_root)
 
-    if validate_path.is_file():
-        validator.validate_file(validate_path)
-    else:
-        validator.validate_directory(validate_path)
+    for validate_path in validate_paths:
+        if validate_path.is_file():
+            validator.validate_file(validate_path)
+        else:
+            validator.validate_directory(validate_path)
 
     # Print results
     validator.print_results(args.format)

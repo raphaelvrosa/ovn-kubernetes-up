@@ -31,11 +31,12 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 - k8s.cni.cncf.io/v1 (NetworkAttachmentDefinition)
 
 **Source Files**:
-- Primary: `go-controller/pkg/ovn/layer2_user_defined_network_controller.go:1-1541`
-- Base Implementation: `go-controller/pkg/ovn/base_network_controller_user_defined.go:1-1052`
+- Primary: `go-controller/pkg/ovn/layer2_user_defined_network_controller.go`
+- Base Implementation: `go-controller/pkg/ovn/base_network_controller_user_defined.go`
 - Base Layer2: `go-controller/pkg/ovn/base_secondary_layer2_network_controller.go`
-- Event Handlers: Embedded in `layer2_user_defined_network_controller.go:46-297`
-- Controller Manager: `go-controller/pkg/controllermanager/controller_manager.go:87-88`
+- Event Handlers: Embedded in `layer2_user_defined_network_controller.go` (`layer2UserDefinedNetworkControllerEventHandler`)
+- Controller Manager: `go-controller/pkg/controllermanager/controller_manager.go` (`NewNetworkController`)
+- Shared Node Controller: `go-controller/pkg/controllers/node/node_controller.go` (`NodeController`, `NodeHandler`)
 
 **Metrics Endpoint**: `:9108/metrics`
 
@@ -131,7 +132,7 @@ Resources monitored by this controller:
 - **Nodes**
   - Purpose: Create gateway routers, management ports, zone interconnect
   - Events: Add, Update, Delete
-  - Handler: `layer2UserDefinedNetworkControllerEventHandler.AddResource` (Node type)
+  - Handler: `Layer2UserDefinedNetworkController.ReconcileNode`, called by the shared `NodeController` (`go-controller/pkg/controllers/node/node_controller.go`) after the controller registers itself with `RegisterNodeHandler()`
   - Filter: Only nodes with active NAD for this network (when dynamic allocation enabled)
   - Reconciliation: Gateway, management port, cluster router port, EIP reroute, zone IC
 
@@ -145,7 +146,7 @@ Resources monitored by this controller:
 - **Services** (if ServiceController enabled)
   - Purpose: Create load balancers for service endpoints
   - Events: Add, Update, Delete
-  - Handler: `svcController.Run` (embedded service controller)
+  - Handler: shared services controller (`go-controller/pkg/ovn/controller/services`); this network is registered with it through `RegisterServiceNetwork()`
   - Filter: ClusterIP and NodePort services
   - Reconciliation: Load balancer VIPs, backend endpoints
 
@@ -164,11 +165,7 @@ Resources monitored by this controller:
   - Reconciliation: Namespace address sets, port groups
 
 - **IPAMClaims** (if persistent IPs enabled)
-  - Purpose: Track persistent IP allocations
-  - Events: Add, Update, Delete
-  - Handler: `retryIPAMClaims` framework
-  - Filter: Only when `allocatesPodAnnotation() && AllowsPersistentIPs()`
-  - Reconciliation: IP claim status updates
+  - Not watched by this controller. IPAMClaims are watched by cluster manager (`retryIPAMClaims` in `go-controller/pkg/clustermanager/network_cluster_controller.go`), which allocates the persistent IPs and writes them to the pod annotation that this controller consumes.
 
 ### Creates
 
@@ -243,7 +240,7 @@ OVN Northbound Database resources:
     - Name: `<network-name>-transit`
     - Purpose: Inter-switch routing for layer2 with transit
     - Tunnel Keys: 2 keys required (cluster switch + transit)
-    - Condition: `config.Layer2UsesTransitRouter && IsPrimaryNetwork()`
+    - Condition: `IsPrimaryNetwork()` (the controller's `init()` calls `newClusterRouter` for every primary Layer2 network)
 
 ### Reconciliation
 
@@ -252,11 +249,15 @@ OVN Northbound Database resources:
 When a node event occurs:
 
 ```go
+// go-controller/pkg/ovn/master.go
 type nodeSyncs struct {
+    syncNode              bool
+    syncClusterRouterPort bool  // Sync cluster router connection
     syncMgmtPort          bool  // Recreate management port
     syncGw                bool  // Recreate gateway router
+    syncHo                bool
+    syncZoneIC            bool  // Sync zone interconnect
     syncReroute           bool  // Sync EgressIP reroute policies
-    syncClusterRouterPort bool  // Sync cluster router connection
 }
 ```
 
@@ -350,26 +351,24 @@ Handled by embedded `svcController`:
 Created by `ControllerManager.NewNetworkController()` when a NetworkAttachmentDefinition references a UserDefinedNetwork with Layer2 topology:
 
 ```go
-// go-controller/pkg/controllermanager/controller_manager.go:87-88
+// go-controller/pkg/controllermanager/controller_manager.go
 func (cm *ControllerManager) NewNetworkController(nInfo util.NetInfo) (networkmanager.NetworkController, error) {
-    cnci, err := cm.newCommonNetworkControllerInfo(cm.watchFactory.ShallowClone())
-    if err != nil {
-        return nil, fmt.Errorf("failed to create network controller info %w", err)
-    }
-    
+    // Pass a shallow clone of the watch factory, this allows multiplexing
+    // informers for user-defined networks.
+    cnci := cm.newCommonNetworkControllerInfo(cm.watchFactory.ShallowClone())
     topoType := nInfo.TopologyType()
     switch topoType {
+    // ...
     case ovntypes.Layer2Topology:
-        return ovn.NewLayer2UserDefinedNetworkController(
-            cnci,
-            nInfo,
-            cm.networkManager.Interface(),
-            cm.routeImportManager,
-            cm.portCache,
-            cm.eIPController,
-        )
+        oc, err := ovn.NewLayer2UserDefinedNetworkController(cnci, nInfo, cm.networkManager.Interface(), cm.routeImportManager,
+            cm.portCache, cm.eIPController, cm.addressSetManager, cm.nodeController, cm.serviceController)
+        if err != nil {
+            return nil, err
+        }
+        return oc, nil
     // ...
     }
+    return nil, fmt.Errorf("topology type %s not supported", topoType)
 }
 ```
 
@@ -380,15 +379,19 @@ func (cm *ControllerManager) NewNetworkController(nInfo util.NetInfo) (networkma
 - `routeImportManager routeimport.Manager`: Route import coordination
 - `portCache *PortCache`: Shared logical port cache
 - `eIPController *EgressIPController`: EgressIP controller reference
+- `addressSetManager *addresssetmanager.AddressSetManager`: Shared address set manager
+- `nodeReconciler *nodecontroller.NodeController`: Shared node controller that delivers node events
+- `serviceController *svccontroller.Controller`: Shared services controller
 
 **Initialization Steps**:
 1. Create shallow clone of watch factory (multiplexes informers)
 2. Create address set factory (IPv4/IPv6 support)
 3. Create logical switch manager (L2 or L2-UDN-primary specific)
 4. Initialize base controller structs (BaseNetworkController, BaseUserDefinedNetworkController)
-5. Initialize service controller (if LoadBalancer support enabled)
-6. Initialize gateway topology factory
-7. Initialize retry frameworks (one per resource type)
+5. Initialize gateway topology factory
+6. Create the zone interconnect handler
+7. Keep a reference to the shared services controller (primary UDNs with network segmentation enabled)
+8. Initialize retry frameworks (pods; namespaces and network policies for primary UDNs; namespaces and multi-network policies when multi-network policy is enabled). Nodes are not handled through a retry framework.
 
 ### Execution
 
@@ -399,33 +402,45 @@ Called by NetworkManager when NAD is created/activated:
 ```go
 func (oc *Layer2UserDefinedNetworkController) Start(ctx context.Context) error {
     klog.Infof("Starting controller for UDN %s", oc.GetNetworkName())
-    
+    // ... (logs how long the start took)
+
     // Initialize OVN resources
-    if err := oc.init(); err != nil {
+    if err := oc.init(ctx); err != nil {
         return err
     }
-    
+    // Register with the shared node controller
+    if err := oc.RegisterNodeHandler(); err != nil {
+        return err
+    }
     // Start resource watchers and reconciliation loops
-    return oc.run()
+    if err := oc.run(ctx); err != nil {
+        oc.DeregisterServiceNetwork()
+        oc.DeregisterNodeHandler()
+        return err
+    }
+    return nil
 }
 ```
 
 **Init Phase** (`oc.init()`):
 1. Create default COPP (router control plane protection)
-2. Create transit router (if `Layer2UsesTransitRouter && IsPrimaryNetwork`)
+2. Create the cluster (transit) router with `newClusterRouter` (if `IsPrimaryNetwork()`)
 3. Initialize load balancer groups (cluster, switch, router)
-4. Create cluster-wide logical switch
-5. Setup cluster port groups (for primary UDNs with network segmentation)
-6. Sync default multicast policies (for primary UDNs)
+4. Setup cluster port groups (for primary UDNs with network segmentation)
+5. Sync default multicast policies (for primary UDNs)
+6. Create cluster-wide logical switch (`initializeLogicalSwitch`)
+
+**Node registration** (`oc.RegisterNodeHandler()`): registers the controller with the shared `NodeController`, which then calls `ReconcileNode` for every node.
 
 **Run Phase** (`oc.run()`):
 1. Call `BaseLayer2UserDefinedNetworkController.run()`
-   - Start retry frameworks for nodes, pods, namespaces, policies
-   - Start event handlers for all watched resources
-   - Initialize workers for reconciliation queues
-2. Start service controller (`oc.StartServiceController`)
-   - 5 workers (default)
-   - Run repair loop (reconciles existing services)
+   - `WatchNamespaces()`, then `WatchPods()`
+   - `WatchMultiNetworkPolicy()` (secondary networks with multi-network policy enabled) or `WatchNetworkPolicy()` (primary UDNs)
+   - Start the NetworkQoS controller (if `EnableNetworkQoS`)
+   - Add the network to the route import manager (shared gateway mode only)
+2. Enqueue the network on the EgressIP controller (`enqueueEgressIPNetwork`)
+3. Register the network with the shared services controller (`oc.RegisterServiceNetwork(true)`, only when `oc.svcController != nil`)
+   - Run repair pass (reconciles existing services)
    - Use LB groups (if available)
    - **Note**: Templates disabled for UDNs (OVN bug FDP-988)
 
@@ -435,7 +450,7 @@ Each resource type has dedicated event handler:
 
 **Node Events**:
 ```
-Node Add/Update → NodeEventHandler.AddResource
+Node Add/Update → NodeController → Layer2UserDefinedNetworkController.ReconcileNode
   ↓
 Check if local zone node
   ↓
@@ -500,26 +515,34 @@ Called by NetworkManager when NAD is deleted or network disabled:
 ```go
 func (oc *Layer2UserDefinedNetworkController) Stop() {
     klog.Infof("Stopping controller for UDN %s", oc.GetNetworkName())
+    oc.unregisterEgressIPNetwork()
+    oc.DeregisterServiceNetwork()
+    oc.DeregisterNodeHandler()
     oc.BaseLayer2UserDefinedNetworkController.stop()
 }
 ```
 
 **Stop Sequence**:
-1. Close `stopChan` (signals goroutines to exit)
-2. Wait for all workers to finish (`wg.Wait()`)
+1. Unregister the network from the EgressIP controller, the shared services controller and the shared node controller
+2. Close `stopChan` (signals goroutines to exit)
 3. Cancel context (`cancelableCtx.Cancel()`)
-4. Stop service controller (if running)
-5. Stop all retry frameworks
-6. Clean up event handlers
+4. Wait for all workers to finish (`wg.Wait()`)
+5. Remove policy, multi-network policy, pod and namespace handlers from the watch factory
+6. Forget the network in the route import manager (shared gateway mode)
 
 #### Cleanup Phase
 
 Called to remove OVN resources (can be called from dummy controller):
 
 ```go
-func (oc *Layer2UserDefinedNetworkController) Cleanup() error {
+func (oc *Layer2UserDefinedNetworkController) Cleanup(_ context.Context) error {
     networkName := oc.GetNetworkName()
-    
+    oc.unregisterEgressIPNetwork()
+
+    // Cleanup-only (dummy) controller for a stale primary UDN: discover
+    // and delete gateway routers from the NB DB.
+    // ...
+
     // Call base cleanup
     if err := oc.BaseLayer2UserDefinedNetworkController.cleanup(); err != nil {
         return fmt.Errorf("failed to cleanup network %q: %w", networkName, err)
@@ -534,26 +557,27 @@ func (oc *Layer2UserDefinedNetworkController) Cleanup() error {
         }
         return true
     })
-    
+
+    // Delete the cluster (transit) router, the load balancers owned by the
+    // network, the load balancer groups and the EgressIP served-pods address set
+    // ...
     return nil
 }
 ```
 
 **Cleanup Sequence**:
-1. Delete all logical switch ports (pods)
-2. Delete all load balancers
-3. Delete all ACLs and port groups
-4. Delete all address sets
-5. Delete gateway routers (per node)
-6. Delete management ports (per node)
-7. Delete cluster-wide logical switch
-8. Delete load balancer groups
-9. Delete transit router (if exists)
-10. Delete COPP (if last network using it)
+1. Unregister the network from the EgressIP controller
+2. For a cleanup-only controller of a stale primary UDN, delete gateway routers discovered in the NB DB (`cleanupGatewayRoutersForNetworkFromDB`)
+3. Base cleanup (`BaseLayer2UserDefinedNetworkController.cleanup`): delete the network's logical switches (pod and management ports are removed with them), ACLs and port groups, address sets and QoS rows
+4. Clean up the per-node gateway managers (gateway routers)
+5. Delete the cluster (transit) router
+6. Delete load balancers owned by the network
+7. Delete load balancer groups
+8. Delete the EgressIP served-pods address set
 
 **Cleanup Guarantees**:
 - Idempotent (safe to call multiple times)
-- Best-effort (logs errors but continues)
+- Gateway manager, load balancer and load balancer group failures are logged and cleanup continues; other failures are returned
 - Can run from dummy controller (minimal initialization)
 
 ---
@@ -891,7 +915,7 @@ make test-go WHAT=./pkg/ovn TEST_ARGS="-ginkgo.focus='Live Migration'"
 - `test/e2e/network_segmentation_preconfigured_layer2.go` (361 lines) - Pre-configured Layer2 networks
 - `test/e2e/network_segmentation_endpointslices_mirror.go` (308 lines) - EndpointSlice mirroring
 - `test/e2e/network_segmentation_default_network_annotation.go` (228 lines) - Default network annotations
-- `test/e2e/network_segmentation_api_validations.go` (71 lines) - CRD API validation
+- `test/crd-integration/network_segmentation_api_test.go` - CRD API validation (envtest based, no cluster needed)
 
 **E2E Test Scenarios Covered**:
 
@@ -999,3 +1023,5 @@ Layer2 UDN controller is tested via integration with:
 **Document Version**: 1.0.0  
 **Last Validated**: 2026-04-29  
 **Source Code Version**: main branch
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

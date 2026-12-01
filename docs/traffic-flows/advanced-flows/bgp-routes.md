@@ -289,82 +289,71 @@ spec:
 
 ### Controller Responsibilities
 
-**Location**: `go-controller/pkg/ovn/controller/bgp/`
+**Location**: `go-controller/pkg/clustermanager/routeadvertisements/`
+
+OVN-Kubernetes does not run a BGP speaker and has no controller that pushes individual routes. The RouteAdvertisements controller runs in **cluster-manager**. For each `RouteAdvertisements` (RA) object it generates per-node `FRRConfiguration` objects; frr-k8s on each node turns those into FRR configuration and FRR advertises the prefixes. LoadBalancer Service IPs are not handled by this controller: they are advertised by the LoadBalancer implementation (for example MetalLB), not by OVN-Kubernetes.
 
 **Key Functions**:
 
 ```go
-// go-controller/pkg/ovn/controller/bgp/bgp_controller.go
+// go-controller/pkg/clustermanager/routeadvertisements/controller.go
 
-// Watch Services and EgressIPs for BGP advertisement
-func (c *BGPController) Run() {
-    // Watch LoadBalancer Services
-    c.serviceInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-        AddFunc:    c.onServiceAdd,
-        UpdateFunc: c.onServiceUpdate,
-        DeleteFunc: c.onServiceDelete,
-    })
-
-    // Watch EgressIPs
-    c.egressIPInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-        AddFunc:    c.onEgressIPAdd,
-        UpdateFunc: c.onEgressIPUpdate,
-        DeleteFunc: c.onEgressIPDelete,
-    })
+func (c *Controller) Start() error {
+    // ... reconcile RAs when a selected network goes active or inactive on a node
+    controllers := []controllerutil.Reconciler{
+        c.frrController,
+        c.nadController,
+        c.nodeController,
+        c.raController,
+    }
+    if util.IsUplinkEnabled() {
+        controllers = append(controllers, c.uplinkStateController)
+    }
+    if config.OVNKubernetesFeature.EnableEgressIP {
+        controllers = append(controllers, c.eipController, c.nsController)
+    }
+    return controllerutil.Start(controllers...)
 }
 
-// Handle Service with LoadBalancer IP
-func (c *BGPController) onServiceAdd(obj interface{}) {
-    svc := obj.(*corev1.Service)
-
-    // Check if LoadBalancer Service
-    if svc.Spec.Type != corev1.ServiceTypeLoadBalancer {
-        return
+func (c *Controller) reconcile(ctx context.Context, name string) error {
+    // ... wait until this RA's own previous writes are visible in the cache
+    ra, err := c.raLister.Get(name)
+    // ...
+    generated := c.generateFRRConfigurations(ctx, ra)
+    hadUpdates, err := c.reconcileRouteAdvertisements(ctx, name, ra, &generated)
+    // ...
+    if err := c.updateRAStatus(ctx, ra, hadUpdates, generated); err != nil {
+        // ...
+        return err
     }
-
-    // Get LoadBalancer IP
-    if len(svc.Status.LoadBalancer.Ingress) == 0 {
-        return
-    }
-    lbIP := svc.Status.LoadBalancer.Ingress[0].IP
-
-    // Select node for advertisement
-    node := c.selectNodeForLBIP(svc)
-
-    // Advertise route via BGP speaker
-    c.advertiseBGPRoute(lbIP, node.Name)
+    // ... return an error for retryable per-node failures
+    return nil
 }
 
-// Handle EgressIP assignment
-func (c *BGPController) onEgressIPUpdate(oldObj, newObj interface{}) {
-    eip := newObj.(*egressipv1.EgressIP)
+// reconcileEgressIPs requeues the RAs that advertise EgressIPs
+func (c *Controller) reconcileEgressIPs(_ context.Context, _ string) error {
+    // reconcile RAs that advertise EIPs
+    ras, err := c.raLister.List(labels.Everything())
+    if err != nil {
+        return err
+    }
 
-    // Check if assigned to node
-    for _, item := range eip.Status.Items {
-        if item.Node != "" {
-            // Advertise EgressIP from assigned node
-            c.advertiseBGPRoute(item.EgressIP, item.Node)
+    for _, ra := range ras {
+        if sets.New(ra.Spec.Advertisements...).Has(ratypes.EgressIP) {
+            c.raController.Reconcile(ra.Name)
         }
     }
-}
-
-// Advertise route via BGP speaker (FRR/MetalLB)
-func (c *BGPController) advertiseBGPRoute(ip, nodeName string) error {
-    // Method 1: FRR - add route to FRR config
-    err := c.frrClient.AddRoute(ip + "/32", nodeName)
-
-    // Method 2: MetalLB - annotate Service/EgressIP
-    // MetalLB watches for annotations and advertises
-
-    return err
+    // ...
 }
 ```
 
 **Key Operations**:
-1. **Watch Services**: Monitor LoadBalancer Services for IP assignments
-2. **Watch EgressIPs**: Monitor EgressIP assignments to nodes
-3. **Select Node**: Choose node to advertise route (typically where IP is assigned)
-4. **Trigger Advertisement**: Call BGP speaker (FRR/MetalLB) to advertise route
+1. **Watch inputs**: RouteAdvertisements, FRRConfigurations, NADs, Nodes, and (when EgressIP is enabled) EgressIPs and Namespaces. Changes to any of them requeue the affected RAs.
+2. **Generate**: `generateFRRConfigurations` selects the networks (NADs) and the template `FRRConfiguration` objects matched by the RA, and builds one `FRRConfiguration` per node and template. With the `PodNetwork` advertisement the node's pod subnets for each selected network are advertised; with the `EgressIP` advertisement the EgressIPs currently assigned to that node (`getEgressIPsByNodesByNetworks`) are advertised.
+3. **Apply**: `reconcileRouteAdvertisements` creates, updates and deletes the generated `FRRConfiguration` objects (`updateFRRConfigurations`) and records on the selected NADs which RAs advertise them (`applyNADUpdates`).
+4. **Report**: `updateRAStatus` sets the RA's `Accepted` status.
+
+The zone and node components read the NAD annotation written in step 3 to adapt the data path for advertised networks (for example, to stop SNATing advertised pod networks to the node IP).
 
 ---
 
@@ -829,3 +818,5 @@ network 203.0.113.0/24  # Too broad
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | Documentation Team | Initial BGP route advertisement (Phase 4, Week 20) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

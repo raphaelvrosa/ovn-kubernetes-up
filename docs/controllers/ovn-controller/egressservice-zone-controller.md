@@ -10,19 +10,19 @@
 
 ## Overview
 
-The **EgressService Zone Controller** implements **zone-local** configuration for EgressService, creating **OVN logical router policies** to route **LoadBalancer service endpoint pods' traffic** through the assigned egress node, where **iptables SNAT** (configured by the node controller) changes the source IP to the **LoadBalancer ingress IP**.
+The **EgressService Zone Controller** implements **zone-local** configuration for EgressService, creating **OVN logical router policies** to route **LoadBalancer service endpoint pods' traffic** to the management port of the assigned egress node, where **nftables SNAT** (configured by the EgressService controller in ovnkube-node) changes the source IP to the **LoadBalancer ingress IP**. It only handles the default network and only runs when `--enable-egress-service` is set.
 
 This is the **second tier** in the three-tier EgressService architecture:
-- **Tier 1** (Cluster Manager): Assigns service to an egress node → `EgressService.status.host`
+- **Tier 1** (Cluster Manager): Assigns service to an egress node → `EgressService.status.host`, and labels that node `egress-service.k8s.ovn.org/<svc-namespace>-<svc-name>: ""`
 - **Tier 2** (Zone Controller): Configures **OVN routing** (this controller)
-- **Tier 3** (Node Controller): Configures **iptables SNAT** to LoadBalancer IP
+- **Tier 3** (Node Controller): Configures **nftables SNAT** to LoadBalancer IP and, when `spec.network` is set, `ip rule` entries on the host
 
 ### Purpose
 
 Enable LoadBalancer service endpoints to use the **service's LoadBalancer IP** as their egress source IP by:
 - **Rerouting** service endpoint pod traffic to the assigned egress node via **Logical Router Policies**
-- **Leveraging** node controller's iptables SNAT to LoadBalancer IP (no OVN NAT rules)
-- **Tracking** endpoint pods via EndpointSlice resources
+- **Leveraging** node controller's nftables SNAT to LoadBalancer IP (no OVN NAT rules)
+- **Tracking** endpoint pods via EndpointSlice resources, validated against the pods in the Service's namespace
 
 ### Key Difference from EgressIP
 
@@ -30,7 +30,7 @@ Enable LoadBalancer service endpoints to use the **service's LoadBalancer IP** a
 |---------|----------|---------------|
 | **Scope** | Arbitrary pods (namespace/pod selector) | LoadBalancer service endpoints only |
 | **Egress IP** | Custom egress IPs | Service's LoadBalancer IP |
-| **SNAT Method** | OVN NAT rules | iptables (node controller) |
+| **SNAT Method** | OVN NAT rules | nftables (node controller) |
 | **Assignment** | Multiple IPs per EgressIP | One node per service |
 | **Use Case** | Fixed source IP for pod groups | Service endpoints use service IP |
 
@@ -41,8 +41,8 @@ Enable LoadBalancer service endpoints to use the **service's LoadBalancer IP** a
 | **Pod** | `ovnkube-node` |
 | **Container** | `ovnkube-controller` |
 | **Deployment** | DaemonSet (1 per node) |
-| **Scope** | Per-zone (default: 1 node = 1 zone) |
-| **Metrics Port** | 9108 |
+| **Scope** | Per-zone (1 node = 1 zone), default network only |
+| **Enabled by** | `--enable-egress-service` (`enable-egress-service` in the `[ovnkubernetesfeature]` config section) |
 | **Leader Election** | No (per-zone independent operation) |
 
 ### API Versions
@@ -53,15 +53,13 @@ Enable LoadBalancer service endpoints to use the **service's LoadBalancer IP** a
 
 | File | Purpose |
 |------|---------|
-| `go-controller/pkg/ovn/controller/egressservice/egressservice_zone.go` | Main zone controller (reconciliation, event handlers) |
-| `go-controller/pkg/ovn/controller/egressservice/egressservice_zone_service.go` | Service event handling, LRP creation |
+| `go-controller/pkg/ovn/controller/egressservice/egressservice_zone.go` | Main zone controller (`NewController`, `Run`, `repair`, `syncEgressService`) |
+| `go-controller/pkg/ovn/controller/egressservice/egressservice_zone_service.go` | Service event handling, endpoint collection, LRP and address set ops |
 | `go-controller/pkg/ovn/controller/egressservice/egressservice_zone_endpointslice.go` | EndpointSlice event handling |
-| `go-controller/pkg/ovn/controller/egressservice/egressservice_zone_node.go` | Node event handling |
+| `go-controller/pkg/ovn/controller/egressservice/egressservice_zone_node.go` | Node event handling (`syncNode`, `nodeStateFor`) |
 | `go-controller/pkg/crd/egressservice/v1/types.go` | EgressService CRD type definitions |
 
-### Metrics Port
-
-Exposes Prometheus metrics on port **9108** (shared with other zone controllers).
+The controller is created by `InitEgressServiceZoneController` in `go-controller/pkg/ovn/ovn.go` and started from the default network controller with one worker per queue.
 
 ---
 
@@ -77,9 +75,10 @@ graph TB
 
     subgraph "Zone Controller (Tier 2, ovnkube-controller)"
         ESVZ[EgressService Zone Controller]
-        SC[Service Controller]
-        ESC[EndpointSlice Controller]
-        NC[Node Controller]
+        SC[Service handlers]
+        ESC[EndpointSlice handlers]
+        NC[Node handlers + node queue]
+        PC[Pod handler]
     end
 
     subgraph "Node Controller (Tier 3, ovnkube-node)"
@@ -91,6 +90,7 @@ graph TB
         SVC[Service]
         EPS[EndpointSlice]
         NODE[Node]
+        POD[Pod]
     end
 
     subgraph "OVN NBDB (per-zone)"
@@ -99,15 +99,17 @@ graph TB
     end
 
     ESVC -->|assigns status.host| ESV
+    ESVC -->|labels egress node| NODE
     ESVZ -->|watches| ESV
     SC -->|watches| SVC
     ESC -->|watches| EPS
     NC -->|watches| NODE
+    PC -->|watches| POD
 
     ESVZ -->|creates reroute| LRP
-    ESVZ -->|creates| AS
+    ESVZ -->|updates| AS
 
-    ESVZ -->|coordinates with| ESVN
+    ESVN -->|watches| ESV
 
     style ESVZ fill:#326CE5,stroke:#FFF,color:#FFF
     style SC fill:#326CE5,stroke:#FFF,color:#FFF
@@ -122,9 +124,10 @@ The EgressService zone controller watches:
 | Resource | Event Types | Purpose |
 |----------|-------------|---------|
 | **EgressService** | Add/Update/Delete | Status changes from cluster controller |
-| **Service** | Add/Update/Delete | LoadBalancer IP changes |
-| **EndpointSlice** | Add/Update/Delete | Endpoint pod IP changes |
-| **Node** | Add/Update/Delete | Node readiness, zone changes |
+| **Service** | Add/Update/Delete | LoadBalancer services that have an EgressService of the same name |
+| **EndpointSlice** | Add/Update/Delete | Endpoint changes; default-network slices only, and the service is queued only if it is already in the controller's `services` cache |
+| **Pod** | Add/Update/Delete | Pod IP/node ownership changes that validate or invalidate endpoint addresses (`util.EgressServicePodEventHandler`) |
+| **Node** | Add/Update/Delete | Node readiness, label and `k8s.ovn.org/host-cidrs` changes (separate `egressservicenodes` queue) |
 
 ### Manages
 
@@ -132,8 +135,10 @@ The controller manages the following OVN resources:
 
 | Resource | Scope | Purpose |
 |----------|-------|---------|
-| **Logical_Router_Policy** | Per endpoint pod | Route endpoint pod traffic to egress node |
-| **Address_Set** (egresssvc-served-pods) | Global | Endpoint pod IPs (for no-reroute policies) |
+| **Logical_Router_Policy** (priority 101) | Per endpoint pod IP, on `ovn_cluster_router` | Reroute endpoint pod traffic to the egress node |
+| **Address_Set** (egresssvc-served-pods) | One per zone and IP family | Local endpoint pod IPs (referenced by the no-reroute policies) |
+
+When the EgressIP feature is disabled, this controller also installs the shared priority-102 "no reroute" policies (`InitClusterEgressPolicies`, `ensureDefaultNoRerouteNodePolicies`) and the default route to external on the cluster router (`CreateDefaultRouteToExternal`). When EgressIP is enabled those are owned by the EgressIP controller and this controller is given no-op functions.
 
 ### Dependencies
 
@@ -145,7 +150,7 @@ The controller manages the following OVN resources:
 **Downstream** (consumed by):
 - **OVN Northd** - Converts LRP to OpenFlow rules
 - **ovn-controller** - Enforces routing on nodes
-- **EgressService Node Controller** - Configures iptables SNAT to LoadBalancer IP
+- **EgressService Node Controller** - Configures nftables SNAT to LoadBalancer IP
 
 ---
 
@@ -182,8 +187,10 @@ stateDiagram-v2
     CheckLB --> NoLB: Not LoadBalancer type?
     NoLB --> [*]: Skip
 
-    CheckLB --> HasLB: LoadBalancer type
-    HasLB --> RequeueES: Requeue EgressService
+    CheckLB --> CheckES: LoadBalancer type
+    CheckES --> NoES: No EgressService with the same namespace/name
+    NoES --> [*]: Skip
+    CheckES --> RequeueES: EgressService exists
     RequeueES --> [*]
 ```
 
@@ -192,11 +199,11 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
     [*] --> GetService: EndpointSlice changed
-    GetService --> CheckES: Service has EgressService?
-    CheckES --> NoES: No EgressService
+    GetService --> CheckES: Service key in the services cache?
+    CheckES --> NoES: Not cached
     NoES --> [*]: Skip
 
-    CheckES --> HasES: Has EgressService
+    CheckES --> HasES: Cached egress service
     HasES --> RequeueES: Requeue EgressService
     RequeueES --> [*]
 ```
@@ -210,12 +217,14 @@ stateDiagram-v2
    - Get Service (same namespace/name) from lister
    - Get current service state from cache
 
-2. **Validation**:
+2. **Validation** (in this order; "cleanup" is `clearServiceResourcesAndRequeue` and is skipped when nothing is cached for the service):
    - **If EgressService deleted or status.host empty**: Cleanup and return
    - **If Service deleted**: Cleanup and return
-   - **If status.host == "ALL"** (sourceIPBy=Network): Cleanup and return (no SNAT needed)
-   - **If Service has no LoadBalancer IP**: Cleanup and return
-   - **If state is stale**: Cleanup and retry
+   - **If status.host == "ALL"** (sourceIPBy=Network): Cleanup and return (no reroute needed)
+   - **If state is stale**: Cleanup and requeue
+   - **If Service has no LoadBalancer ingress IP**: Cleanup and return
+   - **If the service has no eligible endpoints** and is cached: Cleanup and return
+   - After the state is initialized: **if the cached node differs from status.host**, or **the node is unknown or draining**: Cleanup and requeue
 
 3. **Initialize State** (if new service):
    - Create svcState: `{node, v4LocalEndpoints, v6LocalEndpoints, v4RemoteEndpoints, v6RemoteEndpoints}`
@@ -223,13 +232,13 @@ stateDiagram-v2
    - Add to service cache
 
 4. **Get Endpoints**:
-   - Fetch all EndpointSlices for service
-   - Filter to ready endpoints
+   - Fetch all EndpointSlices for service (`allEndpointsFor`); FQDN slices are skipped
+   - Keep an address only if the endpoint has a `nodeName`, the address is the status IP of a non-host-network pod in the Service's namespace scheduled on that same node (`util.EgressServicePodIPs`), and it is not a host endpoint. Endpoint readiness is not considered.
    - Separate into:
      - **v4LocalEndpoints**: IPv4 endpoints in local zone
      - **v6LocalEndpoints**: IPv6 endpoints in local zone
-     - **v4RemoteEndpoints**: IPv4 endpoints in remote zone (Interconnect only)
-     - **v6RemoteEndpoints**: IPv6 endpoints in remote zone (Interconnect only)
+     - **v4RemoteEndpoints**: IPv4 endpoints in remote zones
+     - **v6RemoteEndpoints**: IPv6 endpoints in remote zones
 
 5. **Diff Endpoints**:
    - Compare current endpoints with cached state
@@ -243,7 +252,8 @@ stateDiagram-v2
 7. **Create OVN Operations**:
    - Create LRPs for endpoints in `ToAdd` lists
    - Delete LRPs for endpoints in `ToRemove` lists
-   - Update `egresssvc-served-pods` address set
+   - If the service node is in the local zone, create LRPs (external ID key suffixed with `:ic`) for remote endpoints in `ToAdd`
+   - Add/remove **local** endpoint IPs in the `egresssvc-served-pods` address set
 
 8. **Execute Transaction**:
    - Apply all operations in one NBDB transaction
@@ -253,15 +263,27 @@ stateDiagram-v2
 
 When a Service is added/updated/deleted:
 
-1. **Check if LoadBalancer**: Skip if not `type: LoadBalancer`
-2. **Requeue EgressService**: Add EgressService (same namespace/name) to queue
+1. **Check if LoadBalancer**: Skip if not `type: LoadBalancer` (on add, also skip if it has no ingress IP yet; on update, skip only if neither old nor new is a LoadBalancer)
+2. **Check EgressService**: Skip if no EgressService with the same namespace/name exists
+3. **Requeue EgressService**: Add the key (same namespace/name) to queue
 
 #### EndpointSlice Event Handling
 
 When an EndpointSlice is added/updated/deleted:
 
-1. **Get Service**: Lookup service from EndpointSlice `kubernetes.io/service-name` label
-2. **Requeue EgressService**: Add EgressService (same namespace as service, same name) to queue
+1. **Get Service key**: From the EndpointSlice `kubernetes.io/service-name` label (`services.GetServiceKeyFromEndpointSliceForDefaultNetwork`)
+2. **Check cache**: Skip if the key is not in the controller's `services` cache (not an egress service, or not reconciled yet)
+3. **Requeue EgressService**: Add the key to queue
+
+#### Node Event Handling
+
+`syncNode` runs for every node add/delete and for updates that change readiness, labels or host CIDRs:
+
+1. Record whether the node is in the local zone (`nodesZoneState`); remove the entry if the node is gone
+2. Ensure the cluster node IPs address set and the node no-reroute policies (no-op when EgressIP owns them)
+3. If the node is gone or not Ready and hosts egress services: mark it draining, clear every service configured on it and drop it from the `nodes` cache
+4. If the node is Ready and local, ensure the default route to external (no-op when EgressIP owns it)
+5. If the node is Ready but not in the `nodes` cache, requeue the services whose state points at it
 
 ---
 
@@ -273,49 +295,49 @@ When an EndpointSlice is added/updated/deleted:
 
 **Created for**: Each endpoint pod IP (one LRP per endpoint IP)
 
-**Priority**: `101` (ovntypes.EgressSVCReroutePriority, lower than EgressIP and NetworkPolicy)
+**Priority**: `101` (`ovntypes.EgressSVCReroutePriority`). It sits between the shared no-reroute policies (`DefaultNoRereoutePriority`, 102) and the EgressIP reroute policies (`EgressIPReroutePriority`, 100), so an egress service takes precedence over EgressIP for the same pod.
+
+**Router**: the default network cluster router (`ovn_cluster_router`)
 
 **Match**:
 ```
 ip4.src == {endpoint-pod-ip}
+ip6.src == {endpoint-pod-ip}
 ```
 
 **Action**: `reroute`
 
-**Nexthops**:
-- **Service node in local zone**: Management port IP (`192.168.1.10`)
-- **Service node in remote zone**: Transit switch IP (`100.64.0.5`)
+**Nexthops** (exactly one per policy):
+- **Service node in local zone**: The node's management port IP (the `.2` address of the node's host subnet, e.g. `10.244.1.2`)
+- **Service node in remote zone**: The node's transit switch port IP (from the `k8s.ovn.org/node-transit-switch-port-ifaddr` annotation, e.g. `100.88.0.3`)
 
 **External IDs**:
 - `EgressSVC`: Service key (`{namespace}/{service-name}`)
 - For remote endpoints (Interconnect): `EgressSVC`: Service key + `:ic` suffix
 
-**Example OVN command**:
+**Equivalent OVN command**:
 ```
-ovn-nbctl lr-policy-add ovn_cluster_router priority=101 \
-  match="ip4.src == 10.244.1.5" \
-  action=reroute nexthop=192.168.1.10
+ovn-nbctl lr-policy-add ovn_cluster_router 101 "ip4.src == 10.244.1.5" reroute 10.244.1.2
 ```
 
-**Key Insight**: Unlike EgressIP, EgressService does **not** create OVN NAT rules. SNAT to LoadBalancer IP is handled by **iptables** on the egress node (configured by node controller).
+**Key Insight**: Unlike EgressIP, EgressService does **not** create OVN NAT rules. SNAT to LoadBalancer IP is handled by **nftables** on the egress node (configured by node controller).
 
 ### 2. Address Set: egresssvc-served-pods
 
-**Name**: `a11462109701696951350_v4` / `a11462109701696951350_v6` (hashed name)
+**Name**: The NBDB `name` column is a hash of the DB object IDs; the readable name `egresssvc-served-pods` (`EgressServiceServedPodsAddrSetName`) is stored in `external_ids`.
 
-**Friendly Name**: `egresssvc-served-pods`
+**DB IDs** (`GetEgressServiceAddrSetDbIDs`, type `AddressSetEgressService`): `k8s.ovn.org/owner-type=EgressService`, `k8s.ovn.org/owner-controller=default-network-controller`, `k8s.ovn.org/name=egresssvc-served-pods`, plus `ip-family`.
 
-**Contents**: All endpoint pod IPs for services with EgressService (in local zone)
+**Contents**: Endpoint pod IPs local to the zone, for services with a configured EgressService
 
-**Purpose**: Used in **no-reroute policies** (created by cluster-level controller) to preserve pod-to-node traffic
+**Purpose**: Referenced by the priority-102 **node no-reroute policy** (`ensureDefaultNoRerouteNodePolicies`, in ovnkube-controller), whose match is `(ip4.src == $<egressip-served-pods> || ip4.src == $<egresssvc-served-pods>) && ip4.dst == $<cluster node IPs>`.
 
 **Example**:
 ```
-ovn-nbctl find Address_Set name~egresssvc-served-pods_v4
-addresses: ["10.244.1.5", "10.244.1.6", "10.244.2.7"]
+ovn-nbctl find Address_Set external_ids:\"k8s.ovn.org/name\"=egresssvc-served-pods
 ```
 
-**Why Needed**: Similar to EgressIP, we need to ensure egress service traffic doesn't break pod-to-node traffic (e.g., kubelet, kube-proxy).
+**Why Needed**: Similar to EgressIP, the reroute must not capture traffic from served pods to node IPs.
 
 ### 3. Service State Cache
 
@@ -336,9 +358,10 @@ type svcState struct {
 ```
 
 **Purpose**:
-- Avoid duplicate work on controller restarts
 - Track which endpoints are already configured
 - Diff current vs cached state to determine ToAdd/ToRemove
+
+The cache is in memory only. On startup `repair` rebuilds it from the listers and the existing priority-101 policies, deleting policies that no longer match a valid service, endpoint or next hop.
 
 ### 4. Node State Cache
 
@@ -368,27 +391,28 @@ The next hop for logical router policies depends on **zone locality**:
 
 | Scenario | Next Hop |
 |----------|----------|
-| **Service node in local zone** | Management port IP (`192.168.1.10`) |
-| **Service node in remote zone** (Interconnect) | Transit switch IP (`100.64.0.5`) |
+| **Service node in local zone** | Management port IP (e.g. `10.244.1.2`) |
+| **Service node in remote zone** (Interconnect) | Transit switch port IP (e.g. `100.88.0.3`) |
 
 **Code**:
 ```go
 nextHopV4 := node.v4MgmtIP.String()
 nextHopV6 := node.v6MgmtIP.String()
-svcNodeInLocalZone := true
-
-if config.OVNKubernetesFeature.EnableInterconnect {
-    svcNodeInLocalZone, _ = c.nodesZoneState[node.name]
-    if !svcNodeInLocalZone {
-        nextHopV4 = node.transitIPV4.String()
-        nextHopV6 = node.transitIPV6.String()
-    }
+svcNodeInLocalZone, zoneKnown := c.nodesZoneState[node.name]
+if !zoneKnown {
+    return fmt.Errorf("failed to verify whether the svc node %s is in the local zone", node.name)
+}
+if !svcNodeInLocalZone {
+    nextHopV4 = node.transitIPV4.String()
+    nextHopV6 = node.transitIPV6.String()
 }
 ```
 
+A node is local when its name equals the zone name the controller was created with (`isNodeInLocalZone`).
+
 ### 6. Interconnect Mode Handling
 
-When **Interconnect is enabled**, the controller handles two endpoint types:
+The controller handles two endpoint types:
 
 #### Local Endpoints
 
@@ -414,11 +438,11 @@ Endpoints in a **remote zone**, but service is in **local zone**:
 # Endpoint pod "web-def" (IP 10.244.2.6) in zone2 (remote)
 
 # Zone1 controller creates:
-LRP: match="ip4.src == 10.244.1.5", nexthop=192.168.1.10  # local endpoint
-LRP: match="ip4.src == 10.244.2.6", nexthop=192.168.1.10  # remote endpoint (to local svc node)
+LRP: match="ip4.src == 10.244.1.5", nexthop=<node1 mgmt IP>  # local endpoint, EgressSVC=prod/web
+LRP: match="ip4.src == 10.244.2.6", nexthop=<node1 mgmt IP>  # remote endpoint, EgressSVC=prod/web:ic
 
 # Zone2 controller creates:
-# (Nothing - service is in zone1, not zone2)
+LRP: match="ip4.src == 10.244.2.6", nexthop=<node1 transit IP>  # its local endpoint, EgressSVC=prod/web
 ```
 
 ---
@@ -435,7 +459,11 @@ See [API Reference](#api-reference) for complete spec.
 |-------|------|----------|-------------|
 | `sourceIPBy` | SourceIPMode | No | `LoadBalancerIP` (default) or `Network` |
 | `nodeSelector` | LabelSelector | No | Limit egress node selection |
-| `network` | string | No | VRF/routing table for egress traffic |
+| `network` | string | No | VRF/routing table for egress traffic (implemented by ovnkube-node with `ip rule` entries, not by this controller) |
+
+`sourceIPBy: Network` is only supported in local gateway mode: in shared gateway mode the cluster manager logs an error and leaves `status.host` empty. The `network` field relies on host routing (`ip rule` lookups created by ovnkube-node), which pod egress traffic bypasses in shared gateway mode.
+
+The feature is enabled with `--enable-egress-service` (`enable-egress-service` under `[ovnkubernetesfeature]`); there are no other EgressService-specific flags.
 
 **Status** (managed by cluster controller):
 
@@ -445,7 +473,7 @@ See [API Reference](#api-reference) for complete spec.
 
 **Special Values**:
 - `status.host = ""` - Not assigned yet
-- `status.host = "ALL"` - sourceIPBy=Network, no SNAT needed
+- `status.host = "ALL"` - sourceIPBy=Network, no reroute policies and no LoadBalancer SNAT (`ovntypes.EgressServiceNoSNATHost`)
 
 ### Examples
 
@@ -477,7 +505,7 @@ status:
     - ip: 192.0.2.100
 ```
 
-**Result**: Pods matching `app: web` will use `192.0.2.100` as their egress source IP.
+**Result**: The pods backing the service's endpoints will use `192.0.2.100` as their egress source IP for traffic leaving the cluster.
 
 **Example 2: Node selector**:
 ```yaml
@@ -507,7 +535,7 @@ spec:
   network: "red-vrf"
 ```
 
-**Result**: Egress traffic uses VRF `red-vrf` routing table.
+**Result**: ovnkube-node on the egress host adds `ip rule` entries so the endpoints' egress traffic uses the `red-vrf` routing table. The zone controller's logical router policies are the same as in Example 1.
 
 ---
 
@@ -517,55 +545,33 @@ spec:
 
 Located in `go-controller/pkg/ovn/egressservices_test.go`.
 
-**Test Coverage**:
-- EgressService add/update/delete
-- Service LoadBalancer IP changes
-- EndpointSlice endpoint changes
-- Node assignment changes
-- Interconnect mode (local vs remote endpoints)
-- Stale resource cleanup
+The Ginkgo suite is `OVN Egress Service Operations`. It runs the controller against the libovsdb test harness and asserts on the resulting NBDB contents (logical router policies, next hops, address set), including repair of stale policies and interconnect cases with local and remote endpoints.
 
-**Running tests**:
+**Running tests** (from `go-controller/`):
 ```bash
-# All EgressService tests
-make test GINKGO_FOCUS="EgressService Zone Controller"
-
-# Specific test
-go test -v ./go-controller/pkg/ovn -run TestEgressService
+make test PKGS=./pkg/ovn GINKGO_FOCUS="OVN Egress Service Operations"
 ```
-
-### Integration Tests
-
-Uses libovsdb test harness to verify NBDB operations.
-
-**Test Scenarios**:
-1. **LRP Creation**: Verify logical router policies are created for endpoints
-2. **Next Hop**: Verify correct next hop (mgmt IP vs transit IP)
-3. **Address Set**: Verify egresssvc-served-pods is populated
-4. **Endpoint Changes**: Verify LRPs are added/removed on endpoint changes
-5. **Service Deletion**: Verify all resources are cleaned up
-6. **Interconnect**: Verify separate LRPs for local vs remote endpoints
 
 ### E2E Tests
 
-**Test Scenarios**:
-1. **Basic Egress Service**: Verify endpoint pods use LoadBalancer IP as source
-2. **Multiple Endpoints**: Verify all endpoints use LoadBalancer IP
-3. **Endpoint Changes**: Verify new endpoints automatically get egress routing
-4. **Service LoadBalancer IP Change**: Verify traffic continues with new IP
-5. **Node Failover**: Verify traffic continues when service moves to new node
+Located in `test/e2e/egress_services.go` (`Describe("EgressService", feature.EgressService, ...)`).
 
-**Running E2E tests**:
-```bash
-# All EgressService E2E tests
-make test-e2e GINKGO_FOCUS="EgressService"
-```
+**Test Tables**:
+1. Namespace ownership of manually managed EndpointSlices
+2. Pods' egress is SNATed to the LB's ingress IP, without and with node selectors
+3. `[LGW]` Pods' egress uses the node's IP when setting `Network` without SNAT
+4. Egress service SNAT against host-networked pods
+5. Egress service has higher priority than EgressIP when not assigned to the same node
+6. A node with a local endpoint is selected when `externalTrafficPolicy: Local`
+7. `[LGW]` Ingress reply traffic uses the `Network`
+8. Backend pods on the egress host retain ClusterIP connectivity
+9. `[LGW]` Multiple networks with external clients sharing an IP
 
 ---
 
 ## Metrics
 
-The controller exposes Prometheus metrics on port **9108**.
+The controller has no EgressService-specific metrics. Its two work queues are named, so the generic workqueue metrics (`go-controller/pkg/metrics/workqueue.go`) are exported on the ovnkube-controller metrics endpoint (`--metrics-bind-address`).
 
 ### Common Controller Metrics
 
@@ -601,8 +607,9 @@ rate(workqueue_retries_total{name="egressservices"}[5m])
 
 1. **Check logical router policy exists**:
    ```bash
+   # Run ovn-nbctl in the nb-ovsdb container of the ovnkube-node pod on the endpoint pod's node
    # Find LRP for endpoint pod IP
-   ovn-nbctl find Logical_Router_Policy match~"ip4.src == {pod-ip}"
+   ovn-nbctl find Logical_Router_Policy priority=101 match="\"ip4.src == {pod-ip}\""
 
    # Verify priority=101 and external_ids:EgressSVC
    ovn-nbctl get Logical_Router_Policy {uuid} priority external_ids
@@ -614,11 +621,12 @@ rate(workqueue_retries_total{name="egressservices"}[5m])
    # Should be mgmt IP or transit IP of assigned node
    ```
 
-3. **Check iptables SNAT on egress node** (node controller):
+3. **Check nftables SNAT on egress node** (node controller):
    ```bash
-   # SSH to assigned node
-   iptables -t nat -L OVN-KUBE-EGRESS-SVC -n -v
-   # Should show SNAT rule: pod-ip → LoadBalancer-ip
+   # On the assigned node
+   nft list chain inet ovn-kubernetes egress-services
+   nft list map inet ovn-kubernetes egress-service-snat-v4
+   # The map should contain an element: pod-ip : LoadBalancer-ip
    ```
 
 4. **Check controller logs**:
@@ -630,7 +638,7 @@ rate(workqueue_retries_total{name="egressservices"}[5m])
 
 - **Missing LRP**: Check if endpoint pod is in local zone
 - **Wrong next hop**: Check if service node zone is correctly determined
-- **Missing iptables SNAT**: Check ovnkube-node logs on assigned node (node controller issue)
+- **Missing nftables SNAT**: Check the ovnkube-controller container logs of the ovnkube-node pod on the assigned node (node controller issue)
 
 **Prevention**:
 - Monitor `workqueue_retries_total` for reconciliation failures
@@ -662,7 +670,8 @@ rate(workqueue_retries_total{name="egressservices"}[5m])
 
 - **No LoadBalancer IP**: Wait for LoadBalancer controller to assign IP, or assign manually
 - **No available nodes**: Check if any nodes match `nodeSelector`
-- **Cluster controller not running**: Check ovnkube-cluster-manager pod
+- **`sourceIPBy: Network` in shared gateway mode**: Not supported; the cluster manager leaves the host empty
+- **Cluster controller not running**: Check the ovnkube-control-plane pod
 
 **Prevention**:
 - Use `nodeSelector` carefully to ensure nodes are available
@@ -693,18 +702,14 @@ rate(workqueue_retries_total{name="egressservices"}[5m])
 3. **Check LRPs in OVN**:
    ```bash
    # List all EgressService LRPs
-   ovn-nbctl find Logical_Router_Policy external_ids:EgressSVC~"default/my-lb-service"
+   ovn-nbctl find Logical_Router_Policy external_ids:EgressSVC="default/my-lb-service"
    ```
 
 **Resolution**:
 
-- **EndpointSlice not ready**: Check if endpoints are marked as ready
-- **Controller not watching EndpointSlice**: Restart ovnkube-controller
-- **Stale cache**: Controller will retry and reconcile
-
-**Prevention**:
-- Ensure pods are ready before expecting egress routing
-- Monitor EndpointSlice readiness
+- **Endpoint ignored**: The endpoint must set `nodeName`, and its address must be the status IP of a non-host-network pod in the Service's namespace scheduled on that node
+- **Service not in cache**: EndpointSlice events are only acted on for services already reconciled as egress services; check `status.host` and the Service's ingress IP
+- **Failed sync**: A key is retried up to 10 times with rate limiting, then dropped until the next event
 
 ### Scenario 4: Stale Logical Router Policies
 
@@ -740,12 +745,11 @@ rate(workqueue_retries_total{name="egressservices"}[5m])
 - **Manual cleanup**:
   ```bash
   # Delete stale LRP
-  ovn-nbctl lr-policy-del ovn_cluster_router {priority} {match}
+  ovn-nbctl lr-policy-del ovn_cluster_router 101 "ip4.src == {pod-ip}"
   ```
 
 **Prevention**:
-- Repair loop runs at controller startup to clean up stale resources
-- Monitor controller health and restarts
+- `repair` runs once at controller startup to clean up stale priority-101 policies and reset the address set
 
 ### Scenario 5: Interconnect Mode Not Working
 
@@ -756,87 +760,35 @@ rate(workqueue_retries_total{name="egressservices"}[5m])
 
 **Diagnosis**:
 
-1. **Check zone assignments**:
+1. **Check node placement** (each node is its own zone; the controller treats a node as local when its name equals its own zone name):
    ```bash
-   # Check service node zone
-   kubectl get node {service-node} -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/zone-name}'
+   # Service node
+   kubectl get egressservice my-lb-service -n default -o jsonpath='{.status.host}'
 
-   # Check endpoint pod node zone
-   kubectl get pod {endpoint-pod} -n default -o jsonpath='{.spec.nodeName}' | \
-     xargs -I {} kubectl get node {} -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/zone-name}'
+   # Endpoint pod node
+   kubectl get pod {endpoint-pod} -n default -o jsonpath='{.spec.nodeName}'
+
+   # Transit switch port address of the service node (next hop used by remote zones)
+   kubectl get node {service-node} -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/node-transit-switch-port-ifaddr}'
    ```
 
 2. **Check LRP with `:ic` suffix**:
    ```bash
-   # Zone1 controller should create LRP for remote endpoint
-   ovn-nbctl find Logical_Router_Policy external_ids:EgressSVC~":ic"
+   # In the service node's zone: LRP for the remote endpoint
+   ovn-nbctl find Logical_Router_Policy external_ids:EgressSVC="default/my-lb-service\:ic"
    ```
 
 3. **Check next hop**:
    ```bash
-   # For remote endpoint in zone1, next hop should be mgmt IP (service node is local)
+   # In the service node's zone the next hop is its mgmt IP;
+   # in the endpoint's zone the next hop is the service node's transit switch port IP
    ovn-nbctl get Logical_Router_Policy {uuid} nexthops
    ```
 
 **Resolution**:
 
-- **No `:ic` LRP**: Check if service node is in local zone
-- **Wrong next hop**: Verify transit IP is correctly configured
-- **Controller not aware of Interconnect**: Check if EnableInterconnect feature flag is set
-
-**Prevention**:
-- Ensure zone annotations are correctly set on nodes
-- Monitor Interconnect feature flag configuration
-
----
-
-## Performance
-
-### Resource Requirements
-
-| Component | CPU | Memory | Disk |
-|-----------|-----|--------|------|
-| **EgressService Zone Controller** (per zone) | 10-50m | 50-200 MB | N/A |
-| **NBDB Storage** (per EgressService) | N/A | ~5 KB | ~5 KB |
-
-**Scaling Factors**:
-- Number of EgressServices
-- Number of endpoints per service
-- Frequency of endpoint changes
-
-### Latency
-
-**EgressService Reconciliation**:
-- **Add endpoints**: 20-100ms (create LRPs)
-- **Remove endpoints**: 20-80ms (delete LRPs)
-- **Service assignment change**: 50-200ms (delete old + create new LRPs)
-
-**Endpoint Changes**:
-- **Endpoint add**: 10-50ms (create LRP)
-- **Endpoint remove**: 10-40ms (delete LRP)
-
-### Throughput
-
-**Steady State** (no changes):
-- No reconciliation (event-driven)
-
-**Endpoint Churn**:
-- 100 endpoints/sec → ~1 CPU core
-- 1000 endpoints/sec → ~10 CPU cores
-
-### Scalability Limits
-
-| Resource | Soft Limit | Hard Limit | Notes |
-|----------|------------|------------|-------|
-| **EgressServices per cluster** | 100 | 1000 | Limited by cluster controller capacity |
-| **Endpoints per EgressService** | 100 | 1000 | Affects LRP creation time |
-| **LRPs per router** | 1000 | 10000 | OVN scalability limit |
-
-### Optimization Strategies
-
-1. **Use Services with fewer endpoints**: Reduces LRP count
-2. **Avoid frequent endpoint changes**: Pod churn triggers reconciliation
-3. **Monitor queue depth**: High queue depth indicates slow reconciliation
+- **No `:ic` LRP**: It is only created in the zone of the service node
+- **Wrong next hop**: Verify the `k8s.ovn.org/node-transit-switch-port-ifaddr` annotation on the service node
 
 ---
 
@@ -844,10 +796,10 @@ rate(workqueue_retries_total{name="egressservices"}[5m])
 
 ### Database Scope
 
-In **Interconnect Mode** (default), the EgressService zone controller operates on:
+The EgressService zone controller only writes to its zone's NBDB:
 
 - **NBDB**: **Per-zone** (local standalone database)
-- **SBDB**: **Global** (shared across all zones)
+- **SBDB**: **Per-zone** as well; the controller does not use it
 
 **Impact**:
 - Logical router policies are **zone-local**
@@ -860,34 +812,35 @@ The controller performs the following NBDB operations:
 
 1. **Create Logical Router Policy**:
    ```go
-   lrp := &nbdb.Logical_Router_Policy{
+   lrp := &nbdb.LogicalRouterPolicy{
+       Match:    fmt.Sprintf("ip4.src == %s", addr),
        Priority: ovntypes.EgressSVCReroutePriority,  // 101
-       Match:    fmt.Sprintf("ip4.src == %s", endpointIP),
+       Nexthops: []string{v4MgmtIP},
        Action:   nbdb.LogicalRouterPolicyActionReroute,
-       Nexthops: []string{nextHopIP},
        ExternalIDs: map[string]string{
-           svcExternalIDKey: svcKey,  // or svcKey+":ic" for remote endpoints
+           svcExternalIDKey: key,  // key+":ic" for remote endpoints
        },
    }
-   ops, err := libovsdbops.CreateOrUpdateLogicalRouterPoliciesOps(c.nbClient, ops, router, lrp)
+   // p matches an existing policy with the same match, priority and service key
+   allOps, err = libovsdbops.CreateOrUpdateLogicalRouterPolicyWithPredicateOps(c.nbClient, allOps, c.GetNetworkScopedClusterRouterName(), lrp, p)
    ```
 
 2. **Update Address Set**:
    ```go
-   ops, err := c.addPodIPsToAddressSetOps(endpointIPs)
+   createOps, err = c.addPodIPsToAddressSetOps(createIPAddressStringSlice(v4LocalToAdd, v6LocalToAdd))
    ```
 
 3. **Delete Logical Router Policy**:
    ```go
-   p := func(item *nbdb.Logical_Router_Policy) bool {
-       return item.ExternalIDs[svcExternalIDKey] == svcKey
+   p := func(item *nbdb.LogicalRouterPolicy) bool {
+       return item.Match == match && item.Priority == ovntypes.EgressSVCReroutePriority && item.ExternalIDs[svcExternalIDKey] == key
    }
-   ops, err := libovsdbops.DeleteLogicalRouterPolicyWithPredicateOps(c.nbClient, ops, router, p)
+   allOps, err = libovsdbops.DeleteLogicalRouterPolicyWithPredicateOps(c.nbClient, allOps, c.GetNetworkScopedClusterRouterName(), p)
    ```
 
 4. **Delete Address Set Entries**:
    ```go
-   ops, err := c.deletePodIPsFromAddressSetOps(endpointIPs)
+   deleteOps, err = c.deletePodIPsFromAddressSetOps(createIPAddressStringSlice(v4LocalToRemove, v6LocalToRemove))
    ```
 
 ### Multi-Zone Coordination
@@ -896,7 +849,7 @@ The controller performs the following NBDB operations:
 - Cluster controller assigns one node per service (stored in `status.host`)
 - Each zone controller independently:
   - Creates LRPs for **local endpoints**
-  - If service is local: Creates LRPs for **remote endpoints** (Interconnect only)
+  - If service is local: Creates LRPs for **remote endpoints**
 
 **Example**:
 - Service "web" assigned to "node1" in zone1
@@ -936,40 +889,48 @@ type nodeState struct {
 
 ### Key Methods
 
-**syncEgressService** (main reconciliation):
+**syncEgressService** (main reconciliation, abbreviated):
 ```go
 func (c *Controller) syncEgressService(key string) error {
     c.Lock()
     defer c.Unlock()
 
-    // Get resources
-    es, _ := c.egressServiceLister.EgressServices(namespace).Get(name)
-    svc, _ := c.serviceLister.Services(namespace).Get(name)
+    // ... fetch es and svc from the listers (NotFound is tolerated)
     state := c.services[key]
 
-    // Validate
-    if es == nil || len(es.Status.Host) == 0 || svc == nil || len(svc.Status.LoadBalancer.Ingress) == 0 {
-        return c.clearServiceResourcesAndRequeue(key, state)
+    // ... clearServiceResourcesAndRequeue (or return nil if state == nil) when:
+    //     es is nil or has no host, svc is nil, host == "ALL",
+    //     state is stale, svc has no ingress IP
+
+    v4LocalEndpoints, v6LocalEndpoints, v4RemoteEndpoints, v6RemoteEndpoints, err := c.allEndpointsFor(svc)
+    if err != nil {
+        return err
     }
 
-    // Get endpoints
-    v4Local, v6Local, v4Remote, v6Remote, _ := c.allEndpointsFor(svc)
+    // ... clear when there are no endpoints; create svcState/nodeState if new;
+    //     clear when state.node != es.Status.Host or the node is missing/draining
 
-    // Diff
-    v4LocalToAdd := v4Local.Difference(state.v4LocalEndpoints)
-    v4LocalToRemove := state.v4LocalEndpoints.Difference(v4Local)
+    v4LocalToAdd := v4LocalEndpoints.Difference(state.v4LocalEndpoints).UnsortedList()
+    v4LocalToRemove := state.v4LocalEndpoints.Difference(v4LocalEndpoints).UnsortedList()
     // ... same for v6Local, v4Remote, v6Remote
 
-    // Create operations
-    createOps, _ := c.createOrUpdateLogicalRouterPoliciesOps(key, nextHopV4, nextHopV6, v4LocalToAdd, v6LocalToAdd)
-    deleteOps, _ := c.deleteLogicalRouterPoliciesOps(key, v4LocalToRemove, v6LocalToRemove)
+    // ... pick nextHopV4/nextHopV6: mgmt IP if the service node is local, transit IP otherwise
 
-    // Execute
-    _, err := libovsdbops.TransactAndCheck(c.nbClient, allOps)
+    allOps := []ovsdb.Operation{}
+    createOps, err := c.createOrUpdateLogicalRouterPoliciesOps(key, nextHopV4, nextHopV6, v4LocalToAdd, v6LocalToAdd)
+    // ... ":ic" policies for remote endpoints when the service node is local
+    // ... addPodIPsToAddressSetOps for local endpoints
+    deleteOps, err := c.deleteLogicalRouterPoliciesOps(key, v4LocalToRemove, v6LocalToRemove)
+    // ... delete ":ic" policies for removed remote endpoints
+    // ... deletePodIPsFromAddressSetOps for removed local endpoints
 
-    // Update cache
+    if _, err := libovsdbops.TransactAndCheck(c.nbClient, allOps); err != nil {
+        return fmt.Errorf("failed to update router policies for %s, err: %v", key, err)
+    }
+
     state.v4LocalEndpoints.Insert(v4LocalToAdd...)
     state.v4LocalEndpoints.Delete(v4LocalToRemove...)
+    // ... same for the other three sets
     return nil
 }
 ```
@@ -978,9 +939,10 @@ func (c *Controller) syncEgressService(key string) error {
 ```go
 func (c *Controller) createOrUpdateLogicalRouterPoliciesOps(key, v4MgmtIP, v6MgmtIP string, v4Endpoints, v6Endpoints []string) ([]ovsdb.Operation, error) {
     allOps := []ovsdb.Operation{}
+    var err error
 
     for _, addr := range v4Endpoints {
-        lrp := &nbdb.Logical_Router_Policy{
+        lrp := &nbdb.LogicalRouterPolicy{
             Match:    fmt.Sprintf("ip4.src == %s", addr),
             Priority: ovntypes.EgressSVCReroutePriority,
             Nexthops: []string{v4MgmtIP},
@@ -989,9 +951,15 @@ func (c *Controller) createOrUpdateLogicalRouterPoliciesOps(key, v4MgmtIP, v6Mgm
                 svcExternalIDKey: key,
             },
         }
-        ops, _ := libovsdbops.CreateOrUpdateLogicalRouterPoliciesOps(c.nbClient, allOps, c.GetNetworkScopedClusterRouterName(), lrp)
-        allOps = append(allOps, ops...)
+        p := func(item *nbdb.LogicalRouterPolicy) bool {
+            return item.Match == lrp.Match && item.Priority == lrp.Priority && item.ExternalIDs[svcExternalIDKey] == key
+        }
+        allOps, err = libovsdbops.CreateOrUpdateLogicalRouterPolicyWithPredicateOps(c.nbClient, allOps, c.GetNetworkScopedClusterRouterName(), lrp, p)
+        if err != nil {
+            return nil, err
+        }
     }
+    // ... same for v6Endpoints with "ip6.src" and v6MgmtIP
     return allOps, nil
 }
 ```
@@ -1001,47 +969,56 @@ func (c *Controller) createOrUpdateLogicalRouterPoliciesOps(key, v4MgmtIP, v6Mgm
 **onEgressServiceUpdate**:
 ```go
 func (c *Controller) onEgressServiceUpdate(oldObj, newObj interface{}) {
-    oldES := oldObj.(*egressserviceapi.EgressService)
-    newES := newObj.(*egressserviceapi.EgressService)
+    oldEQ := oldObj.(*egressserviceapi.EgressService)
+    newEQ := newObj.(*egressserviceapi.EgressService)
 
-    if oldES.ResourceVersion == newES.ResourceVersion || !newES.GetDeletionTimestamp().IsZero() {
+    if oldEQ.ResourceVersion == newEQ.ResourceVersion ||
+        !newEQ.GetDeletionTimestamp().IsZero() {
         return
     }
 
-    key, _ := cache.MetaNamespaceKeyFunc(newObj)
-    c.egressServiceQueue.Add(key)
+    key, err := cache.MetaNamespaceKeyFunc(newObj)
+    if err == nil {
+        c.egressServiceQueue.Add(key)
+    }
 }
 ```
 
-**onServiceUpdate**:
+**onServiceUpdate** (abbreviated):
 ```go
 func (c *Controller) onServiceUpdate(oldObj, newObj interface{}) {
-    oldSvc := oldObj.(*corev1.Service)
-    newSvc := newObj.(*corev1.Service)
+    oldService := oldObj.(*corev1.Service)
+    newService := newObj.(*corev1.Service)
 
-    if !util.ServiceTypeHasLoadBalancer(newSvc) {
+    // ... skip resyncs and objects marked for deletion
+
+    // We only care about LoadBalancer service updates that enable/disable egress service functionality
+    if !util.ServiceTypeHasLoadBalancer(oldService) && !util.ServiceTypeHasLoadBalancer(newService) {
         return
     }
 
-    // Requeue corresponding EgressService
-    key, _ := cache.MetaNamespaceKeyFunc(newObj)
+    // ... compute key; return without queueing if no EgressService
+    //     with the same namespace/name exists
     c.egressServiceQueue.Add(key)
 }
 ```
 
-**onEndpointSliceUpdate**:
+**queueServiceForEndpointSlice** (called by the EndpointSlice add/update/delete handlers, abbreviated):
 ```go
-func (c *Controller) onEndpointSliceUpdate(oldObj, newObj interface{}) {
-    eps := newObj.(*discoveryv1.EndpointSlice)
-
-    // Get service name from label
-    svcName := eps.Labels[discoveryv1.LabelServiceName]
-    if svcName == "" {
-        return
+func (c *Controller) queueServiceForEndpointSlice(endpointSlice *discovery.EndpointSlice) {
+    key, err := services.GetServiceKeyFromEndpointSliceForDefaultNetwork(endpointSlice)
+    if err != nil {
+        // ... log and return
     }
 
-    // Requeue corresponding EgressService
-    key := eps.Namespace + "/" + svcName
+    c.Lock()
+    defer c.Unlock()
+
+    _, cached := c.services[key]
+    if !cached {
+        return // we queue a service only if it's in the local caches
+    }
+
     c.egressServiceQueue.Add(key)
 }
 ```
@@ -1063,14 +1040,14 @@ func (c *Controller) onEndpointSliceUpdate(oldObj, newObj interface{}) {
 |-------|------|----------|---------|-------------|
 | `sourceIPBy` | SourceIPMode | No | LoadBalancerIP | Source IP selection mode |
 | `nodeSelector` | LabelSelector | No | All nodes | Limit egress node selection |
-| `network` | string | No | Default | VRF/routing table for egress |
+| `network` | string | No | Host default routing | VRF/routing table for egress and ingress replies |
 
 #### SourceIPMode
 
 | Value | Description |
 |-------|-------------|
 | `LoadBalancerIP` | Use service's LoadBalancer IP as source |
-| `Network` | Use node IP (no SNAT) |
+| `Network` | Source IP is set by the outgoing interface of the `network` (existing masquerade rules, typically the node IP); no LoadBalancer SNAT. Local gateway mode only |
 
 #### Status
 
@@ -1093,7 +1070,7 @@ See [Configuration](#configuration) section for complete examples.
 ### Controllers
 
 - **EgressService Cluster Controller** - Assigns service to egress node (Tier 1)
-- **EgressService Node Controller** - Configures iptables SNAT (Tier 3)
+- **EgressService Node Controller** - Configures nftables SNAT and ip rules (Tier 3)
 - **EgressIP Zone Controller** - Similar architecture for arbitrary pods
 
 ### Architecture
@@ -1122,3 +1099,5 @@ See [Configuration](#configuration) section for complete examples.
 
 **Status**: Production
 **Maintained by**: OVN-Kubernetes Team
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

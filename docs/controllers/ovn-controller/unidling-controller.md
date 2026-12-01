@@ -17,15 +17,14 @@ Monitor OVN Southbound Database `ControllerEvent` table for `empty_lb_backends` 
 
 ### Deployment
 
-| Property | Value |
-|----------|-------|
-| **Pod** | `ovnkube-node` |
-| **Container** | `ovnkube-controller` |
-| **Deployment Type** | DaemonSet (1 per node) |
-| **Runs On** | Every node (per-zone) |
-| **Scope** | Zone-local OVN SB events |
-| **Leader Election** | No (each zone processes its own events) |
-| **Metrics Port** | 9108 |
+| Property | Unidling controller | Unidled-at annotation controller |
+|----------|---------------------|----------------------------------|
+| **Pod** | `ovnkube-node` | `ovnkube-control-plane` |
+| **Container** | `ovnkube-controller` | `ovnkube-cluster-manager` |
+| **Workload** | DaemonSet (one per node, one zone per node in interconnect mode) | Deployment (leader-elected) |
+| **Started by** | `DefaultNetworkController.run` | `NewClusterManager` |
+| **Scope** | The zone's OVN SB `Controller_Event` rows | All Services in the cluster |
+| **Enabled by** | `--ovn-empty-lb-events` | `--ovn-empty-lb-events` |
 
 ### API Versions
 
@@ -38,8 +37,8 @@ Monitor OVN Southbound Database `ControllerEvent` table for `empty_lb_backends` 
 
 | File | Purpose |
 |------|---------|
-| `go-controller/pkg/ovn/controller/unidling/unidle.go` | Main unidling controller (223 lines) |
-| `go-controller/pkg/ovn/controller/unidling/unidled_annotation_controller.go` | Unidled-at annotation controller (164 lines) |
+| `go-controller/pkg/ovn/controller/unidling/unidle.go` | Unidling controller (SB event handling, `NeedPods` events) |
+| `go-controller/pkg/ovn/controller/unidling/unidled_annotation_controller.go` | Unidled-at annotation controller, `HasIdleAt`, `IsOnGracePeriod` |
 | `go-controller/pkg/ovn/controller/services/lb_config.go` | Load balancer options configuration (sets event=true for idled services) |
 
 ---
@@ -48,10 +47,10 @@ Monitor OVN Southbound Database `ControllerEvent` table for `empty_lb_backends` 
 
 ### Two-Controller Design
 
-The unidling feature consists of **two independent controllers**:
+The unidling feature consists of **two independent controllers** that run in different components:
 
-1. **Unidling Controller** (this doc): Monitors OVN SBDB events, generates `NeedPods` Kubernetes events
-2. **Unidled-At Annotation Controller**: Tracks unidling timestamps, manages grace period
+1. **Unidling Controller** (ovnkube-controller, this doc): Monitors OVN SBDB events, generates `NeedPods` Kubernetes events
+2. **Unidled-At Annotation Controller** (ovnkube-cluster-manager): Sets `k8s.ovn.org/unidled-at` when a service loses its `*/idled-at` annotation, which the services controller uses for a 30-second grace period
 
 ```mermaid
 graph TB
@@ -65,18 +64,18 @@ graph TB
         NEEDPODS[Event: NeedPods]
     end
 
-    subgraph "Unidling Controller"
+    subgraph "Unidling Controller (ovnkube-controller)"
         CACHE[Service VIP Cache<br/>map VIP → Service Name]
         QUEUE[Event Queue<br/>chan ControllerEvent]
         HANDLER[Event Handler<br/>Process empty_lb_backends]
     end
 
-    subgraph "Unidled-At Controller"
+    subgraph "Unidled-At Controller (ovnkube-cluster-manager)"
         WATCHER[Service Watcher<br/>idled-at annotation]
         ANNOTATOR[Annotation Manager<br/>Set/remove unidled-at]
     end
 
-    subgraph "Services Controller"
+    subgraph "Services Controller (ovnkube-controller)"
         LBCONFIG[LB Config Generator<br/>Sets event=true if idled]
     end
 
@@ -153,26 +152,23 @@ graph TB
 
 **Update Filters**:
 - **Service** (unidling): Processes all add/update/delete to maintain VIP cache
-- **Service** (unidled-at): Only processes updates where `idled-at` annotation changes
+- **Service** (unidled-at): Registers only an update handler; it acts only when the presence of a `*/idled-at` annotation differs between the old and new object
 - **ControllerEvent**: Only processes events with `event_type = "empty_lb_backends"`
 
 ### Manages
 
 | Resource | Ownership | Lifecycle |
 |----------|-----------|-----------|
-| **Kubernetes Event** (NeedPods) | Created per service when traffic arrives | Ephemeral (auto-deleted by Kubernetes after 1 hour) |
-| **Service Annotation** (unidled-at) | Set when service unidled, removed when re-idled | Updated by unidled-at controller |
+| **Kubernetes Event** (NeedPods) | Emitted on the Service each time an `empty_lb_backends` row is handled | Ephemeral (retention is the API server's event TTL) |
+| **Service Annotation** (`k8s.ovn.org/unidled-at`) | Set when the `*/idled-at` annotation is removed, removed when it is added again | Updated by the unidled-at controller in cluster manager |
 
-**No OVN Resource Ownership**: This controller only *reads* OVN SBDB `ControllerEvent` table and *deletes* processed events. It does not create or own any OVN resources.
+**No OVN Resource Ownership**: The unidling controller only *reads* the OVN SBDB `Controller_Event` table and *deletes* the rows it handles. It does not create or own any OVN resources. The `event` and `reject` options on the load balancers are written by the services controller.
 
 ### Dependencies
 
 **Upstream Dependencies**:
-- **Services Controller**: Configures OVN Load_Balancer with `event=true` option for idled services
-
-**Peer Dependencies**:
-- **Services Controller**: Must be running to create load balancers
-- **Default Network Controller**: Creates cluster router where load balancers attach
+- **Services Controller**: Configures OVN Load_Balancer rows with `event=true`, `reject=false` for idled services (`lbOpts` in `lb_config.go`)
+- **Southbound client**: `NewController` fails if the SB client is not connected (it needs the client cache to register its handler)
 
 **Downstream Dependencies**:
 - **External Unidling Controller** (e.g., OpenShift): Watches `NeedPods` events and scales deployments
@@ -246,28 +242,30 @@ func (uc *unidlingController) onServiceAdd(obj interface{}) {
 }
 ```
 
-**On Service Update**:
+**On Service Update**: there is no separate update method. `NewController` registers an inline
+`UpdateFunc` that removes the old object's VIPs and adds the new object's VIPs:
 ```go
-func (uc *unidlingController) onServiceUpdate(old, new interface{}) {
-    // Delete old VIPs from cache
+UpdateFunc: func(old, new interface{}) {
     uc.onServiceDelete(old)
-
-    // Add new VIPs to cache
     uc.onServiceAdd(new)
-    // This handles ClusterIP changes, port changes, etc.
-}
+},
 ```
 
 **On Service Delete**:
 ```go
 func (uc *unidlingController) onServiceDelete(obj interface{}) {
-    svc := obj.(*corev1.Service)
+    svc, ok := obj.(*corev1.Service)
+    if !ok {
+        // ... unwrap cache.DeletedFinalStateUnknown tombstone, report and return on failure
+    }
 
     // Remove all VIPs for this service from cache
-    for _, ip := range util.GetClusterIPs(svc) {
-        for _, svcPort := range svc.Spec.Ports {
-            vip := util.JoinHostPortInt32(ip, svcPort.Port)
-            uc.DeleteServiceVIPToName(vip, svcPort.Protocol)
+    if util.ServiceTypeHasClusterIP(svc) && util.IsClusterIPSet(svc) {
+        for _, ip := range util.GetClusterIPs(svc) {
+            for _, svcPort := range svc.Spec.Ports {
+                vip := util.JoinHostPortInt32(ip, svcPort.Port)
+                uc.DeleteServiceVIPToName(vip, svcPort.Protocol)
+            }
         }
     }
 }
@@ -294,19 +292,28 @@ func (uc *unidlingController) Run(stopCh <-chan struct{}) {
 **Handle Empty LB Backends Event**:
 ```go
 func (uc *unidlingController) handleLbEmptyBackendsEvent(event sbdb.ControllerEvent) error {
-    // STEP 1: Delete the event from SBDB (acknowledge processing)
-    op := uc.sbClient.Where(&event).Delete()
-    ctx, cancel := context.WithTimeout(context.Background(), OVSDBTxnTimeout)
+    // STEP 1: Delete the event row from SBDB
+    op, err := uc.sbClient.Where(&event).Delete()
+    if err != nil {
+        return err
+    }
+    ctx, cancel := context.WithTimeout(context.Background(), config.Default.OVSDBTxnTimeout)
     defer cancel()
     result, err := uc.sbClient.Transact(ctx, op...)
     if err != nil {
-        return err  // Event remains in SBDB, will be retried
+        return err  // Logged by Run; the event is not re-queued
+    }
+    _, err = ovsdb.CheckOperationResults(result, op)
+    if err != nil {
+        return err
     }
 
     // STEP 2: Extract VIP and protocol from event
-    vip := event.EventInfo["vip"]  // e.g., "10.96.0.1:80"
+    vip, ok := event.EventInfo["vip"]  // e.g., "10.96.0.1:80"
+    if !ok {
+        return fmt.Errorf("vip not found in controller event %s with event_info %v", event.UUID, event.EventInfo)
+    }
     proto := event.EventInfo["protocol"]  // "tcp", "udp", or "sctp"
-
     var protocol corev1.Protocol
     if proto == "udp" {
         protocol = corev1.ProtocolUDP
@@ -328,32 +335,34 @@ func (uc *unidlingController) handleLbEmptyBackendsEvent(event sbdb.ControllerEv
         Namespace: serviceName.Namespace,
         Name:      serviceName.Name,
     }
-
-    klog.V(5).Infof("Sending a NeedPods event for service %s in namespace %s.",
-        serviceName.Name, serviceName.Namespace)
-
-    uc.eventRecorder.Eventf(&serviceRef, corev1.EventTypeNormal, "NeedPods",
-        "The service %s needs pods", serviceName.Name)
+    klog.V(5).Infof("Sending a NeedPods event for service %s in namespace %s.", serviceName.Name, serviceName.Namespace)
+    uc.eventRecorder.Eventf(&serviceRef, corev1.EventTypeNormal, "NeedPods", "The service %s needs pods", serviceName.Name)
 
     return nil
 }
 ```
 
-**Event Structure** (OVN SBDB):
+**Event Structure** (OVN SBDB `Controller_Event` row, as modelled by `sbdb.ControllerEvent`):
 ```
-ControllerEvent {
+Controller_Event {
     _uuid: "abc123..."
+    chassis: <chassis uuid, optional>
     event_type: "empty_lb_backends"
     event_info: {
         "vip": "10.96.0.1:80",
         "protocol": "tcp",
-        "load_balancer": "Service_default/my-service_TCP_cluster"
+        "load_balancer": "<Load_Balancer UUID>"
     }
     seq_num: 42
 }
 ```
 
+The controller reads only the `vip` and `protocol` keys of `event_info`.
+
 #### Unidled-At Annotation Controller
+
+This controller runs in `ovnkube-cluster-manager`. It is created by `NewUnidledAtController`,
+which only registers an `UpdateFunc` on the Service informer.
 
 **Detect Unidling**:
 ```go
@@ -364,17 +373,21 @@ func (uac *unidledAtController) onServiceUpdate(old, new interface{}) {
     oldSvcIdleAt := HasIdleAt(oldSvc)  // Check for */idled-at annotation
     newSvcIdleAt := HasIdleAt(newSvc)
 
-    // Service has been unidled (idled-at annotation removed)
     if oldSvcIdleAt && !newSvcIdleAt {
-        setUnidleAtAnnotation(newSvc)
-        // Sets k8s.ovn.org/unidled-at: "2026-04-17T12:00:00Z"
+        // Service has been unidled, fill the unidled-at annotation with timing
+        err := uac.setUnidleAtAnnotation(newSvc)
+        if err != nil {
+            utilruntime.HandleError(err)
+        }
         return
     }
 
-    // Service has been idled (idled-at annotation added)
     if !oldSvcIdleAt && newSvcIdleAt {
-        removeUnidleAtAnnotation(newSvc)
-        // Removes k8s.ovn.org/unidled-at
+        // Service has been idled, remove unidled-at annotation
+        err := uac.removeUnidleAtAnnotation(newSvc)
+        if err != nil {
+            utilruntime.HandleError(err)
+        }
         return
     }
 }
@@ -383,21 +396,19 @@ func (uac *unidledAtController) onServiceUpdate(old, new interface{}) {
 **Set Unidled-At Annotation**:
 ```go
 func (uac *unidledAtController) setUnidleAtAnnotation(svc *corev1.Service) error {
-    nowStr := time.Now().Format(time.RFC3339)  // "2026-04-17T12:00:00Z"
-
+    nowStr := time.Now().Format(time.RFC3339)
     err := uac.kube.SetAnnotationsOnService(svc.Namespace, svc.Name, map[string]interface{}{
         UnidledAtAnnotation: nowStr,  // "k8s.ovn.org/unidled-at"
     })
     if err != nil {
-        return fmt.Errorf("can't set service [%s/%s] unidle-at annotation to [%s]: %w",
-            svc.Namespace, svc.Name, nowStr, err)
+        return fmt.Errorf("can't set service [%s/%s] unidle-at annotation to [%s]: %w", svc.Namespace, svc.Name, nowStr, err)
     }
 
     return nil
 }
 ```
 
-**Grace Period Check**:
+**Grace Period Check** (called by the services controller in ovnkube-controller):
 ```go
 func IsOnGracePeriod(svc *corev1.Service) bool {
     ok, unidledAtStr := getUnidleAt(svc)
@@ -407,6 +418,7 @@ func IsOnGracePeriod(svc *corev1.Service) bool {
 
     unidledAtTime, err := time.Parse(time.RFC3339, unidledAtStr)
     if err != nil {
+        klog.Warningf("Bad value [%s] for [%s] annotation on service [%s/%s]", unidledAtStr, UnidledAtAnnotation, svc.Namespace, svc.Name)
         return false
     }
 
@@ -422,67 +434,51 @@ func IsOnGracePeriod(svc *corev1.Service) bool {
 ```go
 type unidlingController struct {
     eventQueue    chan sbdb.ControllerEvent  // Unbuffered channel
+    eventRecorder record.EventRecorder
+    // Map of load balancers to service namespace
     serviceVIPToName     map[ServiceVIPKey]types.NamespacedName
-    serviceVIPToNameLock sync.Mutex  // Protects serviceVIPToName map
+    serviceVIPToNameLock sync.Mutex
+    sbClient             libovsdbclient.Client
 }
 ```
 
-**Threadiness**: 1 worker (single goroutine processes event queue)
+**Threadiness**: one goroutine (`Run`) drains `eventQueue`. The libovsdb cache `AddFunc` and the
+start-up goroutine that replays already-present rows both send on the unbuffered channel, so they
+block until `Run` picks the event up.
 
 **VIP Cache Locking**:
 ```go
 // All cache operations are protected by mutex
-func (uc *unidlingController) AddServiceVIPToName(vip, protocol, namespace, name) {
+func (uc *unidlingController) AddServiceVIPToName(vip string, protocol corev1.Protocol, namespace, name string) {
     uc.serviceVIPToNameLock.Lock()
     defer uc.serviceVIPToNameLock.Unlock()
-    uc.serviceVIPToName[ServiceVIPKey{vip, protocol}] = NamespacedName{namespace, name}
+    uc.serviceVIPToName[ServiceVIPKey{vip, protocol}] = types.NamespacedName{Namespace: namespace, Name: name}
 }
 ```
 
-**Unidled-At Controller**: No explicit concurrency control (uses informer event handlers, processed serially by informer)
+**Unidled-At Controller**: No worker queue; the annotation patch is issued directly from the informer's update handler.
 
 ### Error Handling
 
-**ControllerEvent Processing Errors**:
-```go
-// Error deleting event from SBDB
-if err := uc.sbClient.Transact(ctx, deleteOps...); err != nil {
-    return err  // Event remains in SBDB, will be retried when controller restarts
-}
+**ControllerEvent Processing Errors**: every error returned by `handleLbEmptyBackendsEvent` is
+logged by `Run` with `klog.Error` and the event is dropped:
 
-// Service not found in cache
-if !ok {
-    return fmt.Errorf("can't find service for vip %s:%s", protocol, vip)
-    // Logged but event is already deleted from SBDB (best effort)
-}
+- building or committing the SB delete transaction fails;
+- the row has no `vip` key in `event_info`;
+- the VIP/protocol pair is not in the cache (`can't find service for vip <protocol>:<vip>`). At
+  this point the row has already been deleted from SBDB.
 
-// Event recording failure
-uc.eventRecorder.Eventf(&serviceRef, ...)
-// Event recorder handles errors internally, no explicit error handling needed
-```
+**Service Event Errors**: `onServiceDelete` unwraps `cache.DeletedFinalStateUnknown` tombstones and
+reports unexpected objects with `utilruntime.HandleError`.
 
-**Service Event Errors**:
-```go
-// Tombstone object
-if !ok {
-    utilruntime.HandleError(fmt.Errorf("couldn't get object from tombstone %#v", obj))
-    return
-}
-```
+**Annotation Update Errors**: `onServiceUpdate` of the unidled-at controller reports failures with
+`utilruntime.HandleError`. There is no requeue; the annotation is only attempted again if another
+update flips the presence of `*/idled-at`.
 
-**Annotation Update Errors**:
-```go
-// Annotation set/remove failure
-if err != nil {
-    utilruntime.HandleError(err)  // Logged, will retry on next service update
-    return
-}
-```
-
-**No Retry Mechanism**: Once a `ControllerEvent` is deleted from SBDB, it's gone. If subsequent steps fail (service lookup, event creation), the event is not retried. This is acceptable because:
-- Service lookup failure is rare (service deleted between event creation and processing)
-- Event creation failure is very rare (API server issue)
-- Missing a single unidling event is not critical (next traffic will trigger another event)
+**No Retry Mechanism**: the controller's own comment is "we only process events on unidling, there
+is no reconciliation". A failed event is not re-queued. If the SB delete failed, the row stays in
+the database and is picked up again only by the list done in `NewController` at the next start.
+Further traffic to the VIP makes OVN raise a new event.
 
 ---
 
@@ -500,38 +496,22 @@ type ServiceVIPKey struct {
 }
 
 type unidlingController struct {
+    // ...
     serviceVIPToName map[ServiceVIPKey]types.NamespacedName
-    // Example:
-    // {
+    // Example content:
     //   {"10.96.0.1:80", TCP}:    {Namespace: "default", Name: "web"},
     //   {"10.96.0.1:443", TCP}:   {Namespace: "default", Name: "web"},
     //   {"10.96.0.2:53", UDP}:    {Namespace: "kube-system", Name: "kube-dns"},
-    //   {"fd00::1:80", TCP}:      {Namespace: "default", Name: "web-ipv6"},
-    // }
+    //   {"[fd00::1]:80", TCP}:    {Namespace: "default", Name: "web-ipv6"},
 }
 ```
 
-**Population**:
-```go
-// On service add/update
-for _, ip := range service.Spec.ClusterIPs {  // ["10.96.0.1", "fd00::1"]
-    for _, port := range service.Spec.Ports {  // [{Port: 80, Protocol: TCP}, {Port: 443, Protocol: TCP}]
-        vip := JoinHostPortInt32(ip, port.Port)  // "10.96.0.1:80"
-        cache[ServiceVIPKey{vip, port.Protocol}] = NamespacedName{service.Namespace, service.Name}
-    }
-}
-```
+**Population**: `onServiceAdd` adds one entry per ClusterIP and service port
+(`util.JoinHostPortInt32(ip, svcPort.Port)` keyed with `svcPort.Protocol`), for services that have
+a ClusterIP set.
 
-**Lookup**:
-```go
-// On empty_lb_backends event
-vip := event.EventInfo["vip"]  // "10.96.0.1:80"
-protocol := parseProtocol(event.EventInfo["protocol"])  // TCP
-serviceName, ok := cache[ServiceVIPKey{vip, protocol}]
-if !ok {
-    return fmt.Errorf("service not found for VIP %s", vip)
-}
-```
+**Lookup**: `handleLbEmptyBackendsEvent` calls `GetServiceVIPToName(vip, protocol)` with the `vip`
+and mapped `protocol` of the event; a miss returns the error `can't find service for vip <protocol>:<vip>`.
 
 **Cache Invalidation**:
 - **Service Delete**: Remove all VIPs for service
@@ -557,15 +537,15 @@ sbClient.Cache().AddEventHandler(&libovsdbcache.EventHandlerFuncs{
 })
 ```
 
-**Initial Population** (on controller start):
+**Initial Population** (in `NewController`):
 ```go
-// Fetch existing events from SBDB
 var controllerEvents []sbdb.ControllerEvent
-ctx, cancel := context.WithTimeout(context.Background(), OVSDBTxnTimeout)
+ctx, cancel := context.WithTimeout(context.Background(), config.Default.OVSDBTxnTimeout)
 defer cancel()
 err := sbClient.List(ctx, &controllerEvents)
-
-// Process existing events asynchronously
+if err != nil {
+    return nil, err
+}
 go func() {
     for _, event := range controllerEvents {
         uc.eventQueue <- event
@@ -574,32 +554,15 @@ go func() {
 ```
 
 **Why Initial Population?**
-- libovsdb event handlers should be added before Monitor is set
-- Manually populate current events to avoid missing events during startup
-- May get duplicate events (event added before Monitor starts + from initial population)
-- Duplicates are harmless: extra NeedPods event logged but no side effects
+- The handler is registered after the SB monitor is already set up (see the `FIXME` in `NewController`), so rows that already exist would not trigger `AddFunc`
+- An event may therefore be queued twice; the second attempt fails to delete the row and only logs an error
+- The listed rows are not filtered by `event_type`; `empty_lb_backends` is the only type the SB schema model allows
 
-**Event Deletion**:
-```go
-// After processing, delete event from SBDB
-op := uc.sbClient.Where(&event).Delete()
-result := uc.sbClient.Transact(ctx, op...)
-// Event is removed from SBDB, won't be processed again
-```
+**Event Deletion**: the row is deleted as the first step of `handleLbEmptyBackendsEvent`, before
+the service lookup.
 
-**OVN SBDB Schema**:
-```
-Controller_Event {
-    _uuid:       <uuid>
-    event_type:  "empty_lb_backends"
-    event_info:  map<string, string> {
-        "vip":          "10.96.0.1:80"
-        "protocol":     "tcp"
-        "load_balancer": "Service_default/my-service_TCP_cluster"
-    }
-    seq_num:     <integer>
-}
-```
+**SB monitor**: `Controller_Event` is one of the SB tables the ovnkube-controller client monitors
+(`go-controller/pkg/libovsdb/libovsdb.go`, commented "used by unidling controller").
 
 **How Events Are Created**:
 1. Services Controller sets OVN Load_Balancer option `event=true` for idled services
@@ -611,7 +574,7 @@ Controller_Event {
 
 **Purpose**: Create Kubernetes Event with type `NeedPods` for the service, signaling external controllers to scale up the deployment.
 
-**Event Structure**:
+**Event Structure** (illustrative):
 ```yaml
 apiVersion: v1
 kind: Event
@@ -625,11 +588,11 @@ involvedObject:
   kind: Service
   namespace: default
   name: my-service
-  uid: "abc-123-def"
-firstTimestamp: "2026-04-17T12:00:00Z"
-lastTimestamp: "2026-04-17T12:00:05Z"
-count: 3
+source:
+  component: ovnk-controlplane
 ```
+
+The object reference carries only kind, namespace and name (no UID).
 
 **Event Creation**:
 ```go
@@ -643,14 +606,13 @@ uc.eventRecorder.Eventf(&serviceRef, corev1.EventTypeNormal, "NeedPods",
     "The service %s needs pods", serviceName.Name)
 ```
 
-**Event Recorder**: Uses Kubernetes `record.EventRecorder` interface
-- Automatically de-duplicates events (same reason + object within 10 minutes)
-- Increments `count` field instead of creating new event
-- Events auto-expire after 1 hour (Kubernetes default)
+**Event Recorder**: the `record.EventRecorder` passed in by the default network controller. It is
+built by `util.EventRecorder` with event source component `ovnk-controlplane`. Repeated identical
+events from the same process are aggregated by client-go (the `count` field is incremented).
 
 **Who Watches NeedPods Events?**
-- **OpenShift Unidling Controller**: Watches `NeedPods` events, scales Deployment/ReplicaSet from 0 to configured replicas
-- **Custom Controllers**: Any controller can watch `NeedPods` events to implement auto-scaling
+- **OpenShift Unidling Controller**: Watches `NeedPods` events and scales the idled workloads back up
+- **Custom Controllers**: Any controller can watch `NeedPods` events
 
 **Example Usage**:
 ```bash
@@ -660,9 +622,9 @@ kubectl get events --field-selector reason=NeedPods --watch
 # Check service events
 kubectl describe service my-service
 # Events:
-#   Type    Reason     Age   From                   Message
-#   ----    ------     ----  ----                   -------
-#   Normal  NeedPods   5s    ovnkube-controller     The service my-service needs pods
+#   Type    Reason     Age   From               Message
+#   ----    ------     ----  ----               -------
+#   Normal  NeedPods   5s    ovnk-controlplane  The service my-service needs pods
 ```
 
 ### 4. Idled-At Annotation Detection
@@ -677,10 +639,10 @@ metadata:
   name: my-service
   namespace: default
   annotations:
-    # OpenShift sets this when idling a service
+    # Any annotation key ending with /idled-at marks the service as idled.
+    # The e2e test uses k8s.ovn.org/idled-at; OpenShift uses its own prefix.
+    k8s.ovn.org/idled-at: "true"
     idling.alpha.openshift.io/idled-at: "2026-04-17T11:00:00Z"
-    # or any other annotation ending with /idled-at
-    custom.io/idled-at: "2026-04-17T11:00:00Z"
 ```
 
 **Detection Logic**:
@@ -702,35 +664,35 @@ func HasIdleAt(svc *corev1.Service) bool {
 ```
 
 **Why Suffix Matching?**
-- OpenShift uses `idling.alpha.openshift.io/idled-at`
-- Other controllers may use different prefixes
-- Allows flexibility for custom idling implementations
+- Only the `/idled-at` suffix is checked, so the prefix and the value are free
+- OpenShift uses `idling.alpha.openshift.io/idled-at`; the upstream e2e test uses `k8s.ovn.org/idled-at`
 
-**Integration with Services Controller**:
+**Integration with Services Controller** (`go-controller/pkg/ovn/controller/services/lb_config.go`):
 ```go
 func lbOpts(service *corev1.Service) LBOpts {
-    lbOptions := LBOpts{
-        Reject:       true,   // Default: reject connections to empty LB
-        EmptyLBEvents: false,  // Default: don't generate events
-    }
+    // ...
+    lbOptions.Reject = true          // Default: reject connections to empty LB
+    lbOptions.EmptyLBEvents = false  // Default: don't generate events
 
-    if config.Kubernetes.OVNEmptyLbEvents {  // Feature flag
+    if config.Kubernetes.OVNEmptyLbEvents {
         if unidling.HasIdleAt(service) {
-            lbOptions.Reject = false        // Don't reject, let traffic through
-            lbOptions.EmptyLBEvents = true  // Generate empty_lb_backends event
+            lbOptions.Reject = false
+            lbOptions.EmptyLBEvents = true
         }
 
         if unidling.IsOnGracePeriod(service) {
-            lbOptions.Reject = false        // Don't reject during grace period
-            lbOptions.EmptyLBEvents = true  // Keep generating events (OVN limitation)
+            lbOptions.Reject = false
+            // OVN does not support <no_backends> event=false reject=false
+            lbOptions.EmptyLBEvents = true
         }
     }
-
+    // ...
     return lbOptions
 }
 ```
 
-**OVN Load_Balancer Options**:
+**OVN Load_Balancer Options** (written by `buildLB` in `loadbalancer.go`; the name follows
+`Service_<namespace>/<name>_<protocol>_<scope>`):
 ```
 # Idled service (has idled-at annotation)
 Load_Balancer {
@@ -749,7 +711,7 @@ Load_Balancer {
     name: "Service_default/normal-service_TCP_cluster"
     vips: {"10.96.0.2:80": ""}  // Empty backends
     options: {
-        "reject":      "true",   // Reject connections (TCP RST)
+        "reject":      "true",   // Reject connections
         "event":       "false",  // No events
         "skip_snat":   "false",
         ...
@@ -772,99 +734,66 @@ metadata:
     # OpenShift removes idled-at when unidling
     # idling.alpha.openshift.io/idled-at: <removed>
 
-    # Unidled-at controller sets this
+    # Unidled-at controller (cluster manager) sets this
     k8s.ovn.org/unidled-at: "2026-04-17T12:00:00Z"
 ```
 
-**Grace Period Check**:
-```go
-const GracePeriodDuration = 30 * time.Second
-
-func IsOnGracePeriod(svc *corev1.Service) bool {
-    unidledAtStr := svc.Annotations["k8s.ovn.org/unidled-at"]
-    unidledAtTime, _ := time.Parse(time.RFC3339, unidledAtStr)
-
-    endOfGracePeriod := unidledAtTime.Add(GracePeriodDuration)
-    return time.Now().Before(endOfGracePeriod)
-    // Returns true if unidled less than 30 seconds ago
-}
-```
+**Grace Period Check**: `IsOnGracePeriod` (shown above) returns true while the current time is
+before the `*/unidled-at` timestamp plus `GracePeriodDuration` (30 seconds). An unparsable value is
+logged as a warning and treated as "not in grace period".
 
 **Grace Period Behavior**:
 ```
-T+0s:  Service unidled (idled-at removed)
-       → unidled-at controller sets k8s.ovn.org/unidled-at: "2026-04-17T12:00:00Z"
-       → Services controller sets LB options: reject=false, event=true
+Service unidled (idled-at removed)
+  → unidled-at controller sets k8s.ovn.org/unidled-at to the current time
+  → that service update makes the services controller re-sync the service;
+    lbOpts sees IsOnGracePeriod() == true → LB options reject=false, event=true
 
-T+5s:  Deployment scaled to 1 replica
-       → Pod starting, not yet Ready
-       → Traffic arrives: no backends yet
-       → LB generates empty_lb_backends event (because event=true)
-       → Unidling controller generates NeedPods event (again, harmless)
+Backends not Ready yet, traffic arrives
+  → not rejected; OVN raises empty_lb_backends (because event=true)
+  → unidling controller emits another NeedPods event
 
-T+15s: Pod becomes Ready, endpoint created
-       → LB now has backends
-       → No more empty_lb_backends events
+Backends become Ready
+  → LB has backends, traffic is load balanced, no more events
 
-T+30s: Grace period ends
-       → Services controller checks IsOnGracePeriod() → false
-       → LB options: reject=true, event=false (normal service)
-
-T+35s: Pod crashes, no backends again
-       → LB rejects connections (TCP RST)
-       → No empty_lb_backends events (service no longer idled)
+More than 30 seconds after unidled-at
+  → the next time the services controller syncs this service, lbOpts returns
+    reject=true, event=false
 ```
+
+`lbOpts` is only evaluated when the services controller syncs the service. Nothing schedules a
+re-sync when the 30 seconds elapse, so the load balancer keeps `reject=false, event=true` until the
+next sync of that service (for example an EndpointSlice or Service change).
 
 **Why Grace Period?**
 - Gives time for pods to start and become Ready after unidling
-- Prevents connection rejections during pod startup
-- Avoids race condition: service unidled but pods not ready yet
+- Prevents connection rejections during pod startup (the e2e spec `Should connect to an unidled backend at the first attempt` covers this)
 
-**OVN Limitation**:
-```go
-// OVN does not support: reject=false AND event=false
-// Bug: https://bugzilla.redhat.com/show_bug.cgi?id=2177173
-// Workaround: Set event=true during grace period even though we don't need events
-if IsOnGracePeriod(service) {
-    lbOptions.Reject = false
-    lbOptions.EmptyLBEvents = true  // Required by OVN, extra events harmless
-}
-```
+**OVN Limitation**: OVN does not support `reject=false` together with `event=false`
+(https://bugzilla.redhat.com/show_bug.cgi?id=2177173), so `lbOpts` sets `EmptyLBEvents = true`
+during the grace period even though the events are not needed.
 
 ### 6. Protocol Mapping
 
 **Purpose**: Convert between OVN protocol strings and Kubernetes protocol enums.
 
-**OVN to Kubernetes**:
+**OVN to Kubernetes** (in `handleLbEmptyBackendsEvent`):
 ```go
-proto := event.EventInfo["protocol"]  // "tcp", "udp", "sctp" (lowercase)
-
+proto := event.EventInfo["protocol"]
 var protocol corev1.Protocol
-switch proto {
-case "udp":
+if proto == "udp" {
     protocol = corev1.ProtocolUDP
-case "sctp":
+} else if proto == "sctp" {
     protocol = corev1.ProtocolSCTP
-default:  // "tcp" or empty
+} else {
     protocol = corev1.ProtocolTCP
 }
 ```
 
-**Kubernetes to OVN**:
-```go
-// Used when building VIP cache key
-vipKey := ServiceVIPKey{
-    vip:      "10.96.0.1:80",
-    protocol: service.Spec.Ports[0].Protocol,  // corev1.ProtocolTCP
-}
-```
+Anything other than `udp` or `sctp`, including a missing key, is treated as TCP.
 
 **Why Protocol Matters?**
-- Same IP:Port can have different services for TCP vs UDP
-- Example:
-  - `10.96.0.1:53` TCP → `kube-dns` (DNS queries)
-  - `10.96.0.1:53` UDP → `kube-dns` (DNS queries)
-- Cache must distinguish by protocol to avoid conflicts
+- The same IP:port can be exposed over more than one protocol (for example DNS on `10.96.0.10:53` TCP and UDP), so the cache key is the pair (VIP, protocol)
 
 ---
 
@@ -872,26 +801,30 @@ vipKey := ServiceVIPKey{
 
 ### Feature Flag
 
-**Enable OVN Empty LB Events**:
-```yaml
-# ovnkube-config ConfigMap
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: ovnkube-config
-  namespace: ovn-kubernetes
-data:
-  ovn-empty-lb-events: "true"  # Enable unidling feature
+**Enable OVN Empty LB Events**: the feature is controlled by one boolean option,
+`config.Kubernetes.OVNEmptyLbEvents`.
+
+```bash
+# CLI flag (both ovnkube-controller and ovnkube-cluster-manager need it)
+--ovn-empty-lb-events
 ```
+
+```ini
+# Config file
+[kubernetes]
+ovn-empty-lb-events=true
+```
+
+The upstream image entrypoint (`ovnkube.sh` under `dist/images/`) adds the flag when the
+`OVN_EMPTY_LB_EVENTS` environment variable is `true`; `contrib/kind.sh` exposes it as
+`-el | --ovn-empty-lb-events`.
 
 **Default**: `false` (feature disabled)
 
 **Impact When Disabled**:
-- Services with `idled-at` annotation still have `reject=true`
-- Connections to idled services are rejected (TCP RST)
-- No `empty_lb_backends` events generated
+- Neither the unidling controller nor the unidled-at controller is started
+- All service load balancers get `reject=true`, `event=false`, regardless of `idled-at` annotations
 - No `NeedPods` events generated
-- Unidling does not work
 
 ### Service Annotations
 
@@ -903,11 +836,8 @@ metadata:
   name: my-service
   namespace: default
   annotations:
-    # Standard OpenShift idling annotation
+    # Any annotation key ending with /idled-at works
     idling.alpha.openshift.io/idled-at: "2026-04-17T11:00:00Z"
-
-    # Alternative: any annotation ending with /idled-at works
-    custom.example.com/idled-at: "2026-04-17T11:00:00Z"
 ```
 
 **Unidled Annotation** (set by unidled-at controller):
@@ -1012,16 +942,14 @@ spec:
 
 **6. Grace Period**:
 ```
-T+0s:  unidled-at set, pods starting
-T+0-30s: Grace period active
-         - LB: reject=false, event=true
-         - Connections timeout (no backends yet)
-         - Extra NeedPods events may be generated (harmless)
-T+10s: Pods become Ready, endpoints created
-       - LB has backends now
-       - Connections succeed
-T+30s: Grace period ends
-       - LB: reject=true, event=false (back to normal)
+unidled-at set, pods starting
+  - LB: reject=false, event=true
+  - Connections are not rejected while there are no backends
+  - Extra NeedPods events may be generated
+Pods become Ready, endpoints created
+  - LB has backends now, connections succeed
+After 30 seconds
+  - the next sync of the service sets LB: reject=true, event=false
 ```
 
 ---
@@ -1032,102 +960,54 @@ T+30s: Grace period ends
 
 **File**: `go-controller/pkg/ovn/controller/unidling/unidle_test.go`
 
-**Test Coverage**:
-- Service VIP cache operations (add, update, delete)
-- Protocol mapping (TCP, UDP, SCTP)
-- ControllerEvent parsing
-- Service lookup by VIP
-- Annotation detection (HasIdleAt, getUnidleAt)
-- Grace period calculation (IsOnGracePeriod)
+The file holds one Ginkgo suite, `Unidling Controller`, registered by `TestUnidlingContoller`
+(the misspelling is in the code). It runs against the libovsdb test harness and has three specs:
 
-**Example Test**:
-```go
-func TestServiceVIPCache(t *testing.T) {
-    uc := &unidlingController{
-        serviceVIPToName: map[ServiceVIPKey]types.NamespacedName{},
-    }
+- `should fail creation when the SB client is not connected`: `NewController` returns an error
+  when the southbound client has no cache.
+- `should respond to a controller event`: a `Controller_Event` row in the southbound database
+  for an idled service produces a `NeedPods` Kubernetes event and the row is deleted.
+- `should update unidled-at annotation when unidling`: the `k8s.ovn.org/unidled-at` annotation is
+  written on the service with a timestamp no earlier than the start of the test.
 
-    // Add service VIP
-    uc.AddServiceVIPToName("10.96.0.1:80", corev1.ProtocolTCP, "default", "web")
-
-    // Lookup should succeed
-    name, ok := uc.GetServiceVIPToName("10.96.0.1:80", corev1.ProtocolTCP)
-    assert.True(t, ok)
-    assert.Equal(t, "default", name.Namespace)
-    assert.Equal(t, "web", name.Name)
-
-    // Different protocol should not match
-    _, ok = uc.GetServiceVIPToName("10.96.0.1:80", corev1.ProtocolUDP)
-    assert.False(t, ok)
-}
-```
+The service VIP cache (`AddServiceVIPToName`, `GetServiceVIPToName`, `DeleteServiceVIPToName`) has
+no dedicated unit test; it is exercised through the controller event spec.
 
 ### Integration Tests
 
-**Test Scenarios** (with OVSDB harness):
-
-1. **ControllerEvent to NeedPods**:
-   - Inject ControllerEvent into SBDB cache
-   - Verify: Event deleted from SBDB, NeedPods event created
-
-2. **Service VIP Cache Population**:
-   - Create service with ClusterIP
-   - Verify: VIP added to cache
-
-3. **Unidled-At Annotation**:
-   - Create service with idled-at annotation
-   - Remove idled-at annotation
-   - Verify: unidled-at annotation set with current timestamp
-
-4. **Grace Period**:
-   - Set unidled-at annotation
-   - Check IsOnGracePeriod immediately → true
-   - Wait 31 seconds
-   - Check IsOnGracePeriod → false
+There is no separate integration suite. The unit specs above run the controller against the
+libovsdb test harness (a real in-memory OVSDB server for the southbound schema).
 
 ### E2E Tests
 
-**File**: `test/e2e/unidling.go`
+**File**: `test/e2e/unidling.go` (`Describe("Unidling", feature.Unidle, ...)`). The suite needs a
+cluster deployed with `--ovn-empty-lb-events`. It simulates idling by annotating the service with
+`k8s.ovn.org/idled-at` and removing its backend pods.
 
-**Test Scenarios**:
+**Specs**:
 
-1. **Generate NeedPods for Idled Service**:
-   - Create service with `idled-at` annotation
-   - Create backend pod
-   - Delete backend pod (simulate idling)
-   - Send traffic to service
-   - Verify: `NeedPods` event generated
-
-2. **No NeedPods When Annotation Removed** (skipped due to OVN limitation):
-   - Create idled service
-   - Remove `idled-at` annotation
-   - Send traffic
-   - Verify: No new `NeedPods` events (grace period behavior)
-
-3. **No NeedPods When Has Backend**:
-   - Create idled service
-   - Add backend pod
-   - Send traffic
-   - Verify: Traffic succeeds, no `NeedPods` events
-
-4. **NeedPods When Backends Added Then Removed**:
-   - Create idled service
-   - Add backend pod
-   - Delete backend pod
-   - Send traffic
-   - Verify: New `NeedPods` event generated
+- Top level: `Should generate a NeedPods event for traffic destined to idled services` (annotated
+  service, backend created then deleted, traffic must not be refused and a `NeedPods` event must appear).
+- Context `With annotated service`:
+    - `Should generate a NeedPods event for traffic destined to idled services`
+    - `Should not generate a NeedPods event when removing the annotation` (skipped: not supported by
+      OVN, see https://bugzilla.redhat.com/show_bug.cgi?id=2177173)
+    - `Should not generate a NeedPods event when has backend`
+    - `Should generate a NeedPods event when backends were added and then removed`
+    - `Should connect to an unidled backend at the first attempt` (grace period)
+- Context `With non annotated service`:
+    - `Should not generate a NeedPods event for traffic destined to idled services`
+    - `Should generate a NeedPods event when adding the annotation`
+    - `Should not generate a NeedPods event when has backend`
+    - `Should not generate a NeedPods event when backends were added and then removed`
 
 **Running Tests**:
 ```bash
-# Unit tests
-make test GINKGO_FOCUS="Unidling"
-
-# E2E tests
-make test-e2e GINKGO_FOCUS="Unidling"
-
-# Specific scenario
-make test-e2e GINKGO_FOCUS="Should generate a NeedPods event for traffic destined to idled services"
+# Unit tests (from go-controller/)
+go test ./pkg/ovn/controller/unidling/...
 ```
+
+For e2e, see `docs/developer-guide/local_testing_guide.md`.
 
 ---
 
@@ -1135,57 +1015,38 @@ make test-e2e GINKGO_FOCUS="Should generate a NeedPods event for traffic destine
 
 ### Prometheus Metrics
 
-**Endpoint**: `http://ovnkube-node:9108/metrics`
-
-**Controller-Specific Metrics** (not currently exposed, potential additions):
-```
-# Number of cached service VIPs
-ovnkube_controller_unidling_cached_vips_total{zone="local"} 42
-
-# ControllerEvents processed
-ovnkube_controller_unidling_events_processed_total{zone="local"} 15
-
-# NeedPods events generated
-ovnkube_controller_unidling_needpods_events_generated_total{zone="local"} 12
-
-# Service cache misses (VIP not found)
-ovnkube_controller_unidling_cache_misses_total{zone="local"} 3
-```
-
-**General Metrics**:
-```
-# Controller running status
-ovnkube_controller_ready{controller="unidling"} 1
-```
+The unidling and unidled-at controllers do not register any Prometheus metrics of their own.
 
 ### Logging
 
 **Log Levels**:
-- **Info**: Controller lifecycle events
+- **Info**: Controller start-up
 - **V(5)**: NeedPods event generation
+- **Error**: any failure while handling a controller event
 
 **Key Log Messages**:
 ```go
-// Controller initialization
+// Start-up (default network controller, then NewController)
+klog.Infof("Starting unidling controllers")
 klog.Info("Registering OVN SB ControllerEvent handler")
-klog.Info("Populating Initial ControllerEvent events")
+klog.Info("Populating initial ControllerEvent events")
 klog.Info("Setting up event handlers for services")
 
 // Event processing
-klog.V(5).Infof("Sending a NeedPods event for service %s in namespace %s.", serviceName, serviceName.Namespace)
+klog.V(5).Infof("Sending a NeedPods event for service %s in namespace %s.", serviceName.Name, serviceName.Namespace)
 
 // Errors
 klog.Error(err)  // ControllerEvent processing error
-klog.Warningf("Bad value [%s] for [%s] annotation on service [%s/%s]", ...)
+klog.Warningf("Bad value [%s] for [%s] annotation on service [%s/%s]", unidledAtStr, UnidledAtAnnotation, svc.Namespace, svc.Name)
 ```
 
-**Structured Logging Example**:
+**Example**:
 ```bash
-# Follow unidling events
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller -v=5 | grep -i "needpods\|unidl"
+# Unidling controller (zone)
+kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep -i "needpods\|unidl\|can't find service for vip"
 
-# Check service cache updates
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep "service.*add\|service.*delete"
+# Unidled-at controller (cluster manager)
+kubectl logs -n ovn-kubernetes deployment/ovnkube-control-plane -c ovnkube-cluster-manager | grep -i "unidle-at"
 ```
 
 ### Events
@@ -1200,8 +1061,8 @@ InvolvedObject:
   kind: Service
   name: my-service
   namespace: default
-FirstTimestamp: 2026-04-17T12:00:00Z
-Count: 3
+Source:
+  component: ovnk-controlplane
 ```
 
 **Viewing Events**:
@@ -1215,23 +1076,30 @@ kubectl describe service my-service
 
 ### OVN Database Inspection
 
+In the upstream interconnect deployment the zone databases run in the `nb-ovsdb` and `sb-ovsdb`
+containers of the `ovnkube-node` pod. The `ovn-nbctl` / `ovn-sbctl` commands on this page are meant
+to be run there, for example
+`kubectl exec -n ovn-kubernetes ovnkube-node-xxxxx -c nb-ovsdb -- ovn-nbctl ...`.
+
 **Check Load Balancer Options**:
 ```bash
 # List load balancers with event option
-ovn-nbctl --db=tcp:127.0.0.1:6641 find Load_Balancer options:event=true
+ovn-nbctl find Load_Balancer options:event=true
 
-# Show load balancer details
-ovn-nbctl --db=tcp:127.0.0.1:6641 list Load_Balancer Service_default/my-service_TCP_cluster
+# Show one service load balancer (name is Service_<namespace>/<name>_<protocol>_<scope>)
+ovn-nbctl find Load_Balancer name="Service_default/my-service_TCP_cluster"
 ```
 
 **Check ControllerEvents** (OVN SBDB):
 ```bash
 # List all controller events
-ovn-sbctl --db=tcp:127.0.0.1:6642 list Controller_Event
+ovn-sbctl list Controller_Event
 
 # Show empty_lb_backends events
-ovn-sbctl --db=tcp:127.0.0.1:6642 find Controller_Event event_type=empty_lb_backends
+ovn-sbctl find Controller_Event event_type=empty_lb_backends
 ```
+
+Rows normally disappear immediately because the controller deletes them as it handles them.
 
 ---
 
@@ -1247,53 +1115,48 @@ ovn-sbctl --db=tcp:127.0.0.1:6642 find Controller_Event event_type=empty_lb_back
 
 **Diagnosis**:
 ```bash
-# Check feature flag
-kubectl get configmap ovnkube-config -n ovn-kubernetes -o yaml | grep ovn-empty-lb-events
-# Expected: ovn-empty-lb-events: "true"
+# Check the flag on the zone controller and on cluster manager
+kubectl get pod -n ovn-kubernetes ovnkube-node-xxxxx -o yaml | grep -A1 OVN_EMPTY_LB_EVENTS
+kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep "Starting unidling controllers"
 
 # Check service annotation
 kubectl get service my-service -o jsonpath='{.metadata.annotations}' | jq
 # Expected: annotation ending with "/idled-at"
 
 # Check load balancer options
-ovn-nbctl --db=tcp:127.0.0.1:6641 find Load_Balancer name~my-service
+ovn-nbctl find Load_Balancer name="Service_default/my-service_TCP_cluster"
 # Expected: options: {"event": "true", "reject": "false"}
 
 # Check for controller events in SBDB
-ovn-sbctl --db=tcp:127.0.0.1:6642 list Controller_Event
-# Expected: event_type: "empty_lb_backends"
+ovn-sbctl list Controller_Event
+# Rows that stay here are not being consumed
 
-# Check unidling controller logs
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller -v=5 | grep -i needpods
+# Check unidling controller logs (the NeedPods line is logged at verbosity 5)
+kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep -i "needpods\|can't find service for vip"
 ```
 
 **Root Cause**:
-- Feature flag `ovn-empty-lb-events` not set to `true`
-- Service annotation doesn't end with `/idled-at`
-- Load balancer has `event=false` (Services Controller not detecting idled-at)
-- ControllerEvent created but not processed (controller not running)
+- `--ovn-empty-lb-events` not set on ovnkube-controller (controller not started, load balancers keep `reject=true`)
+- Service annotation key doesn't end with `/idled-at`
+- Service still has endpoints (events are only raised for a VIP with no backends)
+- VIP/protocol of the event not found in the service cache (error logged)
 
 **Resolution**:
 ```bash
-# Enable feature flag
-kubectl patch configmap ovnkube-config -n ovn-kubernetes --type=merge -p '
-data:
-  ovn-empty-lb-events: "true"'
-
-# Restart ovnkube-controller pods to pick up config
-kubectl delete pods -n ovn-kubernetes -l app=ovnkube-node
+# Enable the feature: start ovnkube-controller and ovnkube-cluster-manager with
+# --ovn-empty-lb-events (OVN_EMPTY_LB_EVENTS=true with the upstream images), then
+# restart the pods
 
 # Verify annotation format
-kubectl annotate service my-service idling.alpha.openshift.io/idled-at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+kubectl annotate service my-service k8s.ovn.org/idled-at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-# Force traffic to service to trigger event
+# Send traffic to the service to trigger an event
 kubectl run -it --rm debug --image=nicolaka/netshoot -- curl http://my-service:80
 ```
 
 **Prevention**:
-- Set feature flag in initial deployment
-- Use standard OpenShift idling annotations
-- Verify load balancer options after service creation
+- Set the flag in the initial deployment
+- Verify load balancer options after annotating the service
 
 ### Scenario 2: NeedPods Events Generated But Service Not Unidled
 
@@ -1357,48 +1220,28 @@ oc logs -n openshift-controller-manager deployment/controller-manager | grep -i 
 kubectl get service my-service
 # Expected: Service exists with ClusterIP
 
-# Check controller logs for cache operations
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep "VIP\|cache"
+# Check controller logs for the lookup error
+kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep "can't find service for vip"
 
-# Check if service was created before controller started
-kubectl get service my-service -o jsonpath='{.metadata.creationTimestamp}'
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | head -1
-# Compare timestamps
-
-# Check ControllerEvent VIP format
-ovn-sbctl --db=tcp:127.0.0.1:6642 list Controller_Event
-# Expected event_info: {"vip": "10.96.0.1:80", "protocol": "tcp"}
-
-# Check service ClusterIP and port
-kubectl get service my-service -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}'
-# Should match VIP in ControllerEvent
+# Check service ClusterIP, port and protocol
+kubectl get service my-service -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}/{.spec.ports[0].protocol}'
+# Should match the <protocol>:<vip> printed in the error
 ```
 
+The `Controller_Event` row itself is already gone at this point: it is deleted before the lookup.
+
 **Root Cause**:
-- Service created before unidling controller started (cache not populated)
-- Service deleted between ControllerEvent creation and processing
-- VIP format mismatch (IPv6 with brackets vs without)
-- Protocol mismatch (service has TCP, event has UDP)
+- Service deleted (or its ClusterIP/ports changed) between ControllerEvent creation and processing
+- The event's VIP is not a ClusterIP VIP. The cache only holds `ClusterIP:port` entries, so an event raised for another VIP of the service (for example a NodePort or external IP VIP) is not resolved
 
 **Resolution**:
 ```bash
-# Force service update to repopulate cache
-kubectl annotate service my-service force-update="$(date +%s)" --overwrite
-
-# Restart unidling controller to repopulate cache
-kubectl delete pod -n ovn-kubernetes ovnkube-node-xxxxx
-
-# Wait for cache population
-sleep 5
-
-# Retry traffic to generate new ControllerEvent
+# Retry traffic to the ClusterIP to generate a new ControllerEvent
 kubectl run -it --rm debug --image=nicolaka/netshoot -- curl http://my-service:80
 ```
 
 **Prevention**:
-- Initial population logic handles services created before controller start
-- Ensure controller starts before services are created (deployment order)
-- Monitor cache miss metrics
+- Services that exist before the controller starts are added to the cache when the Service informer handler is registered
 
 ### Scenario 4: Grace Period Not Working
 
@@ -1419,35 +1262,33 @@ echo "Unidled at: $unidled_at"
 echo "Current time: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # Check load balancer options
-ovn-nbctl --db=tcp:127.0.0.1:6641 find Load_Balancer name~my-service
+ovn-nbctl find Load_Balancer name="Service_default/my-service_TCP_cluster"
 # Expected during grace period: options: {"event": "true", "reject": "false"}
 
-# Check controller logs
-kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep -i "grace\|unidl"
+# Check cluster manager logs for annotation errors
+kubectl logs -n ovn-kubernetes deployment/ovnkube-control-plane -c ovnkube-cluster-manager | grep -i "unidle-at"
+
+# Check ovnkube-controller logs for a bad annotation value
+kubectl logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovnkube-controller | grep "Bad value"
 ```
 
 **Root Cause**:
-- `unidled-at` annotation not set (unidled-at controller not running)
-- `unidled-at` annotation has wrong format (parsing fails)
-- Services Controller not checking `IsOnGracePeriod()`
-- Grace period already expired (>30 seconds since unidling)
+- `unidled-at` annotation not set: `--ovn-empty-lb-events` missing on ovnkube-cluster-manager, or the annotation patch failed
+- `unidled-at` annotation is not RFC3339 (parsing fails, warning logged)
+- Grace period already expired (>30 seconds since unidling) and the service was synced again
 
 **Resolution**:
 ```bash
-# Manually set unidled-at annotation
+# Manually set unidled-at annotation (the service update triggers a services controller sync)
 kubectl annotate service my-service k8s.ovn.org/unidled-at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" --overwrite
 
-# Force services controller to reconcile
-kubectl annotate service my-service force-reconcile="$(date +%s)" --overwrite
-
 # Verify load balancer options updated
-ovn-nbctl --db=tcp:127.0.0.1:6641 find Load_Balancer name~my-service | grep options
+ovn-nbctl find Load_Balancer name="Service_default/my-service_TCP_cluster" | grep options
 ```
 
 **Prevention**:
-- Ensure both unidling and unidled-at controllers are running
+- Pass `--ovn-empty-lb-events` to both ovnkube-controller and ovnkube-cluster-manager
 - Verify annotation format matches RFC3339
-- Monitor grace period expirations
 
 ### Scenario 5: Duplicate NeedPods Events
 
@@ -1467,129 +1308,35 @@ kubectl get endpoints my-service
 # Expected: Endpoints exist (pods Ready)
 
 # Check load balancer backends
-ovn-nbctl --db=tcp:127.0.0.1:6641 find Load_Balancer name~my-service
+ovn-nbctl find Load_Balancer name="Service_default/my-service_TCP_cluster"
 # Expected: vips: {"10.96.0.1:80": "10.244.1.5:8080,10.244.2.3:8080"}
 
 # Check for remaining ControllerEvents in SBDB
-ovn-sbctl --db=tcp:127.0.0.1:6642 find Controller_Event event_type=empty_lb_backends
+ovn-sbctl find Controller_Event event_type=empty_lb_backends
 ```
 
 **Root Cause**:
-- Grace period active: service still has `event=true` even with backends
-- Endpoints not yet synced to load balancer (lag between endpoint creation and LB update)
-- Multiple ControllerEvents created before first event processed
-- OVN limitation: `event=true` continues generating events until option changed
+- Grace period: the load balancer keeps `event=true` after unidling, so traffic arriving before the backends are programmed still raises events
+- Several `Controller_Event` rows raised before the workload was scaled up (each handled row produces one `NeedPods` event)
+- Traffic hitting the VIP in several zones: each zone's controller emits its own event
 
-**Resolution**:
-```bash
-# Check if in grace period
-unidled_at=$(kubectl get service my-service -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/unidled-at}')
-echo "Unidled at: $unidled_at (grace period: 30 seconds)"
-
-# Wait for grace period to expire
-sleep 35
-
-# Wait for endpoints to sync
-kubectl wait --for=condition=Ready pod -l app=my-app --timeout=60s
-
-# Verify load balancer has backends and event=false
-ovn-nbctl --db=tcp:127.0.0.1:6641 find Load_Balancer name~my-service
-```
+**Resolution**: none needed; once the load balancer has backends OVN stops raising events.
 
 **Prevention**:
-- Accept duplicate events as normal during grace period
-- Event recorder de-duplicates automatically (increments count)
+- Accept duplicate events as normal
 - External controllers should be idempotent (handle duplicate NeedPods events)
 
 ---
 
 ## Performance
 
-### Resource Requirements
+No benchmark or scale data for this controller exists in the repository. What the code shows:
 
-**CPU**:
-- **Baseline**: 1-5m (idle, no events)
-- **Event Processing**: 1-2m per event
-- **Service Cache Update**: <1m per service
-
-**Memory**:
-- **Baseline**: 10-20 MB
-- **VIP Cache**: ~100 bytes per service port
-- **Event Queue**: Unbuffered channel (minimal overhead)
-
-**SBDB Transaction Load**:
-- **Event Deletion**: 1 transaction per event (after processing)
-
-### Latency
-
-**End-to-End Unidling Latency**:
-```
-Client sends traffic
-  ↓
-OVN detects empty backends (immediate)
-  ↓
-OVN creates ControllerEvent in SBDB (~10ms)
-  ↓
-libovsdb cache event handler triggers (~50ms)
-  ↓
-Event added to queue (immediate)
-  ↓
-Unidling controller processes event (~5ms)
-  - SBDB transaction to delete event (~10ms)
-  - VIP cache lookup (<1ms)
-  - Kubernetes Event creation (~50ms)
-  ↓
-External controller sees NeedPods event (~100ms)
-  ↓
-External controller scales deployment (~200ms)
-  ↓
-Pods scheduled and started (~5-30 seconds)
-  ↓
-Endpoints created and synced to LB (~2-5 seconds)
-  ↓
-Traffic succeeds
-
-Total: ~7-35 seconds (dominated by pod startup)
-```
-
-**Event Processing Latency**:
-```
-ControllerEvent created in SBDB
-  ↓ ~50ms (libovsdb cache sync)
-Event added to queue
-  ↓ immediate (unbuffered channel)
-Event processed
-  ↓ ~65ms (SBDB delete + K8s event create)
-NeedPods event visible
-
-Total: ~115ms
-```
-
-### Throughput
-
-**Event Processing Throughput**:
-- **Events per second**: ~10-20 (single worker)
-- **Typical load**: <1 event per minute (idling is rare)
-
-**VIP Cache Operations**:
-- **Updates per second**: ~100-200 (service add/update/delete)
-- **Typical load**: 1-5 per minute (service churn)
-
-### Scalability
-
-**Limits**:
-- **Max services**: No hard limit (cache scales linearly with services)
-- **Max VIPs per service**: No limit (dual-stack + multiple ports = multiple VIPs)
-- **Max concurrent events**: No limit (queue unbuffered, but processed serially)
-
-**Scaling Factors**:
-
-| Factor | Impact | Mitigation |
-|--------|--------|------------|
-| Number of services | Linear (VIP cache size) | Minimal memory footprint per service |
-| Number of idled services | Linear (event rate) | Events are rare (only on first traffic) |
-| Number of ports per service | Linear (VIPs per service) | Cache lookup is O(1) hash map |
-| Event processing failures | None (events deleted before processing) | Best-effort, no retry |
+- Events are handled serially by one goroutine reading an unbuffered channel.
+- Each handled event costs one SB transaction (the row delete), one map lookup under a mutex and
+  one Kubernetes event.
+- The VIP cache holds one entry per (ClusterIP, port, protocol) of every ClusterIP service; lookups
+  are map lookups.
 
 ---
 
@@ -1616,32 +1363,14 @@ Zone 2:
 
 ### SBDB Operations
 
-**ControllerEvent Monitoring** (zone-local):
-```go
-// Each zone's controller monitors its own SBDB
-sbClient.Cache().AddEventHandler(&EventHandlerFuncs{
-    AddFunc: func(_ string, m model.Model) {
-        if event, ok := m.(*sbdb.ControllerEvent); ok {
-            // Only events from local SBDB
-            uc.eventQueue <- *event
-        }
-    },
-})
-```
-
-**Event Deletion** (zone-local):
-```go
-// Delete event from local SBDB only
-op := uc.sbClient.Where(&event).Delete()
-uc.sbClient.Transact(ctx, op...)
-// Event deleted from zone's SBDB, other zones unaffected
-```
+Both the cache handler and the row delete use the `sbClient` passed to `NewController`, which is
+the ovnkube-controller's connection to its own zone's southbound database. Events of other zones
+are never seen.
 
 **Why Zone-Local Events?**
-- Load balancers are distributed (exist in all zones)
-- Traffic can arrive at any zone
-- Each zone generates events independently based on local traffic
-- NeedPods events are cluster-scoped (visible to all zones)
+- Service load balancers are programmed in every zone
+- OVN raises the event in the zone where the traffic hit the empty load balancer
+- The resulting `NeedPods` Kubernetes event is created in the service's namespace through the API server
 
 ### Multi-Zone Behavior
 
@@ -1650,32 +1379,21 @@ uc.sbClient.Transact(ctx, op...)
 ```
 Zone 1:
   Client pod sends traffic to service VIP
-  ↓
-  OVN LB in zone 1 has no backends
-  ↓
-  Zone 1 SBDB: ControllerEvent created
-  ↓
-  Zone 1 unidling controller: NeedPods event created
+  → OVN LB in zone 1 has no backends
+  → Zone 1 SBDB: Controller_Event created
+  → Zone 1 unidling controller: NeedPods event emitted
 
 Zone 2 (simultaneously):
   Client pod sends traffic to same service VIP
-  ↓
-  OVN LB in zone 2 has no backends
-  ↓
-  Zone 2 SBDB: ControllerEvent created
-  ↓
-  Zone 2 unidling controller: NeedPods event created
+  → OVN LB in zone 2 has no backends
+  → Zone 2 SBDB: Controller_Event created
+  → Zone 2 unidling controller: NeedPods event emitted
 
 Result:
-  2 NeedPods events created (one per zone)
-  Kubernetes Event de-duplication: count=2
-  External controller sees 1 event with count=2
+  Each zone's ovnkube-controller emits its own NeedPods event for the service
 ```
 
-**Why Multiple Events Are Acceptable**:
-- Event recorder de-duplicates by reason + object + 10-minute window
-- External controller should be idempotent (scaling 0→1 twice = 1 replica)
-- Multiple zones ensure high availability (if one zone's controller fails, other zone can still unidle)
+Consumers of `NeedPods` should therefore be idempotent.
 
 ---
 
@@ -1737,7 +1455,7 @@ func (uc *unidlingController) handleLbEmptyBackendsEvent(event sbdb.ControllerEv
 ```
 - **Purpose**: Process single ControllerEvent
 - **Steps**: Delete event from SBDB, lookup service, generate NeedPods event
-- **Returns**: Error if processing fails (logged, event already deleted)
+- **Returns**: Error if processing fails (logged by `Run`, not retried)
 
 **HasIdleAt** (exported, used by Services Controller):
 ```go
@@ -1777,7 +1495,7 @@ k8s.ovn.org/unidled-at: "2026-04-17T12:00:00Z"
 
 ### Kubernetes Event
 
-**NeedPods Event**:
+**NeedPods Event** (illustrative):
 ```yaml
 apiVersion: v1
 kind: Event
@@ -1791,13 +1509,8 @@ involvedObject:
   kind: Service
   namespace: default
   name: my-service
-  uid: "abc-123-def"
-  apiVersion: v1
-firstTimestamp: "2026-04-17T12:00:00Z"
-lastTimestamp: "2026-04-17T12:00:05Z"
-count: 3
 source:
-  component: ovnkube-controller
+  component: ovnk-controlplane
 ```
 
 ### OVN Southbound ControllerEvent
@@ -1810,7 +1523,7 @@ Controller_Event {
     event_info:  map {
         "vip":          "10.96.0.1:80"
         "protocol":     "tcp"
-        "load_balancer": "Service_default/my-service_TCP_cluster"
+        "load_balancer": "<Load_Balancer UUID>"
     }
     seq_num:     42
     chassis:     [] or [<chassis-uuid>]
@@ -1823,8 +1536,9 @@ Controller_Event {
 
 ### Related Controllers
 
-- **Services Controller** (Tier 2): Configures OVN Load_Balancer with `event=true` option for idled services
-- **Default Network Controller** (Tier 2): Creates cluster router where load balancers attach
+- **Services Controller**: Configures OVN Load_Balancer with `event=true`, `reject=false` for idled services
+- **Default Network Controller**: Starts the unidling controller when `--ovn-empty-lb-events` is set
+- **Cluster Manager**: Hosts the unidled-at annotation controller
 
 ### Architecture Documents
 
@@ -1852,3 +1566,5 @@ Controller_Event {
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-17 | Documentation Team | Initial Unidling Controller documentation |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

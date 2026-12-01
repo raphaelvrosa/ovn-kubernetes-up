@@ -250,7 +250,7 @@ This library provides ready-to-use examples for all OVN-Kubernetes Custom Resour
 
 - [**Low-Latency Networking**](by-scenario/edge-computing/low-latency-networking.yaml) - NoOverlay transport with comprehensive QoS for edge workloads
 
-**Features Used**: UserDefinedNetwork (NoOverlay), NetworkQoS, EgressIP, RouteAdvertisements
+**Features Used**: ClusterUserDefinedNetwork (NoOverlay), NetworkQoS, EgressIP, RouteAdvertisements
 
 **Use Case**: Edge cluster for real-time processing (IoT, video analytics, industrial automation)
 

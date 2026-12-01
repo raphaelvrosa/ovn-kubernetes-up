@@ -90,7 +90,7 @@ spec:
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
-  name: tenant-a-firewall
+  name: default  # EgressFirewall must be named "default" (one per namespace)
   namespace: finance
 spec:
   egress:
@@ -112,7 +112,7 @@ spec:
 apiVersion: k8s.ovn.org/v1
 kind: EgressQoS
 metadata:
-  name: tenant-a-qos
+  name: default  # EgressQoS must be named "default" (one per namespace)
   namespace: finance
 spec:
   egress:

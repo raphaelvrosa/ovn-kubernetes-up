@@ -518,3 +518,5 @@ ovn-nbctl get logical_switch tenant-a-network_switch load_balancer_group
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-05-05 | Documentation Team | Layer2 UDN traffic flow documentation |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

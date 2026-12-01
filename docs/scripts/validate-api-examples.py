@@ -10,7 +10,7 @@ Validates YAML/JSON examples in API reference documentation:
 - Example completeness
 
 Usage:
-    ./validate-api-examples.py [file_or_directory]
+    ./validate-api-examples.py [file_or_directory ...]
     ./validate-api-examples.py --all                # Validate all API docs
     ./validate-api-examples.py --crd-dir <path>     # Specify CRD directory
     ./validate-api-examples.py --format json        # Output JSON format
@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Dict, Optional, Set, Any
 import yaml
+
+from crd_schema import schema_for, served_versions, validate_object
 
 
 @dataclass
@@ -60,6 +62,7 @@ class ValidationResult:
     warnings: List[ValidationIssue] = field(default_factory=list)
     files_checked: int = 0
     examples_checked: int = 0
+    objects_checked: int = 0  # objects compared with a CRD schema
     examples_with_issues: int = 0
 
     def add_error(self, issue_type: str, message: str, file: str,
@@ -125,8 +128,9 @@ class APIExampleValidator:
                     crd = yaml.safe_load(f)
                     if crd and isinstance(crd, dict):
                         kind = crd.get('spec', {}).get('names', {}).get('kind')
-                        if kind:
-                            self.crds[kind] = crd
+                        group = crd.get('spec', {}).get('group')
+                        if crd.get('kind') == 'CustomResourceDefinition' and kind and group:
+                            self.crds[f"{group}/{kind}"] = crd
             except Exception as e:
                 print(f"Warning: Could not load CRD from {crd_file}: {e}", file=sys.stderr)
 
@@ -135,7 +139,7 @@ class APIExampleValidator:
         if self.should_ignore(file_path):
             return
 
-        if not file_path.suffix == '.md':
+        if file_path.suffix not in ('.md', '.yaml', '.yml'):
             return
 
         self.result.files_checked += 1
@@ -149,8 +153,11 @@ class APIExampleValidator:
             self.result.add_error('file-read', f"Cannot read file: {e}", file_str)
             return
 
-        # Extract and validate code blocks
-        self.extract_and_validate_examples(file_str, lines)
+        if file_path.suffix == '.md':
+            # Extract and validate code blocks
+            self.extract_and_validate_examples(file_str, lines)
+        else:
+            self.validate_example(file_str, 1, 'yaml', content)
 
     def extract_and_validate_examples(self, file: str, lines: List[str]) -> None:
         """Extract and validate YAML/JSON code blocks"""
@@ -189,12 +196,12 @@ class APIExampleValidator:
         """Validate a single YAML/JSON example"""
         self.result.examples_checked += 1
 
-        # Try to parse as YAML/JSON
+        # Try to parse as YAML/JSON; a YAML example may hold several documents
         try:
             if lang in self.YAML_LANGUAGES:
-                data = yaml.safe_load(content)
+                documents = list(yaml.safe_load_all(content))
             else:  # JSON
-                data = json.loads(content)
+                documents = [json.loads(content)]
         except yaml.YAMLError as e:
             self.result.add_error('syntax', f"Invalid YAML syntax: {e}", file, line)
             self.result.examples_with_issues += 1
@@ -208,25 +215,23 @@ class APIExampleValidator:
             self.result.examples_with_issues += 1
             return
 
-        if not isinstance(data, dict):
-            # Not a Kubernetes resource (might be a list or other structure)
-            return
-
-        # Skip non-Kubernetes YAML (configuration snippets)
-        # If it doesn't have apiVersion or kind, it's likely a config snippet, not a K8s resource
-        if 'apiVersion' not in data and 'kind' not in data:
-            # This is a configuration snippet, not a Kubernetes resource - skip validation
-            return
-
         issues_before = self.result.error_count() + self.result.warning_count()
 
-        # Validate Kubernetes structure
-        self.validate_k8s_structure(file, line, data)
+        for data in documents:
+            # Skip lists, scalars and configuration snippets that are not Kubernetes resources
+            if not isinstance(data, dict) or ('apiVersion' not in data and 'kind' not in data):
+                continue
 
-        # Validate against CRD if available
-        kind = data.get('kind')
-        if kind and isinstance(kind, str) and kind in self.crds:
-            self.validate_against_crd(file, line, data, self.crds[kind])
+            # Validate Kubernetes structure
+            self.validate_k8s_structure(file, line, data)
+
+            # Validate against CRD if available
+            kind = data.get('kind')
+            api_version = data.get('apiVersion')
+            if isinstance(kind, str) and isinstance(api_version, str) and '/' in api_version:
+                crd = self.crds.get(f"{api_version.split('/', 1)[0]}/{kind}")
+                if crd:
+                    self.validate_against_crd(file, line, data, crd)
 
         issues_after = self.result.error_count() + self.result.warning_count()
         if issues_after > issues_before:
@@ -283,34 +288,24 @@ class APIExampleValidator:
         """Validate resource against CRD schema"""
         example_name = f"{data.get('kind', 'unknown')}/{data.get('metadata', {}).get('name', 'unnamed')}"
 
-        # Extract schema from CRD
-        try:
-            schema = crd.get('spec', {}).get('versions', [{}])[0].get('schema', {}).get('openAPIV3Schema', {})
-        except (KeyError, IndexError):
-            # No schema available
-            return
-
+        schema = schema_for(crd, data['apiVersion'])
         if not schema:
+            self.result.add_error('schema',
+                                  f"apiVersion {data['apiVersion']} is not a version of this CRD "
+                                  f"(served: {', '.join(served_versions(crd))})",
+                                  file, line, example_name)
             return
 
-        # Basic schema validation (simplified - full validation would be complex)
-        spec_schema = schema.get('properties', {}).get('spec', {})
-        if 'spec' in data and spec_schema:
-            spec_required = spec_schema.get('required', [])
-            spec_data = data['spec']
-
-            if isinstance(spec_data, dict):
-                for required_field in spec_required:
-                    if required_field not in spec_data:
-                        self.result.add_error('required-field',
-                                            f"Missing required spec field: {required_field}",
-                                            file, line, example_name)
+        self.result.objects_checked += 1
+        for message in validate_object(data, schema):
+            self.result.add_error('schema', message, file, line, example_name)
 
     def validate_directory(self, directory: Path) -> None:
         """Recursively validate all markdown files in directory"""
-        for item in directory.rglob('*.md'):
-            if item.is_file():
-                self.validate_file(item)
+        for pattern in ('*.md', '*.yaml', '*.yml'):
+            for item in sorted(directory.rglob(pattern)):
+                if item.is_file():
+                    self.validate_file(item)
 
     def print_results(self, output_format: str = 'text') -> None:
         """Print validation results"""
@@ -327,6 +322,7 @@ class APIExampleValidator:
 
         print(f"Files checked: {self.result.files_checked}")
         print(f"Examples checked: {self.result.examples_checked}")
+        print(f"Objects checked against a CRD schema: {self.result.objects_checked}")
         print(f"Examples with issues: {self.result.examples_with_issues}")
         print(f"CRDs loaded: {len(self.crds)}")
         print()
@@ -370,6 +366,7 @@ class APIExampleValidator:
             'summary': {
                 'files_checked': self.result.files_checked,
                 'examples_checked': self.result.examples_checked,
+                'objects_checked': self.result.objects_checked,
                 'examples_with_issues': self.result.examples_with_issues,
                 'crds_loaded': len(self.crds),
                 'error_count': self.result.error_count(),
@@ -387,42 +384,42 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__
     )
-    parser.add_argument('path', nargs='?', default='docs/api-reference',
-                       help='File or directory to validate (default: docs/api-reference/)')
+    parser.add_argument('paths', nargs='*', default=['docs/api-reference', 'docs/examples'],
+                       help='Files or directories to validate '
+                            '(default: docs/api-reference/ and docs/examples/)')
     parser.add_argument('--all', action='store_true',
                        help='Validate all documentation in docs/')
     parser.add_argument('--crd-dir', type=str,
-                       help='Directory containing CRD YAML files')
+                       help='Directory containing CRD YAML files '
+                            '(default: helm/ovn-kubernetes/crds)')
     parser.add_argument('--format', choices=['text', 'json'], default='text',
                        help='Output format (default: text)')
 
     args = parser.parse_args()
 
-    # Determine path to validate
-    if args.all:
-        validate_path = Path('docs')
-    else:
-        validate_path = Path(args.path)
+    # Reason: resolving against the script location lets the validator run from any directory.
+    repo_root = Path(__file__).resolve().parent.parent.parent
 
-    if not validate_path.exists():
-        print(f"Error: Path does not exist: {validate_path}", file=sys.stderr)
+    validate_paths = [Path('docs')] if args.all else [Path(p) for p in args.paths]
+    for validate_path in validate_paths:
+        if not validate_path.exists():
+            print(f"Error: Path does not exist: {validate_path}", file=sys.stderr)
+            sys.exit(1)
+
+    # The Helm chart carries the generated CRDs for every k8s.ovn.org kind.
+    crd_dir = Path(args.crd_dir) if args.crd_dir else repo_root / 'helm' / 'ovn-kubernetes' / 'crds'
+    if not crd_dir.exists():
+        print(f"Error: CRD directory does not exist: {crd_dir}", file=sys.stderr)
         sys.exit(1)
-
-    # Determine CRD directory
-    crd_dir = None
-    if args.crd_dir:
-        crd_dir = Path(args.crd_dir)
-        if not crd_dir.exists():
-            print(f"Warning: CRD directory does not exist: {crd_dir}", file=sys.stderr)
-            crd_dir = None
 
     # Create validator and run
     validator = APIExampleValidator(crd_dir=crd_dir)
 
-    if validate_path.is_file():
-        validator.validate_file(validate_path)
-    else:
-        validator.validate_directory(validate_path)
+    for validate_path in validate_paths:
+        if validate_path.is_file():
+            validator.validate_file(validate_path)
+        else:
+            validator.validate_directory(validate_path)
 
     # Print results
     validator.print_results(args.format)

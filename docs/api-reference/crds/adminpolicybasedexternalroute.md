@@ -87,7 +87,7 @@ Defines gateway options.
 
 ```go
 type ExternalNextHops struct {
-    // Static gateway IPs (optional)
+    // Static gateway IPs (optional, max 1000 items)
     StaticHops []*StaticHop `json:"static,omitempty"`
 
     // Dynamic gateway pods (optional)
@@ -95,7 +95,7 @@ type ExternalNextHops struct {
 }
 ```
 
-**Validation**: Must have at least one `StaticHops` or `DynamicHops` entry.
+**Validation**: `nextHops` must set at least one of `static` or `dynamic` (`MinProperties=1`). `static` accepts at most 1000 entries; this is an API bound, not a guarantee of dataplane capacity.
 
 ### StaticHop
 
@@ -104,7 +104,7 @@ Fixed IP address as gateway.
 ```go
 type StaticHop struct {
     // Gateway IP address (IPv4 or IPv6)
-    // Required: yes
+    // Required: yes (max length 45, must be a valid IP)
     IP string `json:"ip"`
 
     // Enable BFD health checking (default: false)
@@ -116,7 +116,7 @@ type StaticHop struct {
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `ip` | `string` | Yes | External gateway IP address. Can be IPv4 (e.g., `192.168.1.1`) or IPv6 (e.g., `fd00::1`). |
+| `ip` | `string` | Yes | External gateway IP address. Can be IPv4 (e.g., `192.168.1.1`) or IPv6 (e.g., `fd00::1`). Max length 45; malformed values are rejected at admission (`must be a valid IP address`). |
 | `bfdEnabled` | `bool` | No | Enable Bidirectional Forwarding Detection for gateway health monitoring. Default: `false`. |
 
 ### DynamicHop
@@ -133,7 +133,7 @@ type DynamicHop struct {
     // Required: yes
     NamespaceSelector metav1.LabelSelector `json:"namespaceSelector"`
 
-    // Multus network attachment name (optional)
+    // Multus network attachment name (optional, default: "")
     NetworkAttachmentName string `json:"networkAttachmentName,omitempty"`
 
     // Enable BFD health checking (default: false)
@@ -147,7 +147,7 @@ type DynamicHop struct {
 |-------|------|----------|-------------|
 | `podSelector` | `metav1.LabelSelector` | Yes | Selects gateway pods by labels. |
 | `namespaceSelector` | `metav1.LabelSelector` | Yes | Selects namespaces containing gateway pods. |
-| `networkAttachmentName` | `string` | No | Multus NetworkAttachmentDefinition name to retrieve gateway IP from. If omitted, uses pod's node IP (requires `hostNetwork: true`). |
+| `networkAttachmentName` | `string` | No | Multus network name used to look up the gateway IP in the pod's `k8s.v1.cni.cncf.io/network-status` annotation. Default: `""`; when empty, the pod must use `hostNetwork: true` and its node IP is used as the gateway. |
 | `bfdEnabled` | `bool` | No | Enable BFD health checking. Default: `false`. |
 
 ### AdminPolicyBasedRouteStatus
@@ -168,8 +168,10 @@ type AdminPolicyBasedRouteStatus struct {
 ```
 
 **Status Values**:
-- `Success`: Policy applied successfully
-- `Fail`: Policy application failed
+- `Success`: Policy applied successfully in every zone
+- `Fail`: Policy application failed in at least one zone
+
+`messages` holds one entry per zone, for example `<zone>: configured external gateway IPs: 192.168.100.1` or `<zone>: <zone> failed to apply policy: <error>`. `status` is aggregated from these messages by the cluster manager and stays empty until every zone has reported.
 
 ---
 
@@ -201,11 +203,11 @@ spec:
 
 **Verification**:
 ```bash
-# From DMZ pod, check route
-kubectl exec -n dmz pod1 -- ip route
-# Should show route via 192.168.100.1
+# Check the policy status
+kubectl get apbexternalroute dmz-external-routing
+# STATUS should be Success
 
-# Test connectivity
+# Test connectivity (routes are programmed in OVN, not inside the pod)
 kubectl exec -n dmz pod1 -- ping 8.8.8.8
 # Traffic goes through 192.168.100.1
 ```
@@ -240,7 +242,7 @@ spec:
 **Expected Behavior**:
 - Three external gateways configured
 - BFD monitors gateway health
-- ECMP or priority-based routing across gateways
+- ECMP routing across gateways
 - Automatic failover if gateway fails
 
 **BFD Health Check**:
@@ -369,13 +371,13 @@ spec:
 
   nextHops:
     static:
-    - ip: 192.168.100.1  # Static backup gateway
+    - ip: 192.168.100.1  # Static gateway
       bfdEnabled: true
 
     dynamic:
     - podSelector:
         matchLabels:
-          app: primary-router
+          app: gateway-router
       namespaceSelector:
         matchLabels:
           role: infrastructure
@@ -383,8 +385,8 @@ spec:
 ```
 
 **Expected Behavior**:
-- Primary routing through dynamic gateway (router pod)
-- Fallback to static gateway if dynamic unavailable
+- Traffic is balanced (ECMP) across the static and dynamic gateways; the API has no primary/backup ordering
+- A gateway detected as down by BFD is no longer used
 - BFD monitors both gateway types
 
 ---
@@ -485,7 +487,7 @@ nextHops:
 
 # ❌ Invalid: No hops
 nextHops: {}
-# Error: Must have at least one static or dynamic hop
+# Error: spec.nextHops in body should have at least 1 properties
 ```
 
 ### IP Address Format
@@ -502,6 +504,7 @@ static:
 # ❌ Invalid: Not an IP
 static:
 - ip: gateway.example.com  # DNS name not supported
+# Error: must be a valid IP address
 ```
 
 ---
@@ -677,7 +680,7 @@ metadata:
 | **Policy creation** | ~1-2s | Route programming in gateway routers |
 | **BFD detection time** | ~3s | 3x probe interval (1s default) |
 | **Failover time** | ~3-5s | BFD detection + route update |
-| **Max gateways** | ~10 | Practical limit per policy |
+| **Max static hops** | 1000 | API bound per policy (`MaxItems`), not a dataplane capacity guarantee |
 
 ---
 
@@ -704,3 +707,5 @@ metadata:
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial AdminPolicyBasedExternalRoute API reference (Phase 5, Week 21) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

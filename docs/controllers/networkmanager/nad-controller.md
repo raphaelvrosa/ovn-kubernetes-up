@@ -397,26 +397,48 @@ Benefit:
 
 **Solution**: Grace period delays network deletion
 
-**Implementation**:
-```go
-type nadInfo struct {
-    markedForRemoval    bool
-    removalGracePeriod  time.Duration
-    removalTimestamp    time.Time
-}
+**Implementation**: there is no per-NAD struct. `nadController` keeps two fields, `markedForRemoval map[string]time.Time` (NAD key to the time the grace period ends) and `dynamicallyRemovedNADs sets.Set[string]` (NADs already removed locally). The grace period is `config.OVNKubernetesFeature.UDNDeletionGracePeriod` (`--udn-deletion-grace-period`, default 120s).
 
-func (c *NADController) shouldDeleteNetwork(nad *nadInfo) bool {
-    if !nad.markedForRemoval {
-        return false // Network is active
+```go
+func (c *nadController) setMarkedForRemovalLocked(key string) {
+    if c.dynamicallyRemovedNADs.Has(key) {
+        return
     }
-    
-    if time.Now().Before(nad.removalTimestamp.Add(nad.removalGracePeriod)) {
-        return false // Still in grace period, keep network
+    if _, ok := c.markedForRemoval[key]; ok {
+        return
     }
-    
-    return true // Grace period expired, delete network
+    if c.markedForRemoval == nil {
+        c.markedForRemoval = map[string]time.Time{}
+    }
+    removalTime := time.Now().Add(config.OVNKubernetesFeature.UDNDeletionGracePeriod)
+    c.markedForRemoval[key] = removalTime
+
+    // ensure we reconcile later
+    stopCh := c.stopChan
+    go func() {
+        klog.V(5).Infof("Scheduling to remove nad %q after %v", key, removalTime)
+        timer := time.NewTimer(time.Until(removalTime))
+        defer timer.Stop()
+
+        select {
+        case <-stopCh:
+            return
+        case <-timer.C:
+            shouldReconcile := false
+            c.Lock()
+            if rt, ok := c.markedForRemoval[key]; ok && time.Now().After(rt) {
+                shouldReconcile = true
+            }
+            c.Unlock()
+            if shouldReconcile {
+                c.reconcile(key)
+            }
+        }
+    }()
 }
 ```
+
+When the timer fires the NAD key is requeued and `syncNAD` decides: if activity returned in the meantime (`nodeHasNetworkNoLock`), the pending removal is cleared with `clearDynamicRemovalStateLocked`; otherwise the network is torn down locally while the NAD caches stay aligned with the informer.
 
 **Benefit**: Prevents rapid create/delete cycles when pods come and go quickly
 
@@ -590,152 +612,163 @@ stateDiagram-v2
 ### Main Reconciliation
 
 ```go
-// NAD Controller Reconciliation
-func (c *NADController) syncNAD(key string) error {
+// NAD Controller Reconciliation (entry point of the work queue)
+func (c *nadController) sync(ctx context.Context, key string) error {
+    startTime := time.Now()
+    klog.V(5).Infof("%s: sync NAD %s", c.name, key)
+    defer func() {
+        klog.V(4).Infof("%s: finished syncing NAD %s, took %v", c.name, key, time.Since(startTime))
+    }()
+
     namespace, name, err := cache.SplitMetaNamespaceKey(key)
     if err != nil {
-        return err
+        klog.Errorf("%s: failed splitting key %s: %v", c.name, key, err)
+        return nil
     }
-    
+
     nad, err := c.nadLister.NetworkAttachmentDefinitions(namespace).Get(name)
-    if err != nil {
-        if errors.IsNotFound(err) {
-            // NAD deleted, cleanup
-            return c.handleNADDeletion(key)
-        }
+    if err != nil && !apierrors.IsNotFound(err) {
         return err
     }
-    
-    // Phase 1: Parse NAD
-    netInfo, err := parseNAD(nad)
-    if err != nil {
-        if isNonOVNNAD(err) {
-            return nil // Ignore non-OVN NADs
-        }
-        c.recorder.Eventf(nad, corev1.EventTypeWarning, "ParseError", "Failed to parse: %v", err)
-        return nil // Don't retry parse errors
+
+    return c.syncNAD(ctx, key, nad)
+}
+
+// syncNAD, abbreviated. The steps are in the real order.
+func (c *nadController) syncNAD(ctx context.Context, key string, nad *nettypes.NetworkAttachmentDefinition) (syncErr error) {
+    // ... deferred: reconcile CNCs when this NAD's network mapping changed ...
+
+    c.Lock()
+    defer c.Unlock()
+
+    previousNetworkName := c.nads[key]
+    // ...
+
+    // Phase 1: Dynamic UDN grace period. An expired removal is treated like a
+    // delete for rendering, unless activity returned in the meantime.
+    deleteTime, setforDeletion := c.markedForRemoval[key]
+    removalExpired := setforDeletion && time.Now().After(deleteTime)
+    if removalExpired && c.usesLocalDynamicFiltering() && c.nodeHasNetworkNoLock(c.filterNADsOnNode, previousNetworkName) {
+        c.clearDynamicRemovalStateLocked(key)
+        removalExpired = false
     }
-    
-    // Phase 2: Dynamic UDN Filtering
-    isActive, err := c.isNetworkActive(nad, netInfo)
-    if err != nil {
-        return err
+    if removalExpired {
+        dynamicDelete = nad != nil
+        nad = nil
+        // ... deferred: record the NAD in c.dynamicallyRemovedNADs on success ...
     }
-    
-    if !isActive {
-        // Check grace period
-        nadInfo := c.nads[key]
-        if nadInfo != nil && !nadInfo.markedForRemoval {
-            // Mark for removal, start grace period
-            nadInfo.markedForRemoval = true
-            nadInfo.removalTimestamp = time.Now()
-            c.requeueAfter(key, nadInfo.removalGracePeriod)
+
+    // Phase 2: Parse NAD. Non OVN-K NADs are ignored, invalid configs only
+    // record an "InvalidConfig" event (no retry).
+    if nad != nil {
+        nadNetwork, err = util.ParseNADInfo(nad)
+        if err != nil {
+            // ...
             return nil
         }
-        
-        if nadInfo != nil && time.Now().Before(nadInfo.removalTimestamp.Add(nadInfo.removalGracePeriod)) {
-            // Still in grace period
-            return nil
-        }
-        
-        // Grace period expired, delete network
-        return c.networkController.DeleteNetwork(key)
+        nadNetworkName = nadNetwork.GetNetworkName()
+        c.dynamicFilterNADs[key] = nadRequiresDynamicFiltering(nad)
     }
-    
-    // Phase 3: Handle network transitions
-    if existingNad, exists := c.nads[key]; exists {
-        if hasIncompatibleChange(existingNad.netInfo, netInfo) {
-            // Delete old network
-            if err := c.networkController.DeleteNetwork(key); err != nil {
-                return err
-            }
-        }
+
+    // ... deferred: c.notifyReconcilers(key) runs after every sync ...
+
+    // Phase 3: Only one primary NAD per namespace
+    primaryNAD := c.primaryNADs[namespace]
+    if nadNetwork != nil && nadNetwork.IsPrimaryNetwork() && primaryNAD != "" && primaryNAD != key {
+        return fmt.Errorf("%s: NAD %s is primary for the namespace, NAD %s can't be primary", c.name, primaryNAD, key)
     }
-    
-    // Phase 4: Allocate Network ID and Tunnel Keys (cluster-manager only)
-    if c.isClusterManager && c.isPrimaryNAD(nad) {
-        if err := c.allocateNetworkID(nad, netInfo); err != nil {
+
+    // Phase 4: Network transitions. Several NADs may define the same network
+    // as long as their configs are compatible.
+    if nadNetworkName != c.nads[key] {
+        oldNetwork = c.networkController.getNetwork(c.nads[key])
+    }
+    currentNetwork := c.networkController.getNetwork(nadNetworkName)
+    switch {
+    case currentNetwork == nil:
+        // the NAD refers to a new network, ensure it
+        ensureNetwork = util.NewMutableNetInfo(nadNetwork)
+    case util.AreNetworksCompatible(currentNetwork, nadNetwork):
+        // existing compatible network: keep references to all its NADs
+        ensureNetwork = util.NewMutableNetInfo(nadNetwork)
+        // ...
+    // ... only NAD of an incompatible network: replace the network ...
+    default:
+        err = fmt.Errorf("%s: NAD %s CNI config does not match that of network %s", c.name, key, nadNetworkName)
+    }
+
+    // remove the NAD reference from the old network and delete the network if
+    // it is no longer referenced
+    if oldNetwork != nil {
+        // ... c.networkController.DeleteNetwork(oldNetworkName) or EnsureNetwork(oldNetwork) ...
+    }
+
+    // Phase 5: Network ID and tunnel key annotations. Cluster manager allocates
+    // and annotates; other modes read the annotations. Skipped for dynamic deletes
+    // so IDs are only released on a true NAD/network delete.
+    if !dynamicDelete {
+        if err := c.handleNetworkAnnotations(ctx, ensureNetwork, nad, key, previousNetworkName); err != nil {
             return err
         }
-        
-        if err := c.allocateTunnelKeys(nad, netInfo); err != nil {
-            return err
-        }
-        
-        // Annotate NAD
-        if err := c.annotateNAD(nad, netInfo); err != nil {
-            return err
-        }
     }
-    
-    // Phase 5: Update internal caches
-    c.nads[key] = &nadInfo{
-        netInfo:            netInfo,
-        markedForRemoval:   false,
-    }
-    c.nadsByNetwork[netInfo.NetworkName] = append(c.nadsByNetwork[netInfo.NetworkName], key)
-    
-    if c.isPrimaryNAD(nad) {
-        c.primaryNADs[namespace] = key
-    }
-    
-    // Phase 6: Ensure network
-    if err := c.networkController.EnsureNetwork(key, netInfo); err != nil {
+
+    // this was a nad delete
+    if ensureNetwork == nil {
+        // ... on a true delete clean c.nads, c.primaryNADs, c.dynamicFilterNADs, c.nadsByNetwork ...
         return err
     }
-    
-    // Phase 7: Notify registered reconcilers
-    c.notifyPodTracker(key, netInfo, true /* active */)
-    c.notifyEgressIPTracker(key, netInfo, true /* active */)
-    
-    klog.V(5).Infof("NAD %s reconciled successfully", key)
+
+    // wait until the cluster manager allocates an ID for the network
+    if ensureNetwork.GetNetworkID() == types.InvalidID {
+        return nil
+    }
+
+    // Phase 6: Update internal caches (before filtering, trackers depend on them)
+    c.nads[key] = networkName
+    c.addNADToNetworkLocked(networkName, key)
+    // ... track or untrack c.primaryNADs[namespace] ...
+
+    // Phase 7: Dynamic UDN filtering (only when this controller filters for a node)
+    shouldNetworkExist := true
+    if c.usesLocalDynamicFiltering() {
+        shouldFilter, err := c.filter(nad)
+        if err != nil {
+            return fmt.Errorf("%s: failed filtering NAD %s: %w", c.name, key, err)
+        }
+        if shouldFilter {
+            c.setMarkedForRemovalLocked(key) // start grace period
+            shouldNetworkExist = false
+        } else {
+            c.clearDynamicRemovalStateLocked(key)
+        }
+    }
+
+    // Phase 8: Ensure network
+    if shouldNetworkExist {
+        ensureNetwork.AddNADs(key)
+        c.networkController.EnsureNetwork(ensureNetwork)
+    }
     return nil
 }
 
-// Dynamic UDN network activity check
-func (c *NADController) isNetworkActive(nad *nadv1.NetworkAttachmentDefinition, netInfo util.NetInfo) (bool, error) {
-    if !c.dynamicUDNEnabled {
-        return true, nil // Dynamic UDN disabled, all networks active
+// Dynamic UDN network activity check: a NAD is filtered when it is subject to
+// dynamic filtering and the network is not active on this node.
+func (c *nadController) filter(nad *nettypes.NetworkAttachmentDefinition) (bool, error) {
+    if !nadRequiresDynamicFiltering(nad) {
+        return false, nil
     }
-    
-    nadKey := fmt.Sprintf("%s/%s", nad.Namespace, nad.Name)
-    
-    // Check pod activity
-    if c.podTracker != nil {
-        hasPods, err := c.podTracker.HasPodsOnNetwork(nadKey)
-        if err != nil {
-            return false, err
-        }
-        if hasPods {
-            return true, nil // Network has pods, ACTIVE
-        }
+
+    ourNode := c.filterNADsOnNode
+
+    if c.nodeHasNAD(ourNode, nad) {
+        return false, nil
     }
-    
-    // Check EgressIP activity
-    if c.egressIPTracker != nil {
-        hasEgressIPs, err := c.egressIPTracker.HasEgressIPsOnNetwork(nadKey)
-        if err != nil {
-            return false, err
-        }
-        if hasEgressIPs {
-            return true, nil // Network has EgressIPs, ACTIVE
-        }
-    }
-    
-    // Check CNC connectivity
-    if c.cncInformer != nil {
-        connected, err := c.isNetworkConnectedViaCNC(netInfo.NetworkName)
-        if err != nil {
-            return false, err
-        }
-        if connected {
-            return true, nil // Network connected to active network, ACTIVE
-        }
-    }
-    
-    return false, nil // No activity, INACTIVE
+
+    return true, nil
 }
 ```
+
+Network activity itself is not computed in `syncNAD`. The pod and EgressIP trackers (`pod_tracker.go`, `egressip_tracker.go`) call `OnNetworkRefChange` when a network becomes active or inactive on a node; `nodeHasNAD` / `nodeHasNetworkNoLock` then answer whether the node has the network directly or through a CNC-connected network (`cncConnectedNetworks`).
 
 ---
 
@@ -975,3 +1008,5 @@ Currently, no dedicated Prometheus metrics exposed. Observability via:
 **Document Version**: 1.0  
 **Status**: Active (Phase 2R New Controller Documentation)  
 **Last Updated**: 2026-06-30
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

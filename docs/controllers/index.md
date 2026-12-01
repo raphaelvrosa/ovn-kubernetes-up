@@ -1,25 +1,13 @@
 # OVN-Kubernetes Controllers
 
-> **Last Updated**: 2026-04-17
+> **Last Updated**: 2026-12-01
 > **Architecture Mode**: **Interconnect (DEFAULT)**
-> **Status**: Phase 2 - **COMPLETE** 🎉
-> **Controllers Documented**: 29/29 (100%)
-> **Documentation Lines**: ~40,000
-> **Completion Date**: 2026-04-17
+> **Pages**: 34 controller pages
 
----
-
-## 🎉 Phase 2 Complete!
-
-**All 29 OVN-Kubernetes controllers are now fully documented!**
-
-This comprehensive documentation set includes:
-- ✅ **Architecture diagrams** - Component relationships and data flows
-- ✅ **Reconciliation logic** - State machines and event handling
-- ✅ **Code-level details** - Key functions, data structures, and patterns
-- ✅ **Troubleshooting guides** - 5+ scenarios per controller with debug commands
-- ✅ **Metrics & monitoring** - Prometheus queries and alert examples
-- ✅ **Testing guidance** - Unit test patterns and E2E test references
+This section has one page per controller: what it watches, how it reconciles, the functions and
+data structures involved, and how to troubleshoot it. The tables below list every page. Some
+controllers in the code do not have a page yet; they are listed under
+[Controllers without a page](#controllers-without-a-page).
 
 **Quick Navigation**:
 - New to OVN-Kubernetes? Start with [Architecture Overview](../architecture/index.md)
@@ -58,9 +46,7 @@ Tier 3: Node-Level (ovnkube-node)
   └─ Gateway management
 ```
 
-**Total Controllers**: 29 controllers across all tiers
-
-**Documentation Progress**: ✅ **100% COMPLETE** (All 29 controllers documented)
+**Pages in this section**: 34, across the three tiers and the shared network manager.
 
 ---
 
@@ -83,7 +69,6 @@ Tier 3: Node-Level (ovnkube-node)
 | 8 | Network Connect Cluster | Inter-UDN connectivity via ClusterNetworkConnect | ✅ Complete | [doc](cluster-manager/networkconnect-cluster.md) | 9109 |
 | 9 | Route Advertisements | BGP route generation for FRR | ✅ Complete | [doc](cluster-manager/routeadvertisements-cluster.md) | 9109 |
 
-**Progress**: 9/9 complete (100%)
 
 ---
 
@@ -106,13 +91,13 @@ Tier 3: Node-Level (ovnkube-node)
 | 17 | EgressService Zone Controller | Local EgressService routing | ✅ Complete | [doc](ovn-controller/egressservice-zone-controller.md) | 9108 |
 | 18 | Network Connect Controller | Inter-UDN routing configuration | ✅ Complete | [doc](ovn-controller/networkconnect-controller.md) | 9108 |
 | 19 | APB Route Master Controller | Policy-based routing for external gateways | ✅ Complete | [doc](ovn-controller/apbroute-master-controller.md) | 9108 |
+| 30 | Admin Policy Based External Route Controller | AdminPolicyBasedExternalRoute handling: static and dynamic gateway hops for selected namespaces | ✅ Complete | [doc](ovn-controller/apbroute-external-controller.md) | 9108 |
 | 20 | Unidling Controller | Idle service scaling (0 → N replicas) | ✅ Complete | [doc](ovn-controller/unidling-controller.md) | 9108 |
 | 21 | UDN Enabled Services Controller | Multi-network service load balancing | ✅ Complete | [doc](ovn-controller/udnenabledsvc-controller.md) | 9108 |
 | 22 | Layer2 UDN Network Controller | Layer2 topology UDN network infrastructure | ✅ Complete | [doc](ovn-controller/udn-layer2-network-controller.md) | 9108 |
 | 23 | Layer3 UDN Network Controller | Layer3 topology UDN network infrastructure | ✅ Complete | [doc](ovn-controller/udn-layer3-network-controller.md) | 9108 |
 | 24 | Localnet UDN Network Controller | Localnet topology UDN network infrastructure | ✅ Complete | [doc](ovn-controller/udn-localnet-network-controller.md) | 9108 |
 
-**Progress**: 15/15 complete (100%)
 
 ---
 
@@ -131,7 +116,32 @@ Tier 3: Node-Level (ovnkube-node)
 | 28 | EgressService Node Controller | Local EgressService nftables SNAT rules | ✅ Complete | [doc](node/egressservice-node-controller.md) | 9107 |
 | 29 | APB Route Node Controller | Local policy routing conntrack cleanup | ✅ Complete | [doc](node/apbroute-node-controller.md) | 9107 |
 
-**Progress**: 5/5 complete (100%)
+| 31 | EVPN Node Controller | Per-node Linux bridges, VXLAN devices, SVIs and OVS ports for EVPN networks | ✅ Complete | [doc](node/evpn-node-controller.md) | 9107 |
+| 32 | EVPN Pod Controller | Per-pod EVPN neighbour and FDB entries | ✅ Complete | [doc](node/evpn-pod-controller.md) | 9107 |
+
+---
+
+## Network Manager (shared infrastructure)
+
+**Package**: `go-controller/pkg/networkmanager`
+**Runs in**: cluster manager, ovnkube-controller and ovnkube-node
+
+| # | Controller | Purpose | Status | Doc |
+|---|------------|---------|--------|-----|
+| 33 | NAD Controller | Watches NetworkAttachmentDefinitions and turns them into network configurations | ✅ Complete | [doc](networkmanager/nad-controller.md) |
+| 34 | Network Controller | Starts, reconciles and stops the per-network controllers | ✅ Complete | [doc](networkmanager/network-controller.md) |
+
+---
+
+## Controllers without a page
+
+These exist in the code and are not documented in this section yet:
+
+- Cluster manager: managed BGP (`pkg/clustermanager/managedbgp`), no-overlay
+  (`pkg/clustermanager/nooverlay`), VTEP (`pkg/clustermanager/vtep`), uplink
+  (`pkg/clustermanager/uplink`).
+- Zone: EgressQoS (`pkg/ovn/egressqos.go`), route import (`pkg/ovn/routeimport`), multicast.
+- Node and other: DPU modes, KubeVirt, hybrid overlay.
 
 ---
 
@@ -202,121 +212,6 @@ For architectural context, see:
 
 ---
 
-## Documentation Status
-
-| Week | Controllers | Status | Completion |
-|------|-------------|--------|------------|
-| **Week 5-6** | Cluster Manager (9) | ✅ Complete | 9/9 (100%) |
-| **Week 7-8** | OVN Controllers (12) | ✅ Complete | 12/12 (100%) |
-| **Week 9-10** | Node Controllers (5) | ✅ Complete | 5/5 (100%) |
-| **Week 11-12** | Finalization | 🚧 In Progress | - |
-
-**Overall Progress**: 29/29 (100%)
-**Achieved**: Completed 2026-04-17, UDN controllers added 2026-05-05 (on schedule!)
-
----
-
-## Metrics & Monitoring
-
-All controllers expose Prometheus metrics:
-
-| Component | Metrics Port | Endpoint |
-|-----------|--------------|----------|
-| ovnkube-cluster-manager | 9109 | `/metrics` |
-| ovnkube-controller (zone) | 9108 | `/metrics` |
-| ovnkube-node | 9107 | `/metrics` |
-
-**Common Metrics** (all controllers):
-- `controller_reconcile_duration_seconds` - Reconciliation latency
-- `controller_reconcile_errors_total` - Reconciliation error count
-- `controller_queue_depth` - Work queue depth
-
-**Controller-specific metrics**: See individual controller documentation.
-
----
-
-## Testing
-
-All controllers have:
-- **Unit tests**: `*_test.go` files (Ginkgo/Gomega)
-- **Integration tests**: OVSDB harness tests
-- **E2E tests**: `test/e2e/e2e_*.go`
-
-**Running tests**:
-```bash
-# All controller tests
-make test
-
-# Specific controller
-make test GINKGO_FOCUS="EgressIP Cluster Controller"
-
-# E2E tests
-make test-e2e
-```
-
----
-
-## Common Patterns
-
-All controllers follow common patterns:
-
-### 1. Watch-Queue-Reconcile Pattern
-
-```go
-// Event handler adds to queue
-func (c *Controller) onResourceAdd(obj interface{}) {
-    key, _ := cache.MetaNamespaceKeyFunc(obj)
-    c.queue.Add(key)
-}
-
-// Worker processes from queue
-func (c *Controller) processNextWorkItem() bool {
-    key, quit := c.queue.Get()
-    defer c.queue.Done(key)
-
-    err := c.syncResource(key.(string))
-    // Handle errors with exponential backoff
-}
-
-// Reconcile to desired state
-func (c *Controller) syncResource(key string) error {
-    // Get resource
-    // Validate
-    // Compute desired state
-    // Apply to OVN/K8s
-    // Update status
-}
-```
-
-### 2. Leader Election (Cluster-Manager)
-
-```go
-// Only leader executes
-if !c.isLeader() {
-    return nil
-}
-
-// Leader-only operations
-```
-
-### 3. NBDB Operations (Zone Controllers)
-
-```go
-// Create OVN resource
-lrp := &nbdb.Logical_Router_Policy{...}
-ops, err := libovsdbops.CreateOrUpdateLogicalRouterPolicyOps(
-    c.nbClient, nil, lrp,
-)
-_, err = libovsdbops.TransactAndCheck(c.nbClient, ops)
-```
-
----
-
-## References
-
-- **Controller Template**: [templates/controller-template.md](../templates/controller-template.md)
-- **Style Guide**: [STYLE_GUIDE.md](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/docs/planning/standards/STYLE_GUIDE.md)
-- **Contributing**: [CONTRIBUTING_DOCS.md](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/docs/planning/standards/CONTRIBUTING_DOCS.md)
 - **Architecture Requirements**: [ARCHITECTURE_REQUIREMENTS.md](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/docs/planning/roadmap/ARCHITECTURE_REQUIREMENTS.md)
 
 ---
@@ -327,9 +222,6 @@ _, err = libovsdbops.TransactAndCheck(c.nbClient, ops)
 |---------|------|--------|---------|
 | 1.0 | 2026-04-16 | Documentation Team | Initial controllers index (Phase 2 start) |
 | 2.0 | 2026-04-17 | Documentation Team | Phase 2 complete - All 26 controllers documented |
+| 3.0 | 2026-12-01 | Documentation Team | Lists all 34 pages and the controllers that have no page; progress claims removed |
 
----
-
-**🎉 Phase 2 COMPLETE**: All 29 OVN-Kubernetes controllers documented!
-**Timeline**: Weeks 5-10 (Completed 2026-04-17), UDN controllers added Week 21 (2026-05-05)
-**Next Phase**: Phase 3 - Testing & Coverage Documentation (Weeks 13-16)
+<!-- code-validated: d1130b92a 2026-12-01 -->

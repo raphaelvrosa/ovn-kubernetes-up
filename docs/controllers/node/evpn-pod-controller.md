@@ -106,53 +106,34 @@ Resources monitored by this controller:
 - **Events**: Add, Update, Delete
 - **Filter**: Local pods (pod.Spec.NodeName == this node) on EVPN networks
 - **Update Filter**: Only process updates when:
-  - Pod annotation changes (MAC/IP allocation)
-  - Pod labels change
-  - Pod IPs change
-  - Pod Ready condition changes
-  - Pod deletion timestamp changes
-  - KubeVirt live migration status changes
+  - KubeVirt live migration status changes (also for non-local pods)
+  - Local pod annotation changes (MAC/IP allocation)
+  - Local pod completed
 
 **Filtering Logic** (`podNeedsUpdate`):
 ```go
-// ObjNeedsUpdate filter in controller initialization
-func podNeedsUpdate(oldObj, newObj interface{}) bool {
-    oldPod := oldObj.(*corev1.Pod)
-    newPod := newObj.(*corev1.Pod)
-    
-    // Check annotation changes (MAC/IP allocation)
-    if oldPod.Annotations[types.OvnPodAnnotationName] != 
-       newPod.Annotations[types.OvnPodAnnotationName] {
+func (c *Controller) podNeedsUpdate(oldObj, newObj *corev1.Pod) bool {
+    if kubevirt.LiveMigrationStatusChanged(oldObj, newObj) {
         return true
     }
-    
-    // Check label changes (affects network selection)
-    if !reflect.DeepEqual(oldPod.Labels, newPod.Labels) {
-        return true
+
+    var oldAnnot, newAnnot string
+    if oldObj != nil {
+        if oldObj.Spec.NodeName != c.nodeName {
+            return false
+        }
+        oldAnnot = oldObj.Annotations[types.OvnPodAnnotationName]
     }
-    
-    // Check IP changes
-    if !reflect.DeepEqual(oldPod.Status.PodIPs, newPod.Status.PodIPs) {
-        return true
+    if newObj != nil {
+        if newObj.Spec.NodeName != c.nodeName {
+            return false
+        }
+        if util.PodCompleted(newObj) {
+            return true
+        }
+        newAnnot = newObj.Annotations[types.OvnPodAnnotationName]
     }
-    
-    // Check Ready condition changes
-    if util.PodScheduled(oldPod) != util.PodScheduled(newPod) ||
-       util.PodReady(oldPod) != util.PodReady(newPod) {
-        return true
-    }
-    
-    // Check deletion
-    if oldPod.DeletionTimestamp != newPod.DeletionTimestamp {
-        return true
-    }
-    
-    // Check KubeVirt live migration
-    if kubevirt.LiveMigrationStatusChanged(oldPod, newPod) {
-        return true
-    }
-    
-    return false
+    return oldAnnot != newAnnot
 }
 ```
 
@@ -349,31 +330,34 @@ Steps:
    - Traffic flows via target VTEP only
    ```
 
-**Code Logic**:
+**Code Logic**: `reconcilePod` asks `kubevirt.DiscoverLiveMigrationStatus` for the migration state and then decides with two predicates:
 ```go
-// Watch non-local pods for migration target status
-func (c *PodController) syncPod(key string) error {
-    pod := c.getPod(key)
-    
-    // For non-local pods, check if this is a migration target
-    if pod.Spec.NodeName != c.nodeName {
-        migrationStatus := kubevirt.DiscoverLiveMigrationStatus(pod)
-        if migrationStatus == nil {
-            return nil // Not a migration target
-        }
-        
-        // Check if target became ready
-        if migrationStatus.TargetDomainReadyTimestamp != nil {
-            // This is the target, source pod is on our node
-            // Find and delete source pod entries
-            sourcePod := c.findSourcePod(migrationStatus.SourcePodUID)
-            if sourcePod != nil {
-                return c.deletePodEntries(sourcePod)
-            }
-        }
+// Entries are removed on the migration source once the target domain is ready
+func (c *Controller) shouldDeleteNeighbors(migrationStatus *kubevirt.LiveMigrationStatus, pod *corev1.Pod) bool {
+    if util.PodCompleted(pod) {
+        return true
     }
-    
-    // Normal local pod reconciliation...
+    if migrationStatus == nil || !migrationStatus.IsTargetDomainReady() {
+        return false
+    }
+    if migrationStatus.SourcePod == nil {
+        return false
+    }
+    return migrationStatus.SourcePod.Spec.NodeName == c.nodeName
+}
+
+// Entries are programmed on the migration target only once its domain is ready
+func (c *Controller) shouldEnsureNeighbors(migrationStatus *kubevirt.LiveMigrationStatus) bool {
+    if migrationStatus == nil {
+        return true
+    }
+    if !migrationStatus.IsTargetDomainReady() {
+        return false
+    }
+    if migrationStatus.TargetPod == nil {
+        return false
+    }
+    return migrationStatus.TargetPod.Spec.NodeName == c.nodeName
 }
 ```
 
@@ -588,120 +572,207 @@ stateDiagram-v2
 ### Main Reconciliation
 
 ```go
-// Pod Controller Reconciliation
-func (c *PodController) syncPod(key string) error {
+// Pod reconciliation (log statements omitted)
+func (c *Controller) reconcilePod(key string) error {
     namespace, name, err := cache.SplitMetaNamespaceKey(key)
     if err != nil {
         return err
     }
-    
+
     pod, err := c.podLister.Pods(namespace).Get(name)
     if err != nil {
-        if errors.IsNotFound(err) {
-            // Pod deleted, cleanup handled by delete event
+        if apierrors.IsNotFound(err) {
+            return c.deletePodNeighbors(key)
+        }
+        return err
+    }
+
+    migrationStatus, err := kubevirt.DiscoverLiveMigrationStatus(c.podLister, pod)
+    if err != nil {
+        return fmt.Errorf("failed to discover live migration status: %w", err)
+    }
+
+    if c.shouldDeleteNeighbors(migrationStatus, pod) {
+        return c.deletePodNeighbors(key)
+    }
+
+    // If we already have cached entries for this exact pod (same UID), ensure the
+    // neighbors are present without re-parsing the annotation. On rapid pod
+    // delete/recreate with the same name, the UID changes and we fall through to
+    // re-parse the annotation and replace the stale cache entry.
+    c.podNeighLock.Lock()
+    existing, hasExisting := c.podNeighbors[key]
+    c.podNeighLock.Unlock()
+    if hasExisting && existing.uid == pod.UID {
+        if c.shouldEnsureNeighbors(migrationStatus) {
+            if err := c.ensurePodNeighbors(existing); err != nil {
+                return fmt.Errorf("failed to program neighbor entries for pod %s: %w", key, err)
+            }
+            // entries cached earlier in a migration are only programmed once
+            // this node becomes the ready target, so the counts change here too
+            c.podNeighLock.Lock()
+            existing.programmed = true
+            c.podNeighLock.Unlock()
+            c.recordPodEntries()
+            return nil
+        }
+        if existing.programmed {
+            // This node is the migration source and the target domain is not
+            // ready yet, so the FDB and neighbour entries are still installed
+            // and still originate Type-2 routes. Keep the cached entry as it
+            // is: rebuilding it from the annotation would clear the programmed
+            // flag, dropping these entries from the counts, and would hand
+            // deletePodNeighbors an IP list that does not match what was
+            // actually installed.
+            return nil
+        }
+    }
+
+    nadKey, err := c.networkMgr.GetPrimaryNADForNamespace(pod.Namespace)
+    if err != nil {
+        return err
+    }
+    if nadKey == types.DefaultNetworkName {
+        return nil
+    }
+
+    netInfo := c.networkMgr.GetNetInfoForNADKey(nadKey)
+    if netInfo == nil || netInfo.EVPNMACVRFVNI() == 0 {
+        return nil
+    }
+
+    podAnnotation, err := util.UnmarshalPodAnnotation(pod.Annotations, nadKey)
+    if err != nil {
+        if util.IsAnnotationNotSetError(err) {
+            // no primary UDN annotation yet, will get an event so no need to retry here
             return nil
         }
         return err
     }
-    
-    // Filter: Only local pods on EVPN networks
-    if pod.Spec.NodeName != c.nodeName {
-        // Check for migration target ready (non-local pod)
-        return c.handleMigrationTarget(pod)
+
+    entries := &neighEntries{
+        uid:         pod.UID,
+        sviName:     GetEVPNL2SVIName(netInfo),
+        ovsPortName: GetEVPNOVSPortName(netInfo),
+        macvrfVID:   netInfo.EVPNMACVRFVID(),
+        mac:         podAnnotation.MAC,
     }
-    
-    // Check if pod is on EVPN network
-    nadKey, err := c.getPrimaryNADKey(pod)
-    if err != nil {
-        return err
+    for _, ipNet := range podAnnotation.IPs {
+        entries.ips = append(entries.ips, ipNet.IP)
     }
-    
-    networkInfo, err := c.networkManager.GetNetworkInfo(nadKey)
-    if err != nil {
-        return err
-    }
-    
-    if networkInfo.EVPNMACVRFVNI == 0 {
-        return nil // Not EVPN network, skip
-    }
-    
-    // Check if pod is completed or terminating
-    if util.PodCompleted(pod) || pod.DeletionTimestamp != nil {
-        return c.deletePodEntries(pod)
-    }
-    
-    // Check cache for idempotency
-    if cachedAnnotation, exists := c.cache[pod.UID]; exists {
-        // Ensure entries are present without re-parsing
-        return c.ensureEntriesPresent(pod, cachedAnnotation, networkInfo)
-    }
-    
-    // Parse pod annotation
-    podAnnotation, err := util.UnmarshalPodAnnotation(pod.Annotations, nadKey)
-    if err != nil {
-        if util.IsAnnotationNotSetError(err) {
-            return nil // Wait for OVN controller to set annotation
+
+    if c.shouldEnsureNeighbors(migrationStatus) {
+        if err := c.ensurePodNeighbors(entries); err != nil {
+            return err
         }
-        return fmt.Errorf("failed to parse pod annotation: %w", err)
+        // safe without the lock: entries is not published until the insert below
+        entries.programmed = true
     }
-    
-    // Add FDB entry
-    ovsPort := "ovl2-" + networkInfo.Name
-    err = util.LinkFDBAdd(ovsPort, podAnnotation.MAC, networkInfo.MACVRFVID)
-    if err != nil && !errors.Is(err, syscall.EEXIST) {
-        return fmt.Errorf("failed to add FDB entry: %w", err)
+
+    c.podNeighLock.Lock()
+    c.podNeighbors[key] = entries
+    c.podNeighLock.Unlock()
+    c.recordPodEntries()
+
+    return nil
+}
+
+// Program static FDB and neighbor entries
+func (c *Controller) ensurePodNeighbors(entries *neighEntries) (err error) {
+    start := time.Now()
+    defer func() {
+        result := "success"
+        if err != nil {
+            result = "error"
+        }
+        metrics.RecordEVPNPodProgram(result, time.Since(start))
+    }()
+
+    svi, err := util.GetNetLinkOps().LinkByName(entries.sviName)
+    if err != nil {
+        return fmt.Errorf("failed to get L2 SVI %s: %w", entries.sviName, err)
     }
-    
-    // Add neighbor entries
-    l2SVI := "svl2-" + networkInfo.Name
-    for _, ip := range podAnnotation.IPs {
-        err = util.LinkNeighAdd(l2SVI, ip, podAnnotation.MAC, unix.NUD_PERMANENT)
-        if err != nil && !errors.Is(err, syscall.EEXIST) {
-            return fmt.Errorf("failed to add neighbor for %s: %w", ip, err)
+    ovsPort, err := util.GetNetLinkOps().LinkByName(entries.ovsPortName)
+    if err != nil {
+        return fmt.Errorf("failed to get OVS port %s: %w", entries.ovsPortName, err)
+    }
+    if err := util.LinkFDBSet(ovsPort, entries.mac, entries.macvrfVID); err != nil {
+        return fmt.Errorf("failed to set FDB entry for %s on %s: %w", entries.mac, entries.ovsPortName, err)
+    }
+    for _, ip := range entries.ips {
+        if err := util.LinkNeighSet(svi, ip, entries.mac); err != nil {
+            return fmt.Errorf("failed to add neighbor %s on %s: %w", ip, entries.sviName, err)
         }
     }
-    
-    // Cache entry
-    c.cache[pod.UID] = podAnnotation
-    
-    klog.V(5).Infof("Added FDB/neighbor entries for pod %s/%s", namespace, name)
     return nil
 }
 
 // Delete pod entries
-func (c *PodController) deletePodEntries(pod *corev1.Pod) error {
-    cachedAnnotation, exists := c.cache[pod.UID]
-    if !exists {
-        return nil // No entries to delete
+func (c *Controller) deletePodNeighbors(key string) error {
+    c.podNeighLock.Lock()
+    entries, ok := c.podNeighbors[key]
+    c.podNeighLock.Unlock()
+    if !ok {
+        return nil
     }
-    
-    nadKey, _ := c.getPrimaryNADKey(pod)
-    networkInfo, err := c.networkManager.GetNetworkInfo(nadKey)
+    defer c.recordPodEntries()
+
+    ovsPort, err := util.GetNetLinkOps().LinkByName(entries.ovsPortName)
     if err != nil {
-        return err
-    }
-    
-    // Delete FDB entry
-    ovsPort := "ovl2-" + networkInfo.Name
-    err = util.LinkFDBDel(ovsPort, cachedAnnotation.MAC, networkInfo.MACVRFVID)
-    if err != nil && !errors.Is(err, syscall.ENOENT) && !errors.Is(err, util.LinkNotFoundError) {
-        return fmt.Errorf("failed to delete FDB entry: %w", err)
-    }
-    
-    // Delete neighbor entries
-    l2SVI := "svl2-" + networkInfo.Name
-    for _, ip := range cachedAnnotation.IPs {
-        err = util.LinkNeighDel(l2SVI, ip, cachedAnnotation.MAC)
-        if err != nil && !errors.Is(err, syscall.ENOENT) && !errors.Is(err, util.LinkNotFoundError) {
-            return fmt.Errorf("failed to delete neighbor for %s: %w", ip, err)
+        var linkNotFound netlink.LinkNotFoundError
+        if !errors.As(err, &linkNotFound) {
+            return fmt.Errorf("failed to get OVS port %s for pod %s: %w", entries.ovsPortName, key, err)
+        }
+        // OVS port is already gone (e.g. VTEP was deleted first).
+        // FDB entries are implicitly removed with the interface.
+        // Fall through to clean up any remaining neighbor entries on the SVI.
+    } else {
+        if err := util.LinkFDBDel(ovsPort, entries.mac, entries.macvrfVID); err != nil {
+            if !errors.Is(err, syscall.ENOENT) {
+                return fmt.Errorf("failed to delete FDB entry %s from %s: %w", entries.mac, entries.ovsPortName, err)
+            }
         }
     }
-    
-    // Remove from cache
-    delete(c.cache, pod.UID)
-    
-    klog.V(5).Infof("Deleted FDB/neighbor entries for pod %s/%s", pod.Namespace, pod.Name)
+
+    link, err := util.GetNetLinkOps().LinkByName(entries.sviName)
+    if err != nil {
+        var linkNotFound netlink.LinkNotFoundError
+        if errors.As(err, &linkNotFound) {
+            // SVI is already gone, neighbor entries are implicitly removed.
+            delete(c.podNeighbors, key)
+            c.podNeighLock.Unlock()
+            return nil
+        }
+        return fmt.Errorf("failed to get SVI %s for pod %s: %w", entries.sviName, key, err)
+    }
+    for _, ip := range entries.ips {
+        if err := util.LinkNeighDel(link, ip); err != nil {
+            if !errors.Is(err, syscall.ENOENT) {
+                return fmt.Errorf("failed to delete neighbor %s from %s: %w", ip, entries.sviName, err)
+            }
+        }
+    }
+
+    c.podNeighLock.Lock()
+    delete(c.podNeighbors, key)
+    c.podNeighLock.Unlock()
     return nil
+}
+```
+
+The cache is `c.podNeighbors`, keyed by pod `namespace/name`, holding `neighEntries`:
+```go
+type neighEntries struct {
+    uid         k8stypes.UID
+    sviName     string
+    ovsPortName string
+    macvrfVID   int
+    ips         []net.IP
+    mac         net.HardwareAddr
+    // programmed reports whether these entries are present in the kernel FDB
+    // and neighbour tables. Entries are cached before being programmed when a
+    // live migration has not yet made this node the ready target.
+    programmed bool
 }
 ```
 
@@ -974,3 +1045,5 @@ Currently, no dedicated Prometheus metrics exposed. Observability via:
 **Document Version**: 1.0  
 **Status**: Active (Phase 2R New Controller Documentation)  
 **Last Updated**: 2026-06-30
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

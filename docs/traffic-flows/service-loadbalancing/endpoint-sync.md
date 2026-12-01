@@ -92,44 +92,70 @@ endpoints:
 
 ```go
 // go-controller/pkg/ovn/controller/services/services_controller.go
-func (c *Controller) onEndpointSliceUpdate(oldEPS, newEPS *discoveryv1.EndpointSlice) {
-    serviceName := newEPS.Labels["kubernetes.io/service-name"]
+func (c *Controller) onEndpointSliceUpdate(prevObj, obj interface{}) {
+    prevEndpointSlice := prevObj.(*discovery.EndpointSlice)
+    endpointSlice := obj.(*discovery.EndpointSlice)
 
-    // Rebuild VIP map with new endpoints
-    c.syncService(serviceName)
+    // don't process resync or objects that are marked for deletion
+    if prevEndpointSlice.ResourceVersion == endpointSlice.ResourceVersion ||
+        !endpointSlice.GetDeletionTimestamp().IsZero() {
+        return
+    }
+    c.enqueueServiceForEndpointSlice(endpointSlice)
 }
 ```
+
+The handler only enqueues the owning service's key. A worker then runs `syncService` → `syncServiceForNetwork`, which rebuilds the service's load balancers from scratch from the Service and all of its EndpointSlices.
 
 **Step 4**: Controller rebuilds VIP map
 
+`syncServiceForNetwork` calls `buildServiceLBConfigs`, which collects the endpoints per service port with `util.GetEndpointsForService` and then `buildClusterLBs` / `buildPerNodeLBs` / `buildTemplateLBs` turn them into LB rules (VIP → targets). Which endpoints are eligible is decided here:
+
 ```go
-// Rebuild backends list from all endpoints
-backends := []string{}
+// go-controller/pkg/util/kube.go
+func getSelectedEligibleEndpoints(endpoints []discovery.Endpoint, service *corev1.Service, condFn func(ep discovery.Endpoint) bool) []discovery.Endpoint {
+    var readySelectedEndpoints []discovery.Endpoint
+    var servingTerminatingSelectedEndpoints []discovery.Endpoint
+    var eligibleEndpoints []discovery.Endpoint
 
-for _, endpoint := range endpointSlice.Endpoints {
-    if !endpoint.Conditions.Ready {
-        continue  // Skip not-ready endpoints
+    includeAllEndpoints := service != nil && service.Spec.PublishNotReadyAddresses
+
+    for _, endpoint := range endpoints {
+        // Apply precondition on endpoints, if provided
+        if condFn == nil || condFn(endpoint) {
+            // Assign to the ready or the serving&terminating slice for a later decision
+            if includeAllEndpoints || IsEndpointReady(endpoint) {
+                readySelectedEndpoints = append(readySelectedEndpoints, endpoint)
+            } else if IsEndpointServing(endpoint) && IsEndpointTerminating(endpoint) {
+                servingTerminatingSelectedEndpoints = append(servingTerminatingSelectedEndpoints, endpoint)
+            }
+        }
+    }
+    // Select eligible endpoints based on readiness
+    eligibleEndpoints = readySelectedEndpoints
+    // Fallback to serving terminating endpoints (ready=false, serving=true, terminating=true) only if none are ready
+    if len(readySelectedEndpoints) == 0 {
+        eligibleEndpoints = servingTerminatingSelectedEndpoints
     }
 
-    for _, addr := range endpoint.Addresses {
-        backend := fmt.Sprintf("%s:%d", addr, targetPort)
-        backends = append(backends, backend)
-        // backends: ["10.128.0.10:8080", "10.128.0.11:8080", "10.128.0.12:8080"]
-    }
+    return eligibleEndpoints
 }
-
-// Update VIP map
-vips[clusterIPVIP] = strings.Join(backends, ",")
-// "10.96.0.100:80" = "10.128.0.10:8080,10.128.0.11:8080,10.128.0.12:8080"
 ```
+
+Result for the example: `"10.96.0.100:80" = "10.128.0.10:8080,10.128.0.11:8080,10.128.0.12:8080"`.
 
 **Step 5**: Controller updates Load_Balancer in NBDB
 
+If the newly built LBs differ from the cached ones (`LoadBalancersEqualNoUUID`), the controller applies them with `EnsureLBs` (`go-controller/pkg/ovn/controller/services/loadbalancer.go`):
+
 ```go
-// Update Load_Balancer with new VIPs
-ops, err := libovsdbops.CreateOrUpdateLoadBalancersOps(c.nbClient, nil, lb)
-_, err = libovsdbops.TransactAndCheck(c.nbClient, ops)
+// in syncServiceForNetwork
+if err := EnsureLBs(c.nbClient, service, existingLBs, lbs, state.netInfo); err != nil {
+    return fmt.Errorf("failed to ensure service %s load balancers for network=%s: %w", key, state.netInfo.GetNetworkName(), err)
+}
 ```
+
+`EnsureLBs` updates the Load_Balancer rows (`CreateOrUpdateLoadBalancersOps`) together with any switch/router/group attachment changes in one transaction.
 
 **NBDB Load_Balancer After**:
 
@@ -234,18 +260,13 @@ endpoints:
 
 **Step 3**: Services controller excludes not-ready endpoint
 
-```go
-// When building backends, skip endpoints where ready: false
-for _, endpoint := range endpointSlice.Endpoints {
-    if !endpoint.Conditions.Ready {
-        continue  // Skip 10.128.0.11
-    }
-    // Only include .10 and .12
-}
+The endpoint with `ready: false` is no longer eligible (`getSelectedEligibleEndpoints` in `go-controller/pkg/util/kube.go`, shown in Scenario 1), so the rebuilt VIP map only contains .10 and .12:
 
-// VIP map updated
-vips["10.96.0.100:80"] = "10.128.0.10:8080,10.128.0.12:8080"
 ```
+"10.96.0.100:80" = "10.128.0.10:8080,10.128.0.12:8080"
+```
+
+Two exceptions apply: if the Service sets `publishNotReadyAddresses`, all endpoints are kept regardless of readiness; and if *no* endpoint is ready, endpoints that are serving and terminating are used as a fallback.
 
 **NBDB Load_Balancer After**:
 
@@ -362,29 +383,19 @@ nginx-service-ghi789      IPv4          10.128.0.210,10.128.0.211,... (50 endpoi
 
 **Services Controller Behavior**:
 
+Every sync lists all EndpointSlices of the service and passes them together to the LB builders, so the slices are merged into one backend list per service port:
+
 ```go
-// Merge endpoints from all EndpointSlices for the same service
-func (c *Controller) getServiceEndpoints(serviceName string) []Endpoint {
-    allEndpoints := []Endpoint{}
-
-    // Get all EndpointSlices for service
-    endpointSlices := c.getEndpointSlicesByService(serviceName)
-
-    for _, eps := range endpointSlices {
-        for _, endpoint := range eps.Endpoints {
-            if endpoint.Conditions.Ready {
-                allEndpoints = append(allEndpoints, endpoint)
-            }
-        }
-    }
-
-    return allEndpoints
+// in syncServiceForNetwork (go-controller/pkg/ovn/controller/services/services_controller.go)
+endpointSlices, err := util.GetServiceEndpointSlices(namespace, service.Name, state.netInfo.GetNetworkName(), c.endpointSliceLister)
+if err != nil {
+    return fmt.Errorf("service %s/%s for network=%s, %w", service.Namespace, service.Name, state.netInfo.GetNetworkName(), err)
 }
-
-// Build single VIP map from all endpoints
-vips["10.96.0.100:80"] = strings.Join(allBackends, ",")
-// Up to 250 backends in single VIP string
+// ...
+perNodeConfigs, templateConfigs, clusterConfigs := buildServiceLBConfigs(service, endpointSlices, nodeInfos, state.useLBGroups, state.useTemplates, state.netInfo)
 ```
+
+`util.GetEndpointsForService` (called by `buildServiceLBConfigs`) walks all slices, applies the eligibility rules and de-duplicates addresses per port. All 250 backends end up in a single VIP entry.
 
 **NBDB Load_Balancer with Many Backends**:
 
@@ -618,3 +629,5 @@ kubectl get endpointslice -l kubernetes.io/service-name=nginx-service -o json | 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-17 | Documentation Team | Initial EndpointSlice sync documentation (Phase 4, Week 18) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

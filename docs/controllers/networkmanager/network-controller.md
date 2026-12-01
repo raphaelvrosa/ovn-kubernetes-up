@@ -120,59 +120,55 @@ Resources monitored by this controller:
 - **Type**: `RouteAdvertisements` (OVN-K CRD)
 - **Purpose**: BGP route advertisement configuration for networks
 - **Events**: Add, Update, Delete
-- **Enabled**: Only when route advertisements feature is enabled
-- **Filter**: Only process updates when status changes to "Accepted" or generation increases
-- **Trigger**: Reconciles ALL running networks when RA config changes
+- **Enabled**: Only when route advertisements are enabled and the controller runs for a node (`node != ""`)
+- **Filter**: Only process updates that change the advertisement intent derived by `legacyRAIntent`, or whether that intent is pending, or when the object was replaced (different UID)
+- **Trigger**: `syncRouteAdvertisements` queues only the networks whose NADs reference the RouteAdvertisements
 
-**Update Filter** (`raNeedsUpdate`):
+**Update Filter** (inline `ObjNeedsUpdate` in `newNetworkController`):
 ```go
-func raNeedsUpdate(oldObj, newObj interface{}) bool {
-    oldRA := oldObj.(*ratypes.RouteAdvertisements)
-    newRA := newObj.(*ratypes.RouteAdvertisements)
-    
-    // Only reconcile if Accepted status changes
-    if oldRA.Status.Condition != newRA.Status.Condition &&
-       newRA.Status.Condition == "Accepted" {
+ObjNeedsUpdate: func(old, new *ratypes.RouteAdvertisements) bool {
+    if old != nil && old.UID != new.UID {
         return true
     }
-    
-    // Only reconcile if generation increases (new config)
-    if newRA.Generation > oldRA.Generation {
-        return true
-    }
-    
-    return false
-}
+    before, wasPending := legacyRAIntent(old)
+    after, pending := legacyRAIntent(new)
+    return pending != wasPending || !reflect.DeepEqual(before, after)
+},
 ```
+
+---
+
+### FRRConfiguration (Conditional)
+- **Type**: `FRRConfiguration` (frr-k8s CRD)
+- **Purpose**: Node agents use their local FRR configurations to program the datapath
+- **Enabled**: Same condition as RouteAdvertisements
+- **Filter** (`frrNeedsUpdate`): Only FRRConfigurations labelled with a RouteAdvertisements name, and only when labels, spec or deletion timestamp changed
+- **Trigger**: `syncNetworks` queues the default network and all known networks
 
 ---
 
 ### Node (Conditional)
 - **Type**: `corev1.Node`
-- **Purpose**: Track node label and zone annotation changes for route advertisements
-- **Events**: Update
-- **Enabled**: Only when route advertisements feature is enabled
-- **Filter**: Only process updates when labels or zone annotations change
-- **Trigger**: Reconciles ALL running networks when node topology changes
+- **Purpose**: Track node label and node subnet annotation changes for route advertisements
+- **Events**: Add, Update, Delete
+- **Enabled**: Only when route advertisements are enabled and the controller runs for a node
+- **Filter**: Only process updates when labels or the node subnets annotation change
+- **Trigger**: For the local node only, `syncNetworks` queues the default network and all known networks
 
 **Update Filter** (`nodeNeedsUpdate`):
 ```go
-func nodeNeedsUpdate(oldObj, newObj interface{}) bool {
-    oldNode := oldObj.(*corev1.Node)
-    newNode := newObj.(*corev1.Node)
-    
-    // Check label changes
-    if !reflect.DeepEqual(oldNode.Labels, newNode.Labels) {
+func nodeNeedsUpdate(oldNode, newNode *corev1.Node) bool {
+    if oldNode == nil || newNode == nil {
         return true
     }
-    
-    // Check zone annotation changes
-    if oldNode.Annotations["k8s.ovn.org/zone-name"] !=
-       newNode.Annotations["k8s.ovn.org/zone-name"] {
-        return true
+
+    // don't process resync or objects that are marked for deletion
+    if oldNode.ResourceVersion == newNode.ResourceVersion ||
+        !newNode.GetDeletionTimestamp().IsZero() {
+        return false
     }
-    
-    return false
+
+    return !reflect.DeepEqual(oldNode.Labels, newNode.Labels) || oldNode.Annotations[types.NodeSubnetsAnnotation] != newNode.Annotations[types.NodeSubnetsAnnotation]
 }
 ```
 
@@ -182,7 +178,7 @@ func nodeNeedsUpdate(oldObj, newObj interface{}) bool {
 - **Type**: Internal queue (not informer-based)
 - **Purpose**: NAD controller manually enqueues networks via EnsureNetwork/DeleteNetwork calls
 - **Trigger**: NAD add/update/delete events
-- **Key**: Network key (namespace/name format)
+- **Key**: Network name
 
 **Important**: The main network reconciler does **NOT** use an informer. Networks are manually queued by the NAD controller.
 
@@ -381,364 +377,43 @@ Concurrency Protection:
 
 ### Route Advertisements Reconciliation
 
-**Trigger**: RouteAdvertisements CRD updated OR Node labels/zones changed
+**Trigger**: RouteAdvertisements update, FRRConfiguration update, or a label / node subnet annotation change on the local node. These watches exist only when route advertisements are enabled and the controller runs for a node.
 
 **Flow**:
 
-1. **Fetch All Route Advertisements**:
+1. **RouteAdvertisements event** (`syncRouteAdvertisements`):
    ```
-   → List all RA CRDs in cluster
-   → Filter by status = "Accepted"
-   ```
-
-2. **Match Networks to RAs**:
-   ```
-   For each running network:
-     → Check if network's NAD references an RA CRD
-     → If YES: Fetch RA config
-     → Extract target routes
+   → Look up the NADs that reference the RA (getNADsForRouteAdvertisement)
+   → Map them to network names, deduplicated
+   → Queue only those networks on the network reconciler
    ```
 
-3. **Reconcile ALL Running Networks**:
+2. **FRRConfiguration or local Node event** (`syncNetworks`):
    ```
-   → Call syncRunningNetworks()
-   → Iterates all entries in networkControllers map
-   → For each network: Call nc.Reconcile(updatedNetInfo)
-   → Updates route advertisement config in network controller
+   → Queue the default network
+   → Queue every known network
    ```
 
-**Why Reconcile All Networks**:
-- Route advertisement config may apply to multiple networks
-- Node labels/zones affect which routes are advertised on which nodes
-- Simplest approach: update all networks (idempotent reconciliation)
+3. **Per-network reconcile** (`syncNetwork`):
+   ```
+   → setAdvertisements() recomputes the advertisement state of the network
+   → If the network needs reconciliation: cm.Reconcile() then ensureNetwork()
+   → ensureNetwork() calls Reconcile() on the running network controller
+   ```
+
+**Why FRRConfiguration and Node events requeue all networks**:
+- A local FRRConfiguration can carry advertisements for several networks
+- Node labels and node subnets affect which routes are advertised on the node
+- Reconciliation is idempotent, so unchanged networks are a no-op
 
 ---
 
-### Initialization (syncAll)
-
-**Purpose**: Clean up stale networks and start all existing networks on controller startup
-
-**Trigger**: Controller startup
-
-**Flow**:
-
-1. **Cleanup Stale Networks**:
-   ```
-   → Call cm.CleanupStaleNetworks()
-   → Removes OVN resources for networks that no longer exist
-   → Ensures clean slate for controller
-   ```
-
-2. **Synchronously Start All Networks**:
-   ```
-   For each network (from initial NAD sync):
-     → Call syncNetwork(nadKey)
-     → Blocks until network created and started
-   
-   Reason for Synchronous:
-     → Ensures downstream controllers see complete network state
-     → Prevents race conditions during startup
-     → All networks ready before accepting new NAD events
-   ```
-
-**Error Handling**:
-- If any network fails to start: Return error, prevent controller startup
-- Ensures controller only starts in healthy state
-
----
-
-## State Machine
-
-```mermaid
-stateDiagram-v2
-    [*] --> Idle: Controller Started
-    Idle --> Gathering: EnsureNetwork Called
-    Gathering --> CheckingCompatibility: Network Info Gathered
-    
-    CheckingCompatibility --> Compatible: Existing Network Compatible
-    CheckingCompatibility --> Incompatible: Existing Network Incompatible
-    CheckingCompatibility --> Creating: No Existing Network
-    
-    Compatible --> Reconciling: Update Existing
-    Reconciling --> Active: Network Updated
-    
-    Incompatible --> Deleting: Delete Old Network
-    Deleting --> Creating: Old Network Deleted
-    
-    Creating --> Starting: Network Controller Created
-    Starting --> Active: Network Controller Started
-    
-    Active --> Active: Reconcile Called (No Change)
-    Active --> Reconciling: Reconcile Called (Config Update)
-    Active --> Deleting: DeleteNetwork Called
-    
-    Deleting --> Idle: Network Deleted
-    
-    Gathering --> Error: Fetch RouteAdvertisements Failed
-    CheckingCompatibility --> Error: Validation Failed
-    Creating --> Error: Creation Failed
-    Deleting --> Error: Cleanup Failed
-    Error --> Gathering: Retry (Exponential Backoff)
-```
-
----
-
-## Error Handling
-
-### Network Creation Errors
-
-#### ErrNetworkControllerTopologyNotManaged
-- **Error**: Topology type not supported by this controller component
-- **Handling**: Log at V(5), skip network (not an error)
-  ```go
-  if errors.Is(err, ErrNetworkControllerTopologyNotManaged) {
-      klog.V(5).Infof("Network %s topology not managed by this controller", nadKey)
-      return nil // Not our responsibility
-  }
-  ```
-
-#### Other Creation Errors
-- **Handling**: Return error, trigger retry with exponential backoff
-
----
-
-### Network Deletion Errors
-
-#### Cleanup Failure
-- **Error**: `nc.Cleanup()` returns error
-- **Handling**: Return error, DO NOT remove from maps, retry
-  ```go
-  if err := nc.Cleanup(); err != nil {
-      return fmt.Errorf("failed to cleanup network %s: %w", nadKey, err)
-  }
-  // Only remove from maps after successful cleanup
-  delete(c.networkControllers, nadKey)
-  ```
-
-**Reason**: Prevents network state desync (controller thinks network deleted but OVN resources remain)
-
----
-
-### Route Advertisement Errors
-
-#### RA CRD Not Found
-- **Error**: NAD references RA CRD that doesn't exist
-- **Handling**: Return error, prevent network creation
-  ```go
-  ra, err := c.raLister.RouteAdvertisements(namespace).Get(raName)
-  if err != nil {
-      return fmt.Errorf("RouteAdvertisements %s not found: %w", raName, err)
-  }
-  ```
-
-#### RA Not Accepted
-- **Error**: RA CRD exists but status != "Accepted"
-- **Handling**: Return error, wait for admission controller to accept
-  ```go
-  if ra.Status.Condition != "Accepted" {
-      return fmt.Errorf("RouteAdvertisements %s not Accepted (status: %s)", raName, ra.Status.Condition)
-  }
-  ```
-
-**Reason**: Prevents creating networks with invalid route advertisement config
-
----
-
-### Concurrent Reference Change Handling
-
-#### Race Condition Protection
-- **Problem**: Multiple NotifyNetworkRefChange() calls for same network
-- **Solution**: `networkRefLock` protects pendingNetworkRefNodes map
-- **Deduplication**: `shouldHandleNetworkRefChange()` checks previous state
-
-#### State Tracking
-- **Map**: `networkRefStates[networkKey][nodeName] = activeState`
-- **Purpose**: Remember last known active/inactive state per node
-- **Logic**: Only call HandleNetworkRefChange if state actually changed
-
----
-
-### Default Network Protection
-
-#### Never Delete Default Network
-- **Logic**: DeleteNetwork() called on default network
-- **Action**: Reset to default config instead of deleting
-  ```go
-  if isDefaultNetwork(nadKey) {
-      // Don't delete, reconcile to default config
-      return c.ensureNetwork(nadKey, DefaultNetInfo)
-  }
-  ```
-
-**Reason**: Cluster must always have working default network
-
----
-
-## Code Flow
-
-### Main Reconciliation
-
-```go
-// Network Controller Reconciliation
-func (c *NetworkController) syncNetwork(nadKey string) error {
-    netInfo, exists := c.getNetworkInfo(nadKey)
-    if !exists {
-        // Network deleted, cleanup
-        return c.deleteNetwork(nadKey)
-    }
-    
-    // Phase 1: Check compatibility
-    existingNC, hasExisting := c.networkControllers[nadKey]
-    
-    if hasExisting {
-        compatible, err := isCompatible(existingNC.netInfo, netInfo)
-        if err != nil {
-            return err
-        }
-        
-        if !compatible {
-            // Phase 2: Delete incompatible network
-            if err := c.deleteNetwork(nadKey); err != nil {
-                return err
-            }
-            hasExisting = false // Proceed to create new
-        }
-    }
-    
-    // Phase 3: Gather additional network info (route advertisements)
-    if c.raFeatureEnabled {
-        raInfo, err := c.gatherRouteAdvertisements(netInfo)
-        if err != nil {
-            return fmt.Errorf("failed to gather route advertisements: %w", err)
-        }
-        netInfo = mergeRouteAdvertisements(netInfo, raInfo)
-    }
-    
-    // Phase 4: Ensure network controller
-    if !hasExisting {
-        // Create new network controller
-        nc, err := c.cm.NewNetworkController(netInfo, c.watchFactory, ...)
-        if err != nil {
-            if errors.Is(err, ErrNetworkControllerTopologyNotManaged) {
-                klog.V(5).Infof("Topology %s not managed by this controller", netInfo.Topology)
-                return nil
-            }
-            return fmt.Errorf("failed to create network controller: %w", err)
-        }
-        
-        // Start network controller
-        if err := nc.Start(); err != nil {
-            return fmt.Errorf("failed to start network controller: %w", err)
-        }
-        
-        // Add to maps
-        state := &networkControllerState{
-            nc:      nc,
-            netInfo: netInfo,
-        }
-        c.networkControllers[nadKey] = state
-        c.networksByID[netInfo.NetworkID] = state
-        
-        klog.Infof("Created and started network controller for %s", nadKey)
-    } else {
-        // Update existing network controller
-        if err := existingNC.nc.Reconcile(netInfo); err != nil {
-            return fmt.Errorf("failed to reconcile network controller: %w", err)
-        }
-        existingNC.netInfo = netInfo
-        
-        klog.V(5).Infof("Reconciled network controller for %s", nadKey)
-    }
-    
-    // Phase 5: Reconcile pending network reference changes
-    if c.dynamicUDNEnabled {
-        if err := c.reconcileNetworkRefChanges(nadKey); err != nil {
-            return fmt.Errorf("failed to reconcile network ref changes: %w", err)
-        }
-    }
-    
-    return nil
-}
-
-// Delete network controller
-func (c *NetworkController) deleteNetwork(nadKey string) error {
-    state, exists := c.networkControllers[nadKey]
-    if !exists {
-        return nil // Already deleted
-    }
-    
-    // Special case: Default network never deleted
-    if isDefaultNetwork(nadKey) {
-        klog.V(5).Infof("Default network cannot be deleted, reconciling to default config")
-        return c.syncNetwork(nadKey) // Reset to default
-    }
-    
-    // Set stoppedAndDeleting flag to prevent notifications
-    state.stoppedAndDeleting = true
-    
-    // Cleanup network controller (removes OVN resources)
-    if err := state.nc.Cleanup(); err != nil {
-        return fmt.Errorf("failed to cleanup network %s: %w", nadKey, err)
-    }
-    
-    // Remove from maps
-    delete(c.networkControllers, nadKey)
-    delete(c.networksByID, state.netInfo.NetworkID)
-    
-    // Clear pending network reference state
-    c.networkRefLock.Lock()
-    delete(c.pendingNetworkRefNodes, nadKey)
-    delete(c.networkRefStates, nadKey)
-    c.networkRefLock.Unlock()
-    
-    klog.Infof("Deleted network controller for %s", nadKey)
-    return nil
-}
-
-// Reconcile all running networks (route advertisements update)
-func (c *NetworkController) syncRunningNetworks() error {
-    // Gather all route advertisements
-    allRAs, err := c.gatherAllRouteAdvertisements()
-    if err != nil {
-        return err
-    }
-    
-    // Reconcile each running network
-    for nadKey, state := range c.networkControllers {
-        if state.stoppedAndDeleting {
-            continue // Skip networks being torn down
-        }
-        
-        // Update netInfo with new route advertisements
-        netInfo := state.netInfo
-        if raInfo, ok := allRAs[nadKey]; ok {
-            netInfo = mergeRouteAdvertisements(netInfo, raInfo)
-        }
-        
-        // Reconcile network controller
-        if err := state.nc.Reconcile(netInfo); err != nil {
-            klog.Errorf("Failed to reconcile network %s: %v", nadKey, err)
-            // Continue processing other networks
-        }
-        
-        // Update state
-        state.netInfo = netInfo
-    }
-    
-    return nil
-}
-```
-
----
-
-## Troubleshooting
-
-### Issue #1: Network not created after NAD added
+### Issue #3: All networks reconciling frequently (route advertisements)
 
 **Symptoms**:
-- NAD exists and annotated with network-id
-- No network controller running (no OVN resources)
-- No errors in NAD controller logs
+- All networks are reconciled repeatedly
+- High CPU usage on network controller
+- No functional issues but performance impact
 
 **Diagnosis**:
 ```bash
@@ -820,11 +495,11 @@ kubectl apply -f <updated-nad.yaml>
 # Check RouteAdvertisements updates
 kubectl get routeadvertisements -A -w
 
-# Check Node label/zone changes
-kubectl get nodes -w -o json | jq -r '.metadata.labels, .metadata.annotations."k8s.ovn.org/zone-name"'
+# Check Node label / node-subnets annotation changes
+kubectl get nodes -w -o json | jq -r '.metadata.labels, .metadata.annotations."k8s.ovn.org/node-subnets"'
 
-# Check reconciliation rate
-kubectl logs -n ovn-kubernetes ovnkube-node-<xxx> -c ovnkube-node | grep "syncRunningNetworks" | tail -20
+# Check FRRConfiguration churn
+kubectl get frrconfigurations -A -w
 ```
 
 **Common Causes**:
@@ -903,7 +578,7 @@ Currently, no dedicated Prometheus metrics exposed. Observability via:
 ### Upstream Components
 - **NAD Controller** ([nad-controller.md](nad-controller.md)): Calls EnsureNetwork/DeleteNetwork to trigger network lifecycle
 - **RouteAdvertisements**: CRD defining BGP route advertisement config
-- **Node**: Kubernetes Node resource (labels, zone annotations)
+- **Node**: Kubernetes Node resource (labels, node subnets annotation)
 
 ### Managed Components (Downstream)
 - **Default Network Controller**: Manages cluster default network
@@ -925,9 +600,9 @@ Currently, no dedicated Prometheus metrics exposed. Observability via:
 - **Frequency**: High NAD churn causes frequent reconciliations
 - **Mitigation**: Idempotent reconciliation (no-op if config unchanged)
 
-### syncRunningNetworks Overhead
-- **Cost**: Iterates ALL network controllers, calls Reconcile() on each
-- **Trigger**: Single RouteAdvertisements or Node update
+### syncNetworks Overhead
+- **Cost**: Queues ALL known networks for reconciliation
+- **Trigger**: Single FRRConfiguration or local Node update (a RouteAdvertisements update only queues the networks referencing it)
 - **Impact**: O(N) where N = number of networks
 - **Mitigation**: Reconcile() is cheap if config unchanged (NBDB transactions only on changes)
 
@@ -960,7 +635,7 @@ Currently, no dedicated Prometheus metrics exposed. Observability via:
 4. **Graceful Shutdown**: Cleanly stop all network controllers on component shutdown
 
 ### Known Limitations
-1. **syncRunningNetworks Scales Poorly**: O(N) reconciliation on every RA/Node update
+1. **syncNetworks Scales Linearly**: O(N) network reconciliations on every FRRConfiguration or local Node update
 2. **No Network Controller Status**: No CRD status field showing network controller state
 3. **Default Network Special Casing**: Default network has different lifecycle than UDNs
 
@@ -969,3 +644,5 @@ Currently, no dedicated Prometheus metrics exposed. Observability via:
 **Document Version**: 1.0  
 **Status**: Active (Phase 2R New Controller Documentation)  
 **Last Updated**: 2026-06-30
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

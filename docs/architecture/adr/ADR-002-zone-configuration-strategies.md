@@ -619,3 +619,5 @@ kubectl run test-pod --image=nicolaka/netshoot --rm -it -- ping -c 3 10.244.0.2
 - ✅ Documentation defaults to single-node zone examples
 - ✅ CI/CD tests use single-node zones
 - ⚠️ Multi-node zones supported but require explicit manual configuration
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

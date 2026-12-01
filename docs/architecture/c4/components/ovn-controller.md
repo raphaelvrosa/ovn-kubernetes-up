@@ -35,15 +35,15 @@ graph TB
         end
 
         subgraph "Network Topology"
-            TopologyMgr[Topology Manager<br/>🏗️ Zone Topology<br/>Logical switches, routers]
-            LogicalSwitchMgr[Logical Switch Manager<br/>🔀 LSP allocation<br/>Per-node switch]
-            GatewayTopologyFactory[Gateway Topology Factory<br/>🚪 Gateway router setup<br/>Shared/Local gateway modes]
-            IPAM[IPAM Allocator<br/>📋 Pod IP Allocation<br/>From node subnet]
+            TopologyMgr[Default Network Controller<br/>🏗️ Zone Topology<br/>Logical switches, routers]
+            LogicalSwitchMgr[Logical Switch Manager<br/>🔀 Per-switch subnets<br/>Pod IP allocators]
+            GatewayTopologyFactory[Gateway Manager and<br/>Gateway Topology Factory<br/>🚪 Gateway router, cluster router,<br/>join switch setup]
+            IPAM[Subnet IP Allocator<br/>📋 Pod IP Allocation<br/>From node subnet]
         end
 
         subgraph "Pod & Endpoint Management"
             PodController[Pod Controller<br/>📦 Pod Network Setup<br/>LSP creation, IP assignment]
-            MulticastController[Multicast Controller<br/>📡 IGMP/MLD support]
+            MulticastController[Multicast Support<br/>📡 Multicast ACLs and<br/>IGMP snooping settings]
         end
 
         subgraph "Service & Load Balancing"
@@ -60,7 +60,8 @@ graph TB
         subgraph "Egress Traffic Management"
             EgressIPZoneController[EgressIP Zone Controller<br/>🔀 EgressIP Local Configuration<br/>Reroute policies, SNATs]
             EgressServiceController[EgressService Zone Controller<br/>🎯 EgressService Local Rules<br/>Source IP control]
-            EgressQoSController[EgressQoS Controller<br/>⏱️ DSCP Marking<br/>Bandwidth shaping]
+            EgressQoSController[EgressQoS Controller<br/>⏱️ DSCP Marking]
+            NetworkQoSController[NetworkQoS Controller<br/>⏱️ DSCP Marking<br/>Traffic shaping]
         end
 
         subgraph "Multi-Network Support"
@@ -73,6 +74,7 @@ graph TB
             APBRouteController[APB Route Zone Controller<br/>🗺️ Policy-Based Routing<br/>Admin Policy Based Routes]
             ZoneICHandler[Zone Interconnect Handler<br/>🌐 Inter-Zone Connectivity<br/>Transit switch management]
             ZoneChassisHandler[Zone Chassis Handler<br/>🖥️ Chassis Registration<br/>SBDB chassis entries]
+            RouteImport[Route Import Controller<br/>🗺️ BGP routes from host VRF<br/>to gateway router]
         end
 
         subgraph "Utilities & Helpers"
@@ -115,6 +117,8 @@ graph TB
     ANPController -->|Create ACL| NBDBClient
     EgressIPZoneController -->|Create LRP, NAT| NBDBClient
     EgressQoSController -->|Create QoS| NBDBClient
+    NetworkQoSController -->|Create QoS| NBDBClient
+    RouteImport -->|Create static routes| NBDBClient
     GatewayTopologyFactory -->|Create Gateway LR| NBDBClient
     ZoneICHandler -->|Create Transit LS| NBDBClient
 
@@ -216,7 +220,7 @@ graph TB
 - Create/Update/Delete: Load_Balancer, ACL, Address_Set, QoS, Port_Group
 - Query: Existing topology for reconciliation
 
-**Code**: `go-controller/pkg/libovsdbops/nbdb.go`
+**Code**: client setup in `go-controller/pkg/libovsdb/libovsdb.go` (`NewNBClient()`); table operations in `go-controller/pkg/libovsdb/ops/` (for example `switch.go`, `router.go`, `loadbalancer.go`, `acl.go`); generated models in `go-controller/pkg/nbdb/`
 
 ---
 
@@ -233,7 +237,7 @@ graph TB
 - Create/Update: Chassis (local node registration)
 - Query: Port_Binding, Chassis
 
-**Code**: `go-controller/pkg/libovsdbops/sbdb.go`
+**Code**: client setup in `go-controller/pkg/libovsdb/libovsdb.go` (`NewSBClient()`); chassis operations in `go-controller/pkg/libovsdb/ops/chassis.go`; generated models in `go-controller/pkg/sbdb/`
 
 ---
 
@@ -250,15 +254,15 @@ graph TB
 - **CNI DEL**: Remove LSP, release IP
 - **CNI CHECK**: Verify pod network health
 
-**Code**: `go-controller/pkg/cni/ovs.go`
+**Code**: `go-controller/pkg/cni/cniserver.go` (request handling in `go-controller/pkg/cni/cni.go`, interface setup in `go-controller/pkg/cni/helper_linux.go`). The CNI server is started by ovnkube-node, not by the ovnkube-controller code under `go-controller/pkg/ovn/`; see [C3: Node](node.md). The zone controller's part of pod setup is creating the Logical_Switch_Port and writing the pod annotation that the CNI server waits for.
 
 ---
 
 ### Network Topology
 
-#### Topology Manager
+#### Topology (Default Network Controller)
 
-**Purpose**: Create and manage OVN logical topology for the zone
+**Purpose**: Create and manage OVN logical topology for the zone. There is no separate topology manager type; the default network controller builds the topology itself.
 
 **Responsibilities**:
 1. **Node Switch Creation**:
@@ -276,42 +280,36 @@ graph TB
    - Name: `ovn_cluster_router`
 
 4. **Join Switch**:
-   - Connects gateway router to cluster router
-   - Name: `join_<node-name>`
+   - Connects gateway routers to the cluster router
+   - Name: `join` (one per network)
 
-**Code**: `go-controller/pkg/ovn/topology/`
+**Code**: `go-controller/pkg/ovn/master.go` (`SetupMaster()`, `addNode()`, `syncNodes()`), with the router and join switch constructors in `go-controller/pkg/ovn/topology/topologyfactory.go`
 
 ---
 
 #### Logical Switch Manager
 
-**Purpose**: Manage Logical_Switch_Port (LSP) allocation
+**Purpose**: Track the subnets of each logical switch and allocate pod IPs from them
 
 **Responsibilities**:
-- Allocate LSPs for pods from node switch
-- Track LSP usage (used/available)
-- Handle LSP cleanup on pod deletion
-- Coordinate with IPAM for IP assignment
+- Register each logical switch with its subnets
+- Allocate and release pod IPs per switch (wraps the subnet allocator)
+- Keep reserved subnets out of pod allocation
 
 **Code**: `go-controller/pkg/ovn/logical_switch_manager/`
 
 ---
 
-#### Gateway Topology Factory
+#### Gateway Manager and Gateway Topology Factory
 
 **Purpose**: Configure gateway router topology
 
-**Modes**:
-1. **Shared Gateway Mode** (default):
-   - Single gateway router per node
-   - All traffic shares gateway
-   - Simpler topology
+- `GatewayTopologyFactory` builds the cluster router, transit router and join switch (`NewClusterRouter()`, `NewTransitRouter()`, `NewJoinSwitch()`).
+- `GatewayManager` creates and maintains the per-node gateway router `GR_<node-name>`, its ports, static routes and NAT.
 
-2. **Local Gateway Mode**:
-   - Gateway router per pod (advanced)
-   - More complex, better isolation
+**Gateway modes**: both shared and local gateway mode use one gateway router per node. The mode changes how egress traffic leaves the node (through the OVN gateway router and the external bridge, or through the management port and the host stack); see [Gateway Modes](../../gateway-modes.md).
 
-**Code**: `go-controller/pkg/ovn/topology/gateway_topology.go`
+**Code**: `go-controller/pkg/ovn/topology/topologyfactory.go` (`GatewayTopologyFactory`) and `go-controller/pkg/ovn/gateway.go` (`GatewayManager`)
 
 ---
 
@@ -325,7 +323,7 @@ graph TB
 - Bitmap tracking of used IPs
 - Automatic release on pod deletion
 
-**Code**: `go-controller/pkg/ovn/ipam.go` (part of BaseNetworkController)
+**Code**: `BaseNetworkController.allocatePodIPs()` in `go-controller/pkg/ovn/base_network_controller_pods.go`, backed by `go-controller/pkg/ovn/logical_switch_manager/` and the subnet allocator in `go-controller/pkg/allocator/ip/subnet/`
 
 ---
 
@@ -335,39 +333,34 @@ graph TB
 
 **Purpose**: Set up pod network interfaces
 
-**CNI ADD Flow**:
-1. Receive CNI ADD request from CNI server
-2. Allocate IP from IPAM
-3. Create Logical_Switch_Port in NBDB
-4. Set LSP addresses (MAC, IP)
-5. Create veth pair (pod interface ↔ OVS port)
-6. Add OVS port to bridge `br-int`
-7. Configure pod network namespace (IP, routes)
-8. Return IP and gateway to kubelet
+**Pod add** (driven by the Pod watch, not by a CNI request):
+1. Allocate IPs from the node switch subnet
+2. Create the Logical_Switch_Port in NBDB and set its addresses (MAC, IP)
+3. Write the `k8s.ovn.org/pod-networks` annotation on the pod
 
-**CNI DEL Flow**:
-1. Receive CNI DEL request
-2. Remove LSP from NBDB
-3. Remove OVS port from bridge
-4. Delete veth pair
-5. Release IP to IPAM
+The CNI server in ovnkube-node waits for that annotation, then creates the veth pair, adds the host end to `br-int` and configures the pod network namespace.
 
-**Code**: `go-controller/pkg/ovn/pods.go`
+**Pod delete**:
+1. Remove LSP from NBDB
+2. Release IP to the allocator
+
+**Code**: `go-controller/pkg/ovn/pods.go` and `go-controller/pkg/ovn/base_network_controller_pods.go` (`addLogicalPortToNetwork()`)
 
 ---
 
-#### Multicast Controller
+#### Multicast Support
 
 **Purpose**: Handle multicast traffic (IGMP/MLD)
 
 **Responsibilities**:
-- Enable multicast on logical switches (if configured)
-- Handle IGMP snooping
-- Program multicast groups
+- Enable multicast snooping on logical switches and relay on the cluster router (if configured)
+- Program default-deny multicast ACLs and per-namespace allow ACLs for namespaces that opt in
+
+This is a set of `BaseNetworkController` methods rather than a standalone controller.
 
 **Feature Flag**: `EnableMulticast`
 
-**Code**: `go-controller/pkg/ovn/multicast.go`
+**Code**: `go-controller/pkg/ovn/base_network_controller_multicast.go`
 
 ---
 
@@ -472,7 +465,7 @@ graph TB
 4. **Default Deny**:
    - Implicit deny if NetworkPolicy exists but no rules match
 
-**Code**: `go-controller/pkg/ovn/default_network_controller_policy.go`
+**Code**: `go-controller/pkg/ovn/base_network_controller_policy.go` (policy logic) and `go-controller/pkg/ovn/default_network_controller_policy.go` (`WatchNetworkPolicy()`)
 
 **NBDB Objects**:
 - ACL (per NetworkPolicy rule)
@@ -526,7 +519,6 @@ graph TB
 2. **Local Configuration** (if this node is assigned):
    - Create Logical_Router_Policy for traffic rerouting
    - Create NAT rules for SNAT to EgressIP
-   - Configure secondary IPs on node interface (cloud integration)
 
 3. **Pod Matching**:
    - Matches pods in namespaces via namespaceSelector
@@ -536,7 +528,7 @@ graph TB
    - Multiple nodes can host same EgressIP
    - Active-backup failover
 
-**Code**: `go-controller/pkg/ovn/egressip.go`
+**Code**: `go-controller/pkg/ovn/egressip.go` (`EgressIPController`)
 
 **NBDB Objects**:
 - Logical_Router_Policy (reroute to EgressIP node)
@@ -570,24 +562,31 @@ graph TB
 
 #### EgressQoS Controller
 
-**Purpose**: Mark egress traffic with DSCP values and apply bandwidth limits
+**Purpose**: Mark egress traffic with DSCP values
 
 **Responsibilities**:
 1. **EgressQoS Rules**:
    - Matches pods via podSelector
    - Marks egress traffic with DSCP value
 
-2. **Bandwidth Shaping**:
-   - Applies bandwidth limits to pod egress traffic
-   - Uses OVN QoS objects
-
-3. **QoS Application**:
-   - Applies QoS to Logical_Switch_Port
+2. **QoS Application**:
+   - Uses OVN QoS objects attached to node logical switches
 
 **Code**: `go-controller/pkg/ovn/egressqos.go`
 
 **NBDB Objects**:
-- QoS (DSCP marking, bandwidth limits)
+- QoS (DSCP marking)
+
+---
+
+#### NetworkQoS Controller
+
+**Purpose**: Implement the NetworkQoS CRD (DSCP marking and traffic shaping)
+
+**Code**: `go-controller/pkg/ovn/controller/network_qos/`
+
+**NBDB Objects**:
+- QoS (DSCP marking, rate and burst limits)
 
 ---
 
@@ -603,7 +602,7 @@ graph TB
 - Handle pod attachment to secondary networks
 - Similar to default network controller but for UDNs
 
-**Code**: `go-controller/pkg/ovn/` (UDN-specific controllers)
+**Code**: `go-controller/pkg/ovn/layer3_user_defined_network_controller.go`, `go-controller/pkg/ovn/layer2_user_defined_network_controller.go`, `go-controller/pkg/ovn/localnet_user_defined_network_controller.go`, sharing `go-controller/pkg/ovn/base_network_controller_user_defined.go`
 
 ---
 
@@ -628,7 +627,7 @@ graph TB
 - Create Load_Balancers for Services in UDNs
 - Handle cross-network service discovery
 
-**Code**: `go-controller/pkg/ovn/controller/udnenabledsvc/` (if exists)
+**Code**: `go-controller/pkg/ovn/controller/udnenabledsvc/`
 
 ---
 
@@ -664,22 +663,22 @@ graph TB
 
 **Responsibilities**:
 1. **Transit Switch Creation**:
-   - Creates Transit_Switch in NBDB
+   - Creates the transit Logical_Switch (`transit_switch`) in the local NBDB
    - Connects this zone to other zones
 
-2. **Remote Node Discovery**:
-   - Discovers other nodes via K8s API
-   - Configures GENEVE tunnels to remote nodes
+2. **Local and Remote Nodes**:
+   - `AddLocalZoneNode()` connects the cluster router to the transit switch
+   - `AddRemoteZoneNode()` creates a remote transit switch port for a node in another zone, using the node annotations written by cluster-manager
 
-3. **Route Advertisement**:
-   - Advertises local pod subnets to other zones
-   - Learns remote pod subnets
+3. **Static Routes**:
+   - Adds static routes on the cluster router for each remote node's subnets, with the remote node's transit switch port IP as next hop
 
-**Code**: `go-controller/pkg/ovn/zone_interconnect/interconnect.go`
+**Code**: `go-controller/pkg/ovn/zone_interconnect/zone_ic_handler.go` (`ZoneInterconnectHandler`)
 
 **NBDB Objects**:
-- Transit_Switch (inter-zone connectivity)
-- Logical_Router_Port (transit router ports)
+- Logical_Switch (transit switch) and its Logical_Switch_Ports
+- Logical_Router_Port (cluster router port to the transit switch)
+- Logical_Router_Static_Route (routes to remote node subnets)
 
 **Note**: ovn-kubernetes replaces `ovn-ic` daemon functionality
 
@@ -687,16 +686,15 @@ graph TB
 
 #### Zone Chassis Handler
 
-**Purpose**: Register local node as OVN chassis
+**Purpose**: Maintain SBDB Chassis entries for nodes, in particular remote-zone nodes
 
 **Responsibilities**:
-1. **Chassis Creation**:
-   - Creates Chassis entry in SBDB
-   - Hostname, IP, encap type (GENEVE)
+1. **Remote Chassis Creation**:
+   - `AddRemoteZoneNode()` creates a Chassis entry (marked remote) in the local SBDB for each node in another zone
+   - Hostname, encap IP, encap type (GENEVE)
 
-2. **Encap Configuration**:
-   - Configures GENEVE tunnel endpoint
-   - IP address for tunnel traffic
+2. **Local Chassis**:
+   - `AddLocalZoneNode()` creates or updates the local node's chassis record as a non-remote chassis
 
 **Code**: `go-controller/pkg/ovn/zone_interconnect/chassis_handler.go`
 
@@ -707,6 +705,14 @@ graph TB
 ---
 
 ### Utilities & Helpers
+
+#### Route Import Controller
+
+**Purpose**: Continuously reconcile BGP routes from each network's host VRF into that network's gateway router
+
+**Code**: `go-controller/pkg/ovn/routeimport/`
+
+---
 
 #### DNS Name Resolver Consumer
 
@@ -785,20 +791,19 @@ sequenceDiagram
     participant NBDB as Local NBDB
     participant OVS
 
-    Kubelet->>CNI: CNI ADD (pod namespace/name)
-    CNI->>IPAM: Allocate IP from node subnet
-    IPAM-->>CNI: IP allocated (e.g., 10.244.1.5)
-
-    CNI->>PodCtrl: Create pod network
+    Note over PodCtrl: Pod ADDED event from the Watch Factory
+    PodCtrl->>IPAM: Allocate IP from node subnet
+    IPAM-->>PodCtrl: IP allocated (e.g., 10.244.1.5)
     PodCtrl->>NBDB: Create Logical_Switch_Port<br/>(name: pod-namespace_pod-name)
     PodCtrl->>NBDB: Set LSP addresses<br/>(MAC, IP)
+    PodCtrl->>PodCtrl: Write pod-networks annotation
 
-    PodCtrl->>OVS: Create OVS port<br/>(iface-id: pod-namespace_pod-name)
-    PodCtrl->>PodCtrl: Create veth pair<br/>(pod-side, ovs-side)
-    PodCtrl->>OVS: Add ovs-side to br-int
-    PodCtrl->>PodCtrl: Configure pod netns<br/>(IP, routes, gateway)
+    Kubelet->>CNI: CNI ADD (pod namespace/name)
+    CNI->>CNI: Wait for pod-networks annotation
+    CNI->>CNI: Create veth pair<br/>(pod-side, ovs-side)
+    CNI->>OVS: Add ovs-side to br-int<br/>(iface-id: pod-namespace_pod-name)
+    CNI->>CNI: Configure pod netns<br/>(IP, routes, gateway)
 
-    PodCtrl-->>CNI: Network ready
     CNI-->>Kubelet: Return IP, gateway, routes
 ```
 
@@ -907,3 +912,5 @@ sequenceDiagram
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-16 | Documentation Team | Initial C3 Component - OVN Controller (Interconnect Mode) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

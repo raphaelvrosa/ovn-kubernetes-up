@@ -17,7 +17,7 @@ The **Default Node Network Controller** is the primary node-level controller res
 - **Management Port**: Create and manage ovn-k8s-mp0 management port for OVN overlay traffic
 - **Gateway Configuration**: Initialize and manage gateway (shared or local) for external connectivity
 - **OVS Configuration**: Set up Open vSwitch (ovs-vswitchd, ovn-controller) for local data plane
-- **Conntrack Management**: Clean up stale conntrack entries for services and external gateways
+- **Conntrack Management**: Clean up stale UDP conntrack entries when service endpoints are removed
 - **Sub-Controller Coordination**: Manage node-level EgressIP, EgressService, and APB Route controllers
 - **PMTUD Handling**: Configure Path MTU Discovery blocking for remote nodes
 
@@ -199,7 +199,6 @@ PHASE 2: Start() - Controller Activation
 │  ├─ EgressService Node Controller (if enabled)
 │  ├─ APB Route Node Controller (if enabled)
 │  └─ UDN Host Isolation Manager (if enabled)
-├─ Watch Namespaces (for conntrack cleanup)
 ├─ Watch EndpointSlices (for conntrack cleanup)
 ├─ Watch Nodes (for PMTUD rules)
 ├─ Start EgressIP health check server (if enabled)
@@ -253,7 +252,7 @@ stateDiagram-v2
 **Runtime**:
 - CNI requests: Serial processing (one request at a time via Unix socket)
 - Sub-controllers: Run independently with own work queues
-- Retry frameworks: Independent retry loops for namespaces, endpoint slices, nodes
+- Retry frameworks: Independent retry loops for endpoint slices and nodes
 
 **Cleanup Loops**:
 - Conntrack cleanup: Every 60 seconds (periodic goroutine)
@@ -277,24 +276,29 @@ stateDiagram-v2
 **Creation Process**:
 ```go
 func createNodeManagementPortController(
+    ovsClient client.Client,
     node *corev1.Node,
-    subnets []*net.IPNet,  // Node subnet from annotation
+    subnets []*net.IPNet,
     nodeAnnotator kube.Annotator,
     routeManager *routemanager.Controller,
     netInfo util.NetInfo,
 ) (managementport.Controller, error) {
-    // Determine netdev name and representor (for DPU mode)
     netdevName, rep, err := getMgmtPortAndRepName(node)
+    if err != nil {
+        return nil, err
+    }
 
-    // Create management port controller
-    return managementport.NewManagementPortController(
-        node,
-        subnets,       // 10.244.0.0/24
-        netdevName,    // Physical netdev (or empty for OVS internal port)
-        rep,           // Representor (DPU mode only)
-        routeManager,
-        netInfo,
-    )
+    if config.OvnKubeNode.MgmtPortDPResourceName == "" && config.IsModeDPUHost() {
+        // this is called only when config.OvnKubeNode.MgmtPortDPResourceName is empty and in dpu-host mode:
+        // 1. If config.OvnKubeNode.MgmtPortDPResourceName is not empty, management port annotation is taken care
+        //    of by node controller manage.
+        // 2. In full mode, representor interface is returned by calling getMgmtPortAndRepName(), not from the annotation.
+        err := exportManagementPortAnnotation(netdevName, nodeAnnotator)
+        if err != nil {
+            return nil, err
+        }
+    }
+    return managementport.NewManagementPortController(ovsClient, node, subnets, netdevName, rep, routeManager, netInfo)
 }
 ```
 
@@ -365,24 +369,41 @@ metadata:
 
 **Shared Gateway Initialization**:
 ```go
+// go-controller/pkg/node/gateway_init.go (abbreviated)
 func (nc *DefaultNodeNetworkController) initGatewayPreStart(
     subnets []*net.IPNet,
     nodeAnnotator kube.Annotator,
-    mgmtPortController managementport.Controller,
-) (Gateway, error) {
-    gw, err := newGateway(
-        nc.name,
-        subnets,
-        nc.Kube,
-        nc.watchFactory,
-        nc.routeManager,
-        nc.networkManager,
-    )
+    mgmtPort managementport.Interface,
+) (*gateway, error) {
+    // ...
+    gatewayNextHops, gatewayIntf, err := getGatewayNextHops(nc.ovsClient)
+    // ... resolve the egress gateway interface, the primary interface
+    //     addresses, and annotate the node with them ...
 
-    // Initialize gateway (creates br-ex, configures flows)
-    err = gw.Init(waiter)
-
-    return gw, nil
+    var gw *gateway
+    switch config.Gateway.Mode {
+    case config.GatewayModeLocal, config.GatewayModeShared:
+        gw, err = newGateway(
+            nc.name,
+            subnets,
+            gatewayNextHops,
+            gatewayIntf,
+            egressGWInterface,
+            ifAddrs,
+            nodeAnnotator,
+            mgmtPort,
+            nc.Kube,
+            nc.watchFactory,
+            nc.routeManager,
+            nc.linkManager,
+            nc.networkManager,
+            config.Gateway.Mode,
+            nc.ovsClient,
+        )
+    case config.GatewayModeDisabled:
+        // ... no-op gateway, only the L3 gateway config annotation is set ...
+    }
+    // ...
 }
 ```
 
@@ -408,14 +429,39 @@ br-ex (external bridge)
 
 **Service Traffic Routing**:
 ```go
-func configureSvcRouteViaInterface(
-    routeManager *routemanager.Controller,
-    iface string,  // br-ex
-    nextHops []net.IP,  // [169.254.169.1]
-) error {
-    // Route service CIDR via br-ex with dummy next hop
-    // 10.96.0.0/12 via 169.254.169.1 dev br-ex
-    // Actual routing handled by OVN Load_Balancers
+// go-controller/pkg/node/gateway_init.go
+// Called from Start() in full mode with the gateway interface and DummyNextHopIPs().
+// Adds one route per service CIDR, e.g.
+//   10.96.0.0/16 via <dummy next hop masquerade IP> dev breth0 src <host masquerade IP> mtu <MTU>
+func configureSvcRouteViaInterface(routeManager *routemanager.Controller, iface string, gwIPs []net.IP) error {
+    link, err := util.LinkSetUp(iface)
+    if err != nil {
+        return fmt.Errorf("unable to get link for %s, error: %v", iface, err)
+    }
+
+    for _, subnet := range config.Kubernetes.ServiceCIDRs {
+        isV6 := utilnet.IsIPv6CIDR(subnet)
+        gwIP, err := util.MatchIPFamily(isV6, gwIPs)
+        if err != nil {
+            return fmt.Errorf("unable to find gateway IP for subnet: %v, found IPs: %v", subnet, gwIPs)
+        }
+        srcIP := config.Gateway.MasqueradeIPs.V4HostMasqueradeIP
+        if isV6 {
+            srcIP = config.Gateway.MasqueradeIPs.V6HostMasqueradeIP
+        }
+        // Remove MTU from service route once https://bugzilla.redhat.com/show_bug.cgi?id=2169839 is fixed.
+        mtu := config.Default.MTU
+        if config.Default.RoutableMTU != 0 {
+            mtu = config.Default.RoutableMTU
+        }
+        subnetCopy := *subnet
+        gwIPCopy := gwIP[0]
+        err = routeManager.Add(netlink.Route{LinkIndex: link.Attrs().Index, Gw: gwIPCopy, Dst: &subnetCopy, Src: srcIP, MTU: mtu})
+        if err != nil {
+            return fmt.Errorf("unable to add gateway IP route for subnet: %v, %v", subnet, err)
+        }
+    }
+    return nil
 }
 ```
 
@@ -427,71 +473,69 @@ func configureSvcRouteViaInterface(
 
 **Unix Socket Server**:
 ```go
+// go-controller/pkg/cni/cniserver_linux.go (abbreviated)
 func (s *Server) Start(rundir string) error {
-    socketPath := filepath.Join(rundir, "ovn-cni-server.sock")
+    socketPath := filepath.Join(rundir, serverSocketName) // /var/run/ovn-kubernetes/cni/ovn-cni-server.sock
 
-    // Remove stale socket
-    os.Remove(socketPath)
+    // Remove and re-create the socket directory with root-only permissions
+    // ... (if the directory cannot be removed, verify owner and 0700 mode) ...
 
-    // Create Unix listener
-    listener, err := net.Listen("unix", socketPath)
-
-    // Start HTTP server
-    go http.Serve(listener, s)
+    // ... listen on the Unix socket and serve HTTP requests ...
 }
 ```
 
-**CNI ADD Flow**:
+**CNI ADD Flow** (`cmdAdd` in `go-controller/pkg/cni/cni.go`):
+
+1. Validate the request and get the pod (`getPodWithAnnotations`)
+2. Resolve the NAD key of the request (`GetCNINADKey`)
+3. For DHCP IPAM, SR-IOV/VF devices and DPU-host mode: prepare the DHCP MAC annotation and DPU connection details
+4. Wait until the pod carries a usable OVN pod annotation for the NAD (`isOvnReady`, combined with `isDPUReady` in DPU-host mode)
+5. Build the `PodInterfaceInfo` from the annotation (`buildPodInterfaceInfo`)
+6. Configure the interface and build the CNI result:
 
 ```go
-func (pr *PodRequest) cmdAddWithGetCNIResultFunc(...) (*current.Result, error) {
-    // 1. Parse pod request
-    podUID := pr.PodUID
-    ifName := pr.IfName
-    netns := pr.Netns
-
-    // 2. Get pod from Kubernetes API
-    pod, err := clientset.CoreV1().Pods(pr.PodNamespace).Get(ctx, pr.PodName, metav1.GetOptions{})
-
-    // 3. Retrieve pod network configuration from OVN
-    podInfo, err := getter.GetPodInfo(ctx, pr)
-
-    // 4. Create veth pair
-    hostVethName := fmt.Sprintf("%s_%s", podUID[:15], ifName)
-    contVeth, hostVeth, err := setupVeth(ifName, hostVethName, mtu, podInfo.MAC, netns)
-
-    // 5. Add veth host side to OVS br-int
-    ovs-vsctl add-port br-int <hostVethName> \
-      -- set interface <hostVethName> external_ids:iface-id=<pod-namespace>_<pod-name>
-
-    // 6. Configure pod interface (in pod netns)
-    //    - Assign IPs (from podInfo)
-    //    - Set default route
-    //    - Configure MTU
-
-    // 7. Return CNI result
-    return &current.Result{
-        Interfaces: [...]
-        IPs: [...]
-        Routes: [...]
-        DNS: {...}
+func getCNIResult(pr *PodRequest, ovsClient client.Client, getter PodInfoGetter, podInterfaceInfo *PodInterfaceInfo) (*current.Result, error) {
+    interfacesArray, err := podRequestInterfaceOps.ConfigureInterface(pr, ovsClient, getter, podInterfaceInfo)
+    if err != nil {
+        return nil, fmt.Errorf("failed to configure pod interface: %v", err)
     }
+
+    gateways := map[string]net.IP{}
+    for _, gw := range podInterfaceInfo.Gateways {
+        if gw.To4() != nil && gateways["4"] == nil {
+            gateways["4"] = gw
+        } else if gw.To4() == nil && gateways["6"] == nil {
+            gateways["6"] = gw
+        }
+    }
+
+    // Build the result structure to pass back to the runtime
+    ips := []*current.IPConfig{}
+    for _, ipcidr := range podInterfaceInfo.IPs {
+        ip := &current.IPConfig{
+            Interface: current.Int(1),
+            Address:   *ipcidr,
+        }
+        var ipVersion string
+        if utilnet.IsIPv6CIDR(ipcidr) {
+            ipVersion = "6"
+        } else {
+            ipVersion = "4"
+        }
+        ip.Gateway = gateways[ipVersion]
+        ips = append(ips, ip)
+    }
+
+    return &current.Result{
+        Interfaces: interfacesArray,
+        IPs:        ips,
+    }, nil
 }
 ```
 
-**CNI DEL Flow**:
-```go
-func (pr *PodRequest) CmdDel(...) error {
-    // 1. Delete OVS port
-    ovs-vsctl --if-exists del-port br-int <hostVethName>
+`ConfigureInterface` creates the veth pair (or moves the VF), attaches the host side to `br-int` with `external_ids:iface-id` set to the logical port name, and configures addresses, routes and MTU inside the pod network namespace.
 
-    // 2. Delete veth pair (automatic when port deleted)
-
-    // 3. Clean up pod routes
-
-    return nil
-}
-```
+**CNI DEL Flow** (`cmdDel` in `go-controller/pkg/cni/cni.go`): looks up the pod (a missing pod is not an error), resolves the NAD key, releases a DHCP lease if one was taken, and unconfigures the pod interface. It returns an empty result on success.
 
 **Example veth Configuration**:
 ```
@@ -500,7 +544,6 @@ ovs-vsctl show
 Bridge br-int
     Port 12345678901234_eth0
         Interface 12345678901234_eth0
-            type: internal
             external_ids: {iface-id="default_mypod"}
 
 # Pod side (in pod netns)
@@ -521,19 +564,35 @@ default via 10.244.0.1 dev eth0
 
 **Bootstrap Flows**:
 
-Ensures br-int has basic flows to prevent total connectivity loss:
+If the gateway bridge of the default network only has the default NORMAL flow, port security flows are installed on it before the gateway is initialized (`bootstrapOVSFlows` in `go-controller/pkg/node/openflow_manager.go`):
 
 ```go
-func bootstrapOVSFlows(nodeName string) error {
-    // Check if only normal flow present
-    stdout, _, err := util.RunOVSOfctl("dump-flows", "br-int")
-    if strings.Contains(stdout, "actions=NORMAL") && flowCount == 1 {
-        // Add default drop rule to force ovn-controller to program flows
-        _, _, err = util.RunOVSOfctl(
-            "add-flow", "br-int",
-            "table=0,priority=0,actions=drop",
-        )
+func bootstrapOVSFlows(ovsClient libovsdbclient.Client, nodeName string) error {
+    // ... list OVS interfaces and find the default network patch port
+    //     (patch-<bridge>_<node>-to-br-int); return if there is none ...
+
+    // get the current flows and if there is more than just default flow, we dont need to bootstrap
+    flows, err := util.GetOFFlows(bridge)
+    // ...
+    if len(flows) > 1 {
+        return nil
     }
+
+    // ... get the ofport of the patch port and the bridge MAC address ...
+
+    var dftFlows []string
+    // table 0, check packets coming from OVN have the correct mac address
+    dftFlows = append(dftFlows,
+        fmt.Sprintf("cookie=%s, priority=10, table=0, in_port=%s, dl_src=%s, actions=output:NORMAL",
+            nodetypes.DefaultOpenFlowCookie, ofportPatch, bridgeMACAddress))
+    dftFlows = append(dftFlows,
+        fmt.Sprintf("cookie=%s, priority=9, table=0, in_port=%s, actions=drop",
+            nodetypes.DefaultOpenFlowCookie, ofportPatch))
+    dftFlows = append(dftFlows, "priority=0, table=0, actions=output:NORMAL")
+
+    _, stderr, err = util.ReplaceOFFlows(bridge, dftFlows)
+    // ...
+    return nil
 }
 ```
 
@@ -541,31 +600,70 @@ func bootstrapOVSFlows(nodeName string) error {
 
 ```go
 func setupOVNNode(node *corev1.Node) error {
-    // Set OVN external IDs in OVSDB
-    ovs-vsctl set Open_vSwitch . \
-        external_ids:ovn-encap-type=geneve \
-        external_ids:ovn-encap-ip=<node-ip> \
-        external_ids:ovn-remote-probe-interval=100000 \
-        external_ids:ovn-bridge-remote-probe-interval=60000 \
-        external_ids:ovn-is-interconn=true \
-        external_ids:ovn-monitor-all=true \
-        external_ids:hostname=<node-name> \
-        external_ids:ovn-set-local-ip="true"
+    // ... determine and validate the encap IP (defaults to the node primary IP) ...
+
+    setExternalIdsCmd := []string{
+        "set",
+        "Open_vSwitch",
+        ".",
+        fmt.Sprintf("external_ids:ovn-encap-type=%s", config.Default.EncapType),
+        fmt.Sprintf("external_ids:ovn-encap-ip=%s", config.Default.EffectiveEncapIP),
+        fmt.Sprintf("external_ids:ovn-remote-probe-interval=%d",
+            config.Default.InactivityProbe),
+        fmt.Sprintf("external_ids:ovn-bridge-remote-probe-interval=%d",
+            config.Default.OpenFlowProbe),
+        fmt.Sprintf("other_config:bundle-idle-timeout=%d",
+            config.Default.OpenFlowProbe),
+        // Tell ovn-controller to make this node/chassis an interconnect gateway.
+        "external_ids:ovn-is-interconn=true",
+        fmt.Sprintf("external_ids:ovn-monitor-all=%t", config.Default.MonitorAll),
+        fmt.Sprintf("external_ids:ovn-ofctrl-wait-before-clear=%d", config.Default.OfctrlWaitBeforeClear),
+        fmt.Sprintf("external_ids:ovn-enable-lflow-cache=%t", config.Default.LFlowCacheEnable),
+        // when creating tunnel ports set local_ip, helps ensures multiple interfaces and ipv6 will work
+        "external_ids:ovn-set-local-ip=\"true\"",
+    }
+    // ... optional lflow cache limits; external_ids:hostname in full and DPU-host modes ...
+
+    _, stderr, err := util.RunOVSVsctl(setExternalIdsCmd...)
+    // ...
+
+    // clear stale and set new ovs flow targets (NetFlow/sFlow/IPFIX) if needed
+    err = clearOVSFlowTargets()
+    // ...
+    err = setOVSFlowTargets(node)
+    // ...
+    return nil
 }
 ```
 
-**Encap Port Configuration**:
+**Encap Port Configuration** (only when `config.Default.EncapPort` differs from the default):
 
 ```go
 func setEncapPort(ctx context.Context) error {
-    // Set Geneve port (default: 6081)
-    chassisID, err := util.GetNodeChassisID()
-
-    // Wait for chassis registration in SBDB
-    uuid := waitForEncapUUID(chassisID)
-
-    // Set encap port
-    ovn-sbctl set encap <uuid> options:dst_port=6081
+    systemID, err := util.GetNodeChassisID()
+    if err != nil {
+        return err
+    }
+    var uuid string
+    err = wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, 300*time.Second, true,
+        func(_ context.Context) (bool, error) {
+            uuid, _, err = util.RunOVNSbctl("--data=bare", "--no-heading", "--columns=_uuid", "find", "Encap",
+                fmt.Sprintf("chassis_name=%s", systemID))
+            return len(uuid) != 0, err
+        })
+    if err != nil {
+        return err
+    }
+    if len(uuid) == 0 {
+        return fmt.Errorf("unable to find encap uuid to set geneve port for chassis %s", systemID)
+    }
+    _, stderr, errSet := util.RunOVNSbctl("set", "encap", uuid,
+        fmt.Sprintf("options:dst_port=%d", config.Default.EncapPort),
+    )
+    if errSet != nil {
+        return fmt.Errorf("error setting OVS encap-port: %v\n  %q", errSet, stderr)
+    }
+    return nil
 }
 ```
 
@@ -584,92 +682,76 @@ ovs-vsctl set bridge br-int \
 
 ### 5. Conntrack Management
 
-**Purpose**: Clean up stale conntrack entries when services or external gateways change.
+**Purpose**: Clean up stale conntrack entries when service endpoints are removed.
 
-**Periodic Cleanup Loop**:
-```go
-func (nc *DefaultNodeNetworkController) Start() {
-    // Every minute cleanup stale conntrack entries
-    go wait.Until(func() {
-        nc.checkAndDeleteStaleConntrackEntries()
-    }, time.Minute*1, nc.stopChan)
-}
-```
+There is no periodic cleanup loop and no namespace watch in this controller. The only conntrack cleanup it performs is driven by EndpointSlice update and delete events (`WatchEndpointSlices`, full and DPU modes). Conntrack cleanup for external gateways is done by the APB Route node controller, see [APB Route Node Controller](apbroute-node-controller.md).
 
 **Service Endpoint Conntrack Cleanup**:
 
 ```go
-func (nc *DefaultNodeNetworkController) reconcileConntrackUponEndpointSliceEvents(
-    oldEndpointSlice, newEndpointSlice *discovery.EndpointSlice,
-) error {
-    // Only cleanup for UDP services (TCP has connection tracking)
+func (nc *DefaultNodeNetworkController) reconcileConntrackUponEndpointSliceEvents(oldEndpointSlice, newEndpointSlice *discovery.EndpointSlice) error {
+    var errors []error
+    if oldEndpointSlice == nil {
+        // nothing to do upon an add event
+        return nil
+    }
+    namespacedName, err := util.ServiceNamespacedNameFromEndpointSlice(oldEndpointSlice)
+    if err != nil {
+        return fmt.Errorf("cannot reconcile conntrack: %v", err)
+    }
+    svc, err := nc.watchFactory.GetService(namespacedName.Namespace, namespacedName.Name)
+    if err != nil {
+        if apierrors.IsNotFound(err) {
+            // service is not found, likely deleted, flushing service conntrack entries will be handled at service reconciliation. No-op here.
+            return nil
+        }
+        return fmt.Errorf("error while retrieving service for endpointslice %s/%s when reconciling conntrack: %v",
+            oldEndpointSlice.Namespace, oldEndpointSlice.Name, err)
+    }
     for _, oldPort := range oldEndpointSlice.Ports {
-        if *oldPort.Protocol != corev1.ProtocolUDP {
+        if *oldPort.Protocol != corev1.ProtocolUDP { // flush conntrack only for UDP
             continue
         }
-
         for _, oldEndpoint := range oldEndpointSlice.Endpoints {
             for _, oldIP := range oldEndpoint.Addresses {
-                // Check if IP still in new endpoint slice
-                if newEndpointSlice != nil && containsEndpoint(newEndpointSlice, oldIP) {
-                    continue  // Still present, skip
+                oldIPStr := utilnet.ParseIPSloppy(oldIP).String()
+                // upon an update event, remove conntrack entries for IP addresses that are no longer
+                // in the endpointslice, skip otherwise
+                if newEndpointSlice != nil && util.DoesEndpointSliceContainEligibleEndpoint(newEndpointSlice, oldIPStr, *oldPort.Port, *oldPort.Protocol, svc) {
+                    continue
+                }
+                portName := ""
+                if oldPort.Name != nil {
+                    portName = *oldPort.Name
+                }
+                servicePort, err := util.FindServicePortForEndpointSlicePort(svc, portName, *oldPort.Protocol)
+                if err != nil {
+                    continue
+                }
+                // upon update and delete events, flush UDP conntrack for Service port
+                if _, err := util.DeleteConntrackServicePort(oldIPStr, servicePort.Port, *oldPort.Protocol,
+                    netlink.ConntrackReplyAnyIP, nil); err != nil {
                 }
 
-                // IP removed, flush conntrack
-                util.DeleteConntrackServicePort(
-                    oldIP,              // backend IP
-                    servicePort.Port,   // service port
-                    corev1.ProtocolUDP,
-                    netlink.ConntrackReplyAnyIP,
-                    nil,
-                )
-
-                // Also flush NodePort conntrack if applicable
-                if util.ServiceTypeHasNodePort(svc) {
-                    util.DeleteConntrackServicePort(
-                        oldIP,
-                        servicePort.NodePort,
-                        corev1.ProtocolUDP,
-                        netlink.ConntrackReplyAnyIP,
-                        nil,
-                    )
+                // Flush UDP conntrack entries for NodePort (and LoadBalancer services that allocate NodePorts)
+                // TODO: Once vishvananda/netlink support ConntrackFilterType '--reply-port-src', we can use one DeleteConntrackServicePort() call
+                //       conntrack entries for both ClusterIP and NodePort.
+                if util.ServiceTypeHasNodePort(svc) && servicePort.NodePort > 0 {
+                    if _, err := util.DeleteConntrackServicePort(oldIPStr, servicePort.NodePort, *oldPort.Protocol,
+                        netlink.ConntrackReplyAnyIP, nil); err != nil {
+                    }
                 }
             }
         }
     }
-}
-```
+    return utilerrors.Join(errors...)
 
-**External Gateway Conntrack Cleanup**:
-
-```go
-func (nc *DefaultNodeNetworkController) syncConntrackForExternalGateways(
-    ns *corev1.Namespace,
-) error {
-    // Gather gateway IPs from annotations
-    gatewayIPs := sets.New[string]()
-
-    // From Admin Policy Based External Route
-    apbIPs, err := nc.apbExternalRouteNodeController.GetAdminPolicyBasedExternalRouteIPsForTargetNamespace(ns.Name)
-    gatewayIPs = gatewayIPs.Insert(apbIPs.UnsortedList()...)
-
-    // From k8s.ovn.org/external-gw-pod-ips annotation
-    gatewayIPs = gatewayIPs.Insert(strings.Split(ns.Annotations[util.ExternalGatewayPodIPsAnnotation], ",")...)
-
-    // From k8s.ovn.org/routing-external-gws annotation
-    gatewayIPs = gatewayIPs.Insert(strings.Split(ns.Annotations[util.RoutingExternalGWsAnnotation], ",")...)
-
-    // Flush conntrack for pods in namespace to removed gateway IPs
-    return util.SyncConntrackForExternalGateways(gatewayIPs, nil, func() ([]*corev1.Pod, error) {
-        return nc.watchFactory.GetPods(ns.Name)
-    })
 }
 ```
 
 **Why Conntrack Cleanup?**:
 - UDP services: No connection state, stale entries can blackhole traffic
 - NodePort services: Backend changes require conntrack flush
-- External gateways: Gateway pod deletion leaves stale conntrack entries
 
 ---
 
@@ -681,28 +763,48 @@ func (nc *DefaultNodeNetworkController) syncConntrackForExternalGateways(
 
 ```go
 func (nc *DefaultNodeNetworkController) addOrUpdateNode(node *corev1.Node) error {
-    // Get all node IPs (v4 and v6)
+    var nftElems []knftables.Object
+    var addrs []string
+
+    // Use GetNodeAddresses to get all node IPs (including current node for openflow)
     ipsv4, ipsv6, err := util.GetNodeAddresses(config.IPv4Mode, config.IPv6Mode, node)
+    if err != nil {
+        return fmt.Errorf("failed to get node addresses for node %q: %w", node.Name, err)
+    }
 
-    // Add to nftables sets (for iptables blocking)
-    var nftElems []*knftables.Element
+    // Process IPv4 addresses
     for _, nodeIP := range ipsv4 {
-        nftElems = append(nftElems, &knftables.Element{
-            Set: types.NFTRemoteNodeIPsv4,
-            Key: []string{nodeIP.String()},
-        })
+        addrs = append(addrs, nodeIP.String())
+        // Only add to nftables if this is remote node
+        if (config.IsModeDPUHost() || config.IsModeFull()) && node.Name != nc.name {
+            nftElems = append(nftElems, &knftables.Element{
+                Set: types.NFTRemoteNodeIPsv4,
+                Key: []string{nodeIP.String()},
+            })
+        }
     }
-    for _, nodeIP := range ipsv6 {
-        nftElems = append(nftElems, &knftables.Element{
-            Set: types.NFTRemoteNodeIPsv6,
-            Key: []string{nodeIP.String()},
-        })
-    }
-    nodenft.UpdateNFTElements(nftElems)
 
-    // Add to OpenFlow PMTUD flow cache (for br-ex flows)
+    // Process IPv6 addresses
+    for _, nodeIP := range ipsv6 {
+        addrs = append(addrs, nodeIP.String())
+        // Only add to nftables if this is remote node
+        if (config.IsModeDPUHost() || config.IsModeFull()) && node.Name != nc.name {
+            nftElems = append(nftElems, &knftables.Element{
+                Set: types.NFTRemoteNodeIPsv6,
+                Key: []string{nodeIP.String()},
+            })
+        }
+    }
+    if (config.IsModeDPUHost() || config.IsModeFull()) && len(nftElems) > 0 {
+        if err := nodenft.AddObjects(nftElems); err != nil {
+            return fmt.Errorf("unable to update NFT elements for node %q, error: %w", node.Name, err)
+        }
+    }
+
     gw := nc.Gateway.(*gateway)
-    gw.openflowManager.updateBridgePMTUDFlowCache(getPMTUDKey(node.Name), allIPs)
+    gw.openflowManager.updateBridgePMTUDFlowCache(getPMTUDKey(node.Name), addrs)
+
+    return nil
 }
 ```
 
@@ -1284,8 +1386,7 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | grep c
 **Common Causes**:
 1. Conntrack cleanup disabled
 2. EndpointSlice watch not working
-3. Namespace annotation missing
-4. Cleanup loop not running
+3. Endpoint still considered eligible in the new EndpointSlice
 
 **Resolution**:
 ```bash
@@ -1295,10 +1396,7 @@ conntrack -D -p udp --dport <service-port>
 # 2. Check EndpointSlice watch
 kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | grep "Watch.*EndpointSlice"
 
-# 3. Verify cleanup loop running
-kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | grep "checkAndDeleteStaleConntrackEntries"
-
-# 4. Restart ovnkube-node
+# 3. Restart ovnkube-node
 kubectl delete pod -n ovn-kubernetes ovnkube-node-<pod>
 ```
 
@@ -1462,63 +1560,46 @@ Zone 2 (worker-3):
 type DefaultNodeNetworkController struct {
     BaseNodeNetworkController
 
-    // Management port controller
     mgmtPortController managementport.Controller
-
-    // Gateway (shared or local)
-    Gateway Gateway
+    Gateway            Gateway
 
     // Node healthcheck server for cloud load balancers
     healthzServer *proxierHealthUpdater
+    routeManager  *routemanager.Controller
+    linkManager   *linkmanager.Controller
 
-    // Route manager for configuring routes
-    routeManager *routemanager.Controller
-
-    // Link manager for tracking interface MAC changes
-    linkManager *linkmanager.Controller
-
-    // Retry frameworks for conntrack cleanup
-    retryNamespaces     *retry.RetryFramework
+    // retry framework for endpoint slices, used for the removal of stale conntrack entries for services
     retryEndpointSlices *retry.RetryFramework
-    retryNodes          *retry.RetryFramework
 
-    // APB Route node controller
+    // retry framework for nodes, used for updating routes/nftables rules for node PMTUD guarding
+    retryNodes *retry.RetryFramework
+
+    dpuNodeLeaseManager *dpulease.Manager
+
     apbExternalRouteNodeController *apbroute.ExternalGatewayNodeController
 
-    // CNI server (Unix socket)
     cniServer *cni.Server
 
-    // UDN host isolation manager
     udnHostIsolationManager *UDNHostIsolationManager
 
-    // Node address (primary IP)
+    masqReconciler *masqueradeReconciler
+
     nodeAddress net.IP
-
-    // SB zone name
-    sbZone string
-
-    // OVS client (libovsdb)
-    ovsClient client.Client
 }
 ```
 
+The OVS client (`ovsClient`), the watch factory and the network manager live in the embedded `BaseNodeNetworkController`.
+
 **CNI Server**:
 ```go
+// go-controller/pkg/cni/types.go
 type Server struct {
-    // Unix socket listener
-    listener net.Listener
-
-    // HTTP server
     http.Server
-
-    // Kubernetes clientset
-    clientset *kubernetes.Clientset
-
-    // Network manager
+    clientSet      *ClientSet
+    kubeAuth       *KubeAPIAuth
     networkManager networkmanager.Interface
-
-    // OVS client
-    ovsClient client.Client
+    ovsClient      client.Client
+    dpuHealth      DPUStatusProvider
 }
 ```
 
@@ -1526,29 +1607,37 @@ type Server struct {
 
 **Init** (Phase 1):
 ```go
+// Order of operations (full mode); DPU and DPU-host modes skip some steps
 func (nc *DefaultNodeNetworkController) Init(ctx context.Context) error {
     // 1. Configure global forwarding
     configureGlobalForwarding()
 
-    // 2. Bootstrap OVS flows
-    bootstrapOVSFlows(nc.name)
+    // 2. Bootstrap OVS flows on the gateway bridge
+    bootstrapOVSFlows(nc.ovsClient, nc.name)
 
-    // 3. Wait for node logical switch
-    wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, 300*time.Second, ...)
-
-    // 4. Setup OVN node configuration
+    // 3. Setup OVN node configuration (OVS external IDs)
+    config.OvnSouth.SetOVNRemote()
     setupOVNNode(node)
 
-    // 5. Create management port controller
-    nc.mgmtPortController, err = createNodeManagementPortController(...)
-
-    // 6. Initialize gateway (pre-start)
-    nc.Gateway, err = nc.initGatewayPreStart(...)
-
-    // 7. Setup UDN host isolation
+    // 4. Setup UDN host isolation (or clean it up when not enabled)
     if nc.udnHostIsolationManager != nil {
         nc.udnHostIsolationManager.Start(ctx)
     }
+
+    // 5. Wait (up to 300s) for the node subnet annotation of the default network
+    wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, 300*time.Second, true, ...)
+
+    // 6. Create the CNI server (started later, in Start)
+    cniServer, err = cni.NewCNIServer(nc.watchFactory, kclient.KClient, nc.networkManager, nc.ovsClient, dpuHealth)
+
+    // 7. Create management port controller
+    nc.mgmtPortController, err = createNodeManagementPortController(...)
+
+    // 8. Annotate the node (encap IPs) and run the node annotator
+    nodeAnnotator.Run()
+
+    // 9. Initialize gateway (pre-start)
+    nc.Gateway, err = nc.initGatewayPreStart(subnets, nodeAnnotator, nc.mgmtPortController)
 
     return nil
 }
@@ -1556,40 +1645,44 @@ func (nc *DefaultNodeNetworkController) Init(ctx context.Context) error {
 
 **Start** (Phase 2):
 ```go
-func (nc *DefaultNodeNetworkController) Start(ctx context.Context) error {
+// Order of operations (full mode)
+func (nc *DefaultNodeNetworkController) Start(ctx context.Context) (err error) {
     // 1. Complete gateway initialization
     nc.initGatewayMainStart(gw, waiter)
 
-    // 2. Wait for gateway and management port readiness
+    // 2. Set the Geneve port if it is not the default
+    setEncapPort(ctx)
+
+    // 3. Wait for gateway and management port readiness, then start the gateway
     waiter.Wait()
     nc.Gateway.Start()
 
-    // 3. Configure service routes
+    // 4. Configure service routes
     configureSvcRouteViaInterface(nc.routeManager, nc.Gateway.GetGatewayIface(), DummyNextHopIPs())
 
-    // 4. Start management port controller
+    // 5. Start the hybrid overlay node controller (if enabled)
+
+    // 6. Start management port controller
     nc.mgmtPortController.Start(nc.stopChan)
 
-    // 5. Start CNI server
-    nc.cniServer.Start(cni.ServerRunDir)
-
-    // 6. Write CNI config file
-    config.WriteCNIConfig()
-
-    // 7. Start sub-controllers
-    egressip.NewController(...).Run(nc.stopChan, nc.wg, 1)
-    egressservice.NewController(...).Run(nc.wg, 1)
-    nc.apbExternalRouteNodeController.Run(nc.wg, 1)
+    // 7. Start the EgressIP health checking server (if EgressIP is enabled)
+    nc.startEgressIPHealthCheckingServer(nc.mgmtPortController)
 
     // 8. Watch resources
-    nc.WatchNamespaces()
     nc.WatchEndpointSlices()
     nc.WatchNodes()
 
-    // 9. Periodic conntrack cleanup
-    go wait.Until(func() {
-        nc.checkAndDeleteStaleConntrackEntries()
-    }, time.Minute*1, nc.stopChan)
+    // 9. Start CNI server and write the CNI config file
+    nc.cniServer.Start(cni.ServerRunDir)
+    config.WriteCNIConfig()
+
+    // 10. Start sub-controllers (each only if its feature is enabled)
+    egressservice.NewController(...).Run(nc.wg, 1)
+    nc.apbExternalRouteNodeController.Run(nc.wg, 1)
+    egressip.NewController(...).Run(nc.stopChan, nc.wg, 1)
+
+    // 11. Start the link manager and OVS CPU pinning
+    nc.linkManager.Run(nc.stopChan, nc.wg)
 
     return nil
 }
@@ -1642,3 +1735,5 @@ func (nc *DefaultNodeNetworkController) Start(ctx context.Context) error {
 - **Previous**: [UDN Enabled Services Controller](../ovn-controller/udnenabledsvc-controller.md)
 - **Next**: [User Defined Node Network Controller](userdefinednode-network-controller.md)
 - **Up**: [Node-Level Controllers](../index.md#node-level-controllers-ovnkube-node)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

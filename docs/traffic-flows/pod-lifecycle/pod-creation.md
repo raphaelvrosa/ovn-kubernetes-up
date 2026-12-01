@@ -96,25 +96,40 @@ The zone controller (running in the `ovnkube-controller` container) watches for 
 assigned to nodes in its zone:
 
 ```go
-// go-controller/pkg/ovn/base_network_controller_pods.go:790
+// go-controller/pkg/ovn/base_network_controller_pods.go
+// WatchPods starts the watching of the Pod resource and calls back the appropriate handler logic
 func (bnc *BaseNetworkController) WatchPods() error {
-    // Watch for Pods assigned to nodes in this zone
-    bnc.watchFactory.AddPodHandler(...)
+    if bnc.podHandler != nil {
+        return nil
+    }
+
+    handler, err := bnc.retryPods.WatchResource()
+    if err == nil {
+        bnc.podHandler = handler
+    }
+    return err
 }
 ```
+
+Pod events are delivered through the retry framework; for a pod scheduled on a node in this
+zone the add path ends in `addLogicalPortToNetwork`.
 
 **Step 2.2**: Controller allocates IP and MAC
 
 ```go
-// go-controller/pkg/ovn/base_network_controller_pods.go:459
-func (bnc *BaseNetworkController) addLogicalPortToNetwork(pod *corev1.Pod, ...) {
-    // Allocate IP from node subnet (e.g., 10.244.0.0/24)
-    podIP := bnc.allocateIP(pod)
-    // podIP = 10.244.0.3
+// go-controller/pkg/ovn/base_network_controller_pods.go
+func (bnc *BaseNetworkController) addLogicalPortToNetwork(ctx context.Context, pod *corev1.Pod, nadKey string,
+    network *nadapi.NetworkSelectionElement, enable *bool) (ops []ovsdb.Operation,
+    lsp *nbdb.LogicalSwitchPort, podAnnotation *util.PodAnnotation, newlyCreatedPort bool, err error) {
+    // ... wait for the node's logical switch, look up an existing LSP for the pod
 
-    // Derive MAC from IP: 0a:58:<IP-octets-in-hex>
-    // 10.244.0.3 → 0a:58:0a:f4:00:03
-    podMAC := util.IPAddrToHWAddr(podIP)
+    // For the default network, allocatePodAnnotation allocates the IP from the
+    // node subnet (e.g., 10.244.0.0/24 → 10.244.0.3), derives the MAC with
+    // util.IPAddrToHWAddr (10.244.0.3 → 0a:58:0a:f4:00:03) unless a MAC was
+    // requested, and writes the k8s.ovn.org/pod-networks annotation (Step 2.3)
+    podAnnotation, annotationUpdated, err = bnc.allocatePodAnnotation(
+        ctx, pod, existingLSP, podDesc, nadKey, network, networkRole)
+    // ... build the LSP (Step 2.4)
 }
 ```
 
@@ -157,15 +172,18 @@ annotations:
 
 **Step 2.4**: Controller creates Logical Switch Port in NBDB
 
-```go
-// go-controller/pkg/ovn/base_network_controller_pods.go:615
-lsp.ExternalIDs = map[string]string{"namespace": pod.Namespace, "pod": "true"}
+All of the following is set in `addLogicalPortToNetwork`
+(`go-controller/pkg/ovn/base_network_controller_pods.go`), in this order:
 
-// go-controller/pkg/ovn/base_network_controller_pods.go:542
+```go
+// only for a new LSP, or an existing one that already had the option
 lsp.Options["iface-id-ver"] = string(pod.UID)
 
-// go-controller/pkg/ovn/base_network_controller_pods.go:574
-lsp.Options["requested-chassis"] = chassisID
+// unless config.Kubernetes.DisableRequestedChassis is set;
+// chassisID comes from the node's chassis ID annotation
+lsp.Options[libovsdbops.RequestedChassis] = chassisID
+
+lsp.ExternalIDs = map[string]string{"namespace": pod.Namespace, "pod": "true"}
 ```
 
 The controller creates the LSP on the node's logical switch with:
@@ -253,32 +271,38 @@ running inside the `ovnkube-controller` container via a Unix socket:
 // go-controller/cmd/ovn-k8s-cni-overlay/ovn-k8s-cni-overlay.go
 // Connects to CNI server socket
 
-// go-controller/pkg/cni/types.go:29-32
+// go-controller/pkg/cni/types.go
 const ServerRunDir string = "/var/run/ovn-kubernetes/cni/"
 const serverSocketName string = "ovn-cni-server.sock"
-// Full path: /var/run/ovn-kubernetes/cni/ovn-cni-server.sock
+const serverSocketPath string = ServerRunDir + "/" + serverSocketName
 ```
 
 **Step 4.3**: CNI Server retrieves Pod annotations and configures interface
 
 ```go
-// go-controller/pkg/cni/cni.go:114
-func (pr *PodRequest) cmdAdd(...) (*Response, error) {
-    // Get pod with annotations from API server
-    pod, _, _, err := GetPodWithAnnotations(...)
+// go-controller/pkg/cni/cni.go
+func (pr *PodRequest) cmdAdd(kubeAuth *KubeAPIAuth, clientset *ClientSet, ovsClient client.Client) (*Response, error) {
+    // ... look up the pod (UID-aware) and resolve the NAD key
+
+    // Wait for the pod-networks annotation and get the IP address and MAC address of the pod
+    pod, annotations, podNADAnnotation, err := getPodWithAnnotations(
+        pr.ctx, clientset, namespace, podName, pr.nadKey, pr.PodUID, true, annotCondFn)
+    // ...
 
     // Build interface info from pod annotation
-    podInterfaceInfo := pr.buildPodInterfaceInfo(annotations, podAnnotation, ...)
+    podInterfaceInfo, err := pr.buildPodInterfaceInfo(annotations, podNADAnnotation, netdevName)
+    // ...
 
-    // Configure the interface (veth, netns, OVS)
-    result, err := getCNIResult(pr, getter, podInterfaceInfo)
+    // Configure the interface (veth, netns, OVS); skipped in unprivileged mode,
+    // where the shim does it from the returned PodInterfaceInfo
+    response.Result, err = getCNIResult(pr, ovsClient, clientset, podInterfaceInfo)
+    // ...
 }
 
-// go-controller/pkg/cni/cni.go:345
-func getCNIResult(pr *PodRequest, getter PodInfoGetter, podInterfaceInfo *PodInterfaceInfo) (*current.Result, error) {
+func getCNIResult(pr *PodRequest, ovsClient client.Client, getter PodInfoGetter, podInterfaceInfo *PodInterfaceInfo) (*current.Result, error) {
     // ConfigureInterface: creates veth, moves to netns, adds to OVS
-    interfacesArray, err := podRequestInterfaceOps.ConfigureInterface(pr, getter, podInterfaceInfo)
-    // Builds CNI result with IPs and gateway
+    interfacesArray, err := podRequestInterfaceOps.ConfigureInterface(pr, ovsClient, getter, podInterfaceInfo)
+    // ... builds CNI result with IPs and gateway
 }
 ```
 
@@ -366,19 +390,29 @@ The CNI server adds the host-side veth to br-int and sets external_ids for OVN p
 and CNI readiness tracking:
 
 ```go
-// go-controller/pkg/cni/helper_linux.go:515
-func ConfigureOVS(ctx context.Context, namespace, podName, podIfName, hostIfaceName string,
-    ifInfo *PodInterfaceInfo, sandboxID, deviceID string, ...) error {
+// go-controller/pkg/cni/helper_linux.go
+func ConfigureOVS(ctx context.Context, ovsClient client.Client, namespace, podName, podIfName, hostIfaceName string,
+    ifInfo *PodInterfaceInfo, sandboxID, deviceID string, isVFIO bool, getter PodInfoGetter) error {
 
-    ovsArgs := []string{
-        "--may-exist", "add-port", "br-int", hostIfaceName, "other_config:transient=true",
-        "--", "set", "interface", hostIfaceName,
-        fmt.Sprintf("external_ids:attached_mac=%s", ifInfo.MAC),
-        fmt.Sprintf("external_ids:iface-id=%s", ifaceID),
-        fmt.Sprintf("external_ids:iface-id-ver=%s", initialPodUID),
-        fmt.Sprintf("external_ids:sandbox=%s", sandboxID),
+    ifaceID := util.GetIfaceId(namespace, podName)
+    // ...
+    initialPodUID := ifInfo.PodUID
+    // ... remove stale OVS ports that carry the same iface-id (deleteStalePodPorts)
+
+    // Add the new sandbox's OVS port, tag the port as transient so stale
+    // pod ports are scrubbed on hard reboot
+    extIDs := map[string]string{
+        "attached_mac": ifInfo.MAC.String(),
+        "iface-id":     ifaceID,
+        "iface-id-ver": initialPodUID,
+        "sandbox":      sandboxID,
     }
-    // Also sets: pod-if-name, ip_addresses
+    // ... also sets pod-if-name and ip_addresses (plus network/NAD IDs for UDNs)
+
+    if err := addOrUpdatePodPort(ovsClient, hostIfaceName, extIDs, useDPDK, ifInfo.MTU, stripDefaultNetIDs); err != nil {
+        return err
+    }
+    // ... apply pod bandwidth limits, then wait for ovn-installed (Step 6.4)
 }
 ```
 
@@ -484,7 +518,7 @@ The CNI server polls the OVS interface's `external_ids:ovn-installed` field. Onc
 reads `"true"`, the CNI ADD operation is complete:
 
 ```go
-// go-controller/pkg/cni/ovs.go:205
+// go-controller/pkg/cni/ovs.go (waitForPodInterface, called from ConfigureOVS)
 columns := []string{"external-ids:iface-id", "external-ids:ovn-installed"}
 // Polls until ovn-installed=true or timeout
 ```
@@ -763,3 +797,5 @@ kubectl get node <node> -o yaml | grep "k8s.ovn.org/node-subnets"
 |---------|------|--------|---------|
 | 1.0 | 2026-04-17 | Documentation Team | Initial pod creation workflow |
 | 2.0 | 2026-07-21 | Documentation Team | Validated against KIND cluster; fixed external_ids, options, OVS interface details, routes, CNI version, source paths, container names, ARP behavior |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

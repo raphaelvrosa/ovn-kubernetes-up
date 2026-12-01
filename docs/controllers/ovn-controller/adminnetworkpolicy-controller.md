@@ -762,39 +762,35 @@ ovn-controller: ACL Action=allow-related Priority=29500 Match="inport == @anp_we
 
 ### Zone-Scoped Reconciliation
 
-Each zone controller only processes pods **scheduled in its local zone**:
+Each zone controller only processes subject pods **scheduled on its own node** (one node per zone):
 
 ```go
 func (c *Controller) convertANPSubjectToLSPs(anp *adminNetworkPolicyState) ([]*nbdb.LogicalSwitchPort, error) {
-    for _, pod := range pods {
-        // Skip pods not in local zone
-        if !c.isPodScheduledinLocalZone(pod) {
-            continue
+    lsports := []*nbdb.LogicalSwitchPort{}
+    // ... (for every namespace matching the subject namespace selector,
+    //      list the pods matching the subject pod selector)
+        for _, pod := range pods {
+            // Skip host-networked pods, completed pods and pods not on the local node
+            if util.PodWantsHostNetwork(pod) || util.PodCompleted(pod) || !c.isPodScheduledOnLocalNode(pod) {
+                continue
+            }
+            logicalPortName := util.GetLogicalPortName(pod.Namespace, pod.Name)
+            lsp := &nbdb.LogicalSwitchPort{Name: logicalPortName}
+            lsp, err = libovsdbops.GetLogicalSwitchPort(c.nbClient, lsp)
+            // ... (a missing LSP is skipped; the pod update event handles it later)
+            lsports = append(lsports, lsp)
+            // ... (records the port UUID, the pod in the namespace cache and named ports)
         }
-
-        logicalPortName := util.GetLogicalPortName(pod.Namespace, pod.Name)
-        lsp, err := libovsdbops.GetLogicalSwitchPort(c.nbClient, &nbdb.LogicalSwitchPort{Name: logicalPortName})
-        lsports = append(lsports, lsp)
-    }
+    // ...
     return lsports, nil
 }
 ```
 
-**Zone Determination**:
+**Local Node Determination**:
 ```go
-// isPodScheduledinLocalZone checks if pod's node is in the same zone as this controller
-func (bnc *BaseNetworkController) isPodScheduledinLocalZone(pod *corev1.Pod) bool {
-    if !util.PodScheduled(pod) {
-        return false  // Treat unscheduled pods as remote
-    }
-
-    node, err := bnc.watchFactory.GetNode(pod.Spec.NodeName)
-    if err != nil {
-        return false  // Treat unknown nodes as remote
-    }
-
-    nodeZone := node.Labels["k8s.ovn.org/zone"]
-    return nodeZone == bnc.zone
+// go-controller/pkg/ovn/controller/admin_network_policy/admin_network_policy.go
+func (c *Controller) isPodScheduledOnLocalNode(pod *corev1.Pod) bool {
+    return util.PodScheduled(pod) && pod.Spec.NodeName == c.nodeName
 }
 ```
 
@@ -806,28 +802,31 @@ func (bnc *BaseNetworkController) isPodScheduledinLocalZone(pod *corev1.Pod) boo
 
 ### Controller Configuration
 
-**Initialization** (in `default_network_controller.go`):
+**Initialization** (`newANPController` in `go-controller/pkg/ovn/ovn.go`):
 ```go
-anpController, err := adminnetworkpolicy.NewController(
-    "default network controller admin network policy",  // controllerName
-    oc.nbClient,
-    oc.anpClientSet,
-    oc.watchFactory.ANPInformer(),
-    oc.watchFactory.BANPInformer(),
-    oc.watchFactory.NamespaceInformer(),
-    oc.watchFactory.PodInformer(),
-    oc.watchFactory.NodeInformer(),
-    oc.addressSetFactory,
-    oc.isPodScheduledinLocalZone,
-    oc.zone,
-    oc.recorder,
-    oc.observabilityManager,
-)
-
-go anpController.Run(5, stopCh)  // 5 worker threads per queue
+func (oc *DefaultNetworkController) newANPController() error {
+    var err error
+    oc.anpController, err = anpcontroller.NewController(
+        ovntypes.DefaultNetworkControllerName,  // controllerName
+        oc.nbClient,
+        oc.kube.ANPClient,
+        oc.watchFactory.ANPInformer(),
+        oc.watchFactory.BANPInformer(),
+        oc.watchFactory.NamespaceCoreInformer(),
+        oc.watchFactory.PodCoreInformer(),
+        oc.watchFactory.NodeCoreInformer(),
+        oc.addressSetFactory,
+        oc.nodeName,
+        oc.recorder,
+        oc.observManager,
+    )
+    return err
+}
 ```
 
-**Worker Threads**: 5 threads per queue × 5 queues = **25 worker goroutines** total.
+The controller is started from `DefaultNetworkController.run` with `oc.anpController.Run(1, oc.stopChan)` in its own goroutine.
+
+**Worker Threads**: 1 thread per queue × 5 queues = **5 worker goroutines** total.
 
 ### CLI Flags & Environment Variables
 
@@ -1023,7 +1022,7 @@ ovn-nbctl get Port_Group anp_web-deny-egress acls
 1. **Subject selector doesn't match any pods**: Port_Group is empty
 2. **Pod is host-networked**: ANP does not apply to host-networked pods
 3. **Pod is not scheduled yet**: LSP not created, port not in Port_Group
-4. **Zone mismatch**: Pod is in a different zone (should still work, verify `isPodScheduledinLocalZone` logic)
+4. **Zone mismatch**: Pod is on a different node; its port is added to the Port_Group by that node's controller (see `isPodScheduledOnLocalNode`)
 5. **Priority conflict**: Another ANP with higher priority (lower number) has Allow/Pass action
 
 **Resolution**:
@@ -1081,7 +1080,7 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep 
 
 **Common Causes**:
 1. **Pod not running**: IP not allocated yet
-2. **Pod failed `isPodScheduledinLocalZone` check**: Controller ignores remote pods for subjects, but should include them in address sets
+2. **Pod failed `isPodScheduledOnLocalNode` check**: Controller ignores remote pods for subjects, but should include them in address sets
 3. **Namespace selector doesn't match**: Peer selector has `namespaceSelector` AND `podSelector`, both must match
 4. **Controller work queue backlog**: High churn rate causes slow reconciliation
 
@@ -1654,9 +1653,9 @@ type Controller struct {
 
     // Utilities
     addressSetFactory addressset.AddressSetFactory
-    isPodScheduledinLocalZone func(*corev1.Pod) bool
-    zone              string
+    nodeName          string  // node managed by this controller
     eventRecorder     record.EventRecorder
+    observManager     *observability.Manager
 }
 ```
 
@@ -1714,11 +1713,9 @@ func NewController(
     podInformer corev1informers.PodInformer,
     nodeInformer corev1informers.NodeInformer,
     addressSetFactory addressset.AddressSetFactory,
-    isPodScheduledinLocalZone func(*corev1.Pod) bool,
-    zone string,
+    nodeName string,
     recorder record.EventRecorder,
-    observManager *observability.Manager,
-) (*Controller, error)
+    observManager *observability.Manager) (*Controller, error)
 ```
 
 **Run** (Main Event Loop):
@@ -1731,7 +1728,7 @@ func (c *Controller) Run(threadiness int, stopCh <-chan struct{}) {
     c.repairAdminNetworkPolicies()
     c.repairBaselineAdminNetworkPolicy()
 
-    // Start workers (5 goroutines per queue)
+    // Start workers (threadiness goroutines per queue)
     for i := 0; i < threadiness; i++ {
         go c.runANPWorker(wg)
         go c.runBANPWorker(wg)
@@ -2145,3 +2142,5 @@ spec:
 ---
 
 **Next Controller**: Network Policy Controller (namespace-scoped NetworkPolicy enforcement)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

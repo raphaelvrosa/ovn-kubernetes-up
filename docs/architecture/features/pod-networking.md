@@ -683,3 +683,5 @@ OVN-Kubernetes pod networking provides:
 - **IPAM**: Hierarchical IP allocation (cluster-manager → controller → pod)
 
 For implementation details, see [topology.md](../topology.md) and [data-plane-implementation.md](../data-plane-implementation.md).
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

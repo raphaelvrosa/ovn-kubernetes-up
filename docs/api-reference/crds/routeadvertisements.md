@@ -37,7 +37,7 @@ type RouteAdvertisements struct {
     metav1.ObjectMeta `json:"metadata,omitempty"`
 
     // Specification of route advertisements
-    Spec RouteAdvertisementsSpec `json:"spec"`
+    Spec RouteAdvertisementsSpec `json:"spec,omitempty"`
 
     // Observed status (read-only)
     Status RouteAdvertisementsStatus `json:"status,omitempty"`
@@ -50,11 +50,11 @@ Defines which routes to advertise and where.
 
 ```go
 type RouteAdvertisementsSpec struct {
-    // Target VRF for advertisements (optional)
+    // Target VRF for advertisements (optional; "auto" = each network's own VRF)
     TargetVRF string `json:"targetVRF,omitempty"`
 
     // Network selectors (which networks to advertise)
-    // Required: yes
+    // Required: yes (1-5 entries, at most one per networkSelectionType)
     NetworkSelectors types.NetworkSelectors `json:"networkSelectors"`
 
     // Node selector (which nodes advertise)
@@ -67,7 +67,7 @@ type RouteAdvertisementsSpec struct {
 
     // What to advertise (PodNetwork and/or EgressIP)
     // Required: yes (1-2 types)
-    Advertisements []AdvertisementType `json:"advertisements"`
+    Advertisements []AdvertisementType `json:"advertisements,omitempty"`
 }
 ```
 
@@ -75,9 +75,9 @@ type RouteAdvertisementsSpec struct {
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `targetVRF` | `string` | No | VRF name/routing table for advertisements. If omitted, uses default routing table. |
-| `networkSelectors` | `NetworkSelectors` | Yes | Selects which networks to advertise. Can select `DefaultNetwork` or `ClusterUserDefinedNetworks`. |
-| `nodeSelector` | `metav1.LabelSelector` | Yes | Selects which nodes perform BGP advertisements. Must match at least one node. **Cannot be set if `PodNetwork` is advertised** (pod network must be advertised from all nodes). |
+| `targetVRF` | `string` | No | VRF the routes are advertised in. If omitted, the default VRF is used. The special value `auto` advertises each selected network over that network's own VRF (VRF-Lite). Any other value must be a valid Linux interface name (checked by the controller, not the schema). |
+| `networkSelectors` | `NetworkSelectors` | Yes | Selects which networks to advertise. Only `DefaultNetwork` and `ClusterUserDefinedNetworks` selection types are accepted. 1-5 entries, keyed by `networkSelectionType` (at most one entry per type). |
+| `nodeSelector` | `metav1.LabelSelector` | Yes | Limits the advertisements to the selected nodes. **Must be empty (`{}`, no `matchLabels`/`matchExpressions`) if `PodNetwork` is advertised** (pod network must be advertised from all nodes). |
 | `frrConfigurationSelector` | `metav1.LabelSelector` | Yes | Selects FRRConfiguration resources to use as base configuration. Matches FRRConfiguration labels. |
 | `advertisements` | `[]AdvertisementType` | Yes | What to advertise: `"PodNetwork"` (pod CIDRs) and/or `"EgressIP"` (egress IPs). 1-2 values, no duplicates. |
 
@@ -99,7 +99,7 @@ const (
 
 | Type | What's Advertised | Use Case |
 |------|-------------------|----------|
-| `PodNetwork` | Pod network CIDR ranges (e.g., 10.128.0.0/14) | External routing to pod IPs |
+| `PodNetwork` | Each node's host subnet for the default network and Layer3 networks (e.g., 10.244.1.0/24); the network subnet for Layer2 networks | External routing to pod IPs |
 | `EgressIP` | EgressIP addresses (e.g., 203.0.113.10/32) | Return traffic routing for egress IPs |
 
 ### RouteAdvertisementsStatus
@@ -108,7 +108,7 @@ Reports the observed state (read-only).
 
 ```go
 type RouteAdvertisementsStatus struct {
-    // Overall status string
+    // Concise status string: "Accepted" or "Not Accepted: <error>"
     Status string `json:"status,omitempty"`
 
     // Detailed status conditions
@@ -116,13 +116,23 @@ type RouteAdvertisementsStatus struct {
 }
 ```
 
-**Status Values**:
-- `"Success"`: Routes successfully advertised
-- `"Failure"`: Advertisement failed
+**Status Values** (`status.status`, shown in the `STATUS` column of `kubectl get ra`):
+- `"Accepted"`: The resource was validated and the necessary configuration was requested
+- `"Not Accepted: <error>"`: The resource was not accepted; the error is included
 
 **Condition Types**:
-- `FRRConfigurationReady`: FRR configuration applied
-- `RoutesAdvertised`: Routes successfully advertised via BGP
+
+| Type | Status | Reason | Meaning |
+|------|--------|--------|---------|
+| `Accepted` | `True` | `Accepted` | Input validated and configuration requested. Stays `True` when only some nodes fail to be configured (see `Degraded`). |
+| `Accepted` | `False` | `ConfigurationError` | The RouteAdvertisements or a selected object is invalid. |
+| `Accepted` | `False` | `ConfigurationPending` | Something required is not available yet (for example no networks selected). |
+| `Accepted` | `False` | `InternalError` | Unexpected or retryable error. |
+| `Degraded` | `False` | `ConfigurationSucceeded` | All requested node configurations were applied. |
+| `Degraded` | `True` | `NodeConfigurationFailed` | The resource is accepted but some node configurations are incomplete. |
+| `Degraded` | `True` | `ReconciliationFailed` | Reconciliation failed and the resource is not accepted. |
+
+These conditions report that OVN-Kubernetes generated the FRR configuration; they do not report BGP session state or whether peers received the routes.
 
 ---
 
@@ -153,14 +163,14 @@ spec:
 ```
 
 **Expected Behavior**:
-- All nodes advertise pod network CIDR (e.g., 10.128.0.0/14) via BGP
+- Each node advertises its own pod subnet (e.g., 10.244.1.0/24) via BGP
 - External routers learn routes to pod IPs
 - Direct pod access from external network possible
 
 **BGP Advertisement**:
 ```
 BGP UPDATE from node1:
-  NLRI: 10.128.0.0/14
+  NLRI: 10.244.1.0/24 (node1 pod subnet)
   Next Hop: 192.168.1.10 (node1 IP)
   AS Path: 64512
 ```
@@ -234,7 +244,7 @@ spec:
 ```
 
 **Expected Behavior**:
-- All nodes advertise pod network CIDR
+- Each node advertises its own pod subnet
 - Nodes with assigned EgressIPs advertise those EgressIPs
 - Comprehensive external routing coverage
 
@@ -252,13 +262,13 @@ metadata:
 spec:
   networkSelectors:
   - networkSelectionType: ClusterUserDefinedNetworks
-    networkSelector:
-      matchLabels:
-        advertise-bgp: "true"
+    clusterUserDefinedNetworkSelector:
+      networkSelector:
+        matchLabels:
+          advertise-bgp: "true"
 
-  nodeSelector:
-    matchLabels:
-      bgp-speaker: "true"
+  # PodNetwork must be advertised from ALL nodes
+  nodeSelector: {}
 
   frrConfigurationSelector:
     matchLabels:
@@ -270,14 +280,14 @@ spec:
 
 **Expected Behavior**:
 - Only ClusterUserDefinedNetworks with label `advertise-bgp: true` are advertised
-- Only nodes with label `bgp-speaker: true` perform advertisements
+- All nodes advertise the selected networks (a `nodeSelector` cannot be combined with `PodNetwork`)
 - Selective CUDN route advertisement
 
 ---
 
 ### Example 5: VRF-Specific Advertisement
 
-**Scenario**: Advertise routes into specific VRF.
+**Scenario**: Advertise each selected CUDN over its own VRF (VRF-Lite).
 
 ```yaml
 apiVersion: k8s.ovn.org/v1
@@ -285,27 +295,29 @@ kind: RouteAdvertisements
 metadata:
   name: advertise-vrf-dmz
 spec:
-  targetVRF: "vrf-dmz"
+  targetVRF: auto
 
   networkSelectors:
-  - networkSelectionType: DefaultNetwork
+  - networkSelectionType: ClusterUserDefinedNetworks
+    clusterUserDefinedNetworkSelector:
+      networkSelector:
+        matchLabels:
+          zone: dmz
 
-  nodeSelector:
-    matchLabels:
-      vrf: dmz
+  nodeSelector: {}
 
   frrConfigurationSelector:
     matchLabels:
       bgp-config: dmz-bgp
 
   advertisements:
-  - EgressIP
+  - PodNetwork
 ```
 
 **Expected Behavior**:
-- EgressIPs advertised into VRF `vrf-dmz`
-- Enables complex routing topologies
-- VRF isolation for different traffic types
+- Each CUDN labeled `zone: dmz` is advertised over its own VRF; the selected FRRConfiguration must define a router for that VRF
+- The network is isolated to that VRF (nothing is advertised over the default VRF)
+- Limitations: VRF-Lite is only supported in local gateway mode, and EgressIP advertisements are not supported in VRF-Lite configurations
 
 ---
 
@@ -320,13 +332,13 @@ apiVersion: frrk8s.metallb.io/v1beta1
 kind: FRRConfiguration
 metadata:
   name: cluster-bgp-config
+  namespace: frr-k8s-system
   labels:
     bgp-config: cluster-bgp  # Matches frrConfigurationSelector
 spec:
   bgp:
     routers:
     - asn: 64512
-      id: 192.168.1.10
       neighbors:
       - asn: 65000
         address: 192.168.1.1
@@ -335,8 +347,8 @@ spec:
 
 **Integration**:
 1. RouteAdvertisements selects FRRConfiguration via `frrConfigurationSelector`
-2. OVN-Kubernetes generates additional FRR configuration based on `advertisements`
-3. FRR daemon applies combined configuration and advertises routes
+2. OVN-Kubernetes generates per-node FRRConfiguration objects from the selected ones, adding the prefixes to advertise based on `advertisements`
+3. frr-k8s applies the combined configuration and FRR advertises the routes
 
 ---
 
@@ -358,7 +370,7 @@ spec:
   nodeSelector:
     matchLabels:
       bgp-speaker: "true"  # Not allowed for PodNetwork
-# Error: PodNetwork must be advertised from all nodes
+# Error: If 'PodNetwork' is selected for advertisement, a 'nodeSelector' can't be specified as it needs to be advertised on all nodes
 ```
 
 **Reason**: Pod network CIDR must be consistently advertised from all nodes for proper external routing.
@@ -390,13 +402,17 @@ networkSelectors:
 
 networkSelectors:
 - networkSelectionType: ClusterUserDefinedNetworks
-  networkSelector:
-    matchLabels:
-      tier: frontend
+  clusterUserDefinedNetworkSelector:
+    networkSelector:
+      matchLabels:
+        tier: frontend
 
 # ❌ Invalid: Other network types
 networkSelectors:
 - networkSelectionType: PrimaryUserDefinedNetworks  # Not allowed
+  primaryUserDefinedNetworkSelector:
+    namespaceSelector: {}
+# Error: Only DefaultNetwork or ClusterUserDefinedNetworks can be selected
 ```
 
 ### Advertisement Types
@@ -424,17 +440,18 @@ advertisements:
 **Debug**:
 
 ```bash
-# Check RouteAdvertisements status
+# Check RouteAdvertisements status (Accepted / Not Accepted: <error>)
 kubectl get routeadvertisements
+kubectl get routeadvertisements <name> -o jsonpath='{.status.conditions}'
 
 # Check FRR daemon status
-kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp summary"
+kubectl exec -n frr-k8s-system frr-k8s-daemon-<pod> -c frr -- vtysh -c "show bgp summary"
 
 # Check BGP neighbor status
-kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp neighbor <peer-ip>"
+kubectl exec -n frr-k8s-system frr-k8s-daemon-<pod> -c frr -- vtysh -c "show bgp neighbor <peer-ip>"
 
 # Check advertised routes
-kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp neighbor <peer-ip> advertised-routes"
+kubectl exec -n frr-k8s-system frr-k8s-daemon-<pod> -c frr -- vtysh -c "show bgp neighbor <peer-ip> advertised-routes"
 ```
 
 **Fix**:
@@ -451,7 +468,7 @@ kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp neighbor <peer-ip
 
 **Error**:
 ```
-Error: If 'PodNetwork' is selected for advertisement, a 'nodeSelector' can't be specified
+Error: If 'PodNetwork' is selected for advertisement, a 'nodeSelector' can't be specified as it needs to be advertised on all nodes
 ```
 
 **Fix**: Use empty `nodeSelector`:
@@ -467,16 +484,16 @@ spec:
 
 ### Issue 3: FRRConfiguration Not Found
 
-**Symptom**: RouteAdvertisements status shows failure.
+**Symptom**: RouteAdvertisements status shows `Not Accepted: ...`.
 
 **Debug**:
 
 ```bash
 # Check FRRConfiguration exists
-kubectl get frrconfiguration
+kubectl get frrconfiguration -n frr-k8s-system
 
 # Check labels match selector
-kubectl get frrconfiguration -l bgp-config=cluster-bgp
+kubectl get frrconfiguration -n frr-k8s-system -l bgp-config=cluster-bgp
 ```
 
 **Fix**: Create FRRConfiguration or adjust `frrConfigurationSelector` to match existing FRRConfiguration labels.
@@ -538,6 +555,7 @@ apiVersion: frrk8s.metallb.io/v1beta1
 kind: FRRConfiguration
 metadata:
   name: cluster-bgp-config
+  namespace: frr-k8s-system
   labels:
     bgp-config: cluster-bgp
     environment: production
@@ -551,7 +569,7 @@ metadata:
 
 ```bash
 # ✅ Good: Monitor BGP sessions
-kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp summary"
+kubectl exec -n frr-k8s-system frr-k8s-daemon-<pod> -c frr -- vtysh -c "show bgp summary"
 
 # Alert on session down or route count anomalies
 ```
@@ -565,7 +583,7 @@ metadata:
   annotations:
     external-router: "router1.datacenter.example.com (AS 65000)"
     bgp-peer: "192.168.1.1"
-    advertised-routes: "Pod network (10.128.0.0/14), EgressIPs"
+    advertised-routes: "Per-node pod subnets, EgressIPs"
 ```
 
 **Why**: Tracks external dependencies for troubleshooting.
@@ -587,6 +605,7 @@ metadata:
 ## Related Resources
 
 - **Traffic Flow Documentation**: [BGP Routes](../../traffic-flows/advanced-flows/bgp-routes.md)
+- **Feature Documentation**: [Route Advertisements](../../features/bgp-integration/route-advertisements.md)
 - **EgressIP**: [EgressIP API](egressip.md) - EgressIPs advertised via BGP
 - **FRRouting Documentation**: [FRR Website](https://frrouting.org/)
 - **MetalLB FRR Integration**: [MetalLB FRR Mode](https://metallb.universe.tf/configuration/_advanced_bgp_configuration/)
@@ -608,3 +627,5 @@ metadata:
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial RouteAdvertisements API reference (Phase 5, Week 21) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

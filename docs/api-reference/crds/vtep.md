@@ -3,27 +3,26 @@
 > **API Version**: `k8s.ovn.org/v1`
 > **Kind**: `VTEP`
 > **Scope**: Cluster
-> **Short Name**: `vtep`
+> **Short Name**: none (use `vtep` / `vteps`)
 
 ---
 
 ## Overview
 
-`VTEP` (VXLAN Tunnel Endpoint) is a cluster-scoped Custom Resource Definition (CRD) that configures VXLAN tunnel endpoints for EVPN (Ethernet VPN) support in OVN-Kubernetes. It defines the IP address ranges from which VTEP IPs are allocated on nodes to enable EVPN connectivity for User Defined Networks (UDNs).
+`VTEP` (VXLAN Tunnel Endpoint) is a cluster-scoped Custom Resource Definition (CRD) that configures VXLAN tunnel endpoints for EVPN (Ethernet VPN) support in OVN-Kubernetes. It defines the IP address ranges from which per-node VTEP IPs are discovered (unmanaged mode) or allocated (managed mode). A ClusterUserDefinedNetwork with `transport: EVPN` references a VTEP by name in `spec.network.evpn.vtep`.
 
 **Use Cases**:
 - Connect Kubernetes UDNs to external EVPN networks
 - Enable Layer 2 network stretching for VM migration
 - Integrate Kubernetes with existing EVPN fabric
 - Support multi-tenant network isolation with EVPN
-- Replace Geneve with VXLAN for reduced overhead
 
 **Key Characteristics**:
-- **Cluster-scoped**: Single VTEP configuration for the entire cluster
+- **Cluster-scoped**: Referenced by name from EVPN CUDNs; several VTEPs may exist, but their CIDRs must not overlap each other
 - **EVPN integration**: Works with FRRouting (FRR) for BGP/EVPN
-- **Dual-stack support**: IPv4, IPv6, or both
-- **Managed or Unmanaged**: Automatic or external VTEP IP allocation
-- **Per-node allocation**: Each node gets a VTEP IP from the configured CIDR
+- **IP families**: The schema accepts IPv4 and IPv6 CIDRs, but a VTEP referenced by an EVPN CUDN must be IPv4-only (IPv6 VTEPs are not supported for EVPN transport)
+- **Managed or Unmanaged**: The API defines both modes; only `Unmanaged` is implemented today (see [VTEPMode](#vtepmode))
+- **Per-node IPs**: Each node gets at most one VTEP IP per address family from the configured CIDRs
 
 ---
 
@@ -51,9 +50,9 @@ Defines the desired VTEP configuration.
 
 ```go
 type VTEPSpec struct {
-    // IP ranges for VTEP allocation
-    // Required: yes
-    CIDRs DualStackCIDRs `json:"cidrs"`
+    // IP ranges for VTEP IP discovery/allocation
+    // Required: yes (1-20 CIDRs, must not overlap each other)
+    CIDRs []CIDR `json:"cidrs"`
 
     // VTEP IP management mode (default: Managed)
     // Required: no
@@ -65,23 +64,22 @@ type VTEPSpec struct {
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `cidrs` | `DualStackCIDRs` | Yes | List of IP ranges (1-2 CIDRs) for VTEP IP allocation. Single CIDR for IPv4-only or IPv6-only. Two CIDRs (one per IP family) for dual-stack. |
-| `mode` | `VTEPMode` | No | VTEP IP management mode. Default: `Managed` (OVN-K assigns IPs). `Unmanaged` (external system assigns IPs). |
+| `cidrs` | `[]CIDR` | Yes | List of 1-20 IP ranges from which VTEP IPs are discovered (unmanaged) or allocated (managed). Entries must not overlap each other. Multiple CIDRs allow capacity to be expanded without recreating the VTEP. Each node receives at most one IP per address family. |
+| `mode` | `VTEPMode` | No | VTEP IP management mode. Enum `Managed` \| `Unmanaged`, default `Managed`. `Unmanaged`: an external provider assigns the IPs and OVN-Kubernetes discovers them. `Managed`: OVN-Kubernetes allocates the IPs (not yet implemented; such a VTEP is reported `Accepted=False`). |
 
-### DualStackCIDRs
+### CIDR
 
 ```go
-// 1-2 CIDRs (one per IP family)
-type DualStackCIDRs []CIDR
-
 type CIDR string  // Max length: 43
 ```
 
 **Validation**:
 - **MinItems**: 1 (at least one CIDR required)
-- **MaxItems**: 2 (at most two CIDRs for dual-stack)
-- **Dual-stack rule**: If 2 CIDRs specified, they must be from different IP families (one IPv4, one IPv6)
+- **MaxItems**: 20
+- **No overlap**: CIDRs in the list must not overlap with each other (CEL rule). Overlap with another VTEP's CIDRs is detected by the controller and reported in status.
 - **CIDR format**: Must be valid network address (e.g., `100.64.0.0/24`, not `100.64.0.5/24`)
+- **Managed mode updates**: CIDRs are append-only. Existing entries cannot be removed, reordered, or shrunk; they can only be expanded to a wider mask, and new entries may be appended.
+- **Unmanaged mode updates**: CIDRs may be freely added, removed, reordered, or resized (changing CIDRs in use may disrupt traffic).
 
 ### VTEPMode
 
@@ -101,8 +99,10 @@ const (
 
 | Mode | Who Assigns IPs | Use Case |
 |------|-----------------|----------|
-| `Managed` (default) | OVN-Kubernetes | Standard EVPN deployments. OVN-K automatically allocates VTEP IPs from CIDR to each node. |
-| `Unmanaged` | External system (e.g., MetalLB, cloud provider) | Custom IP allocation. OVN-K discovers existing VTEP IPs on nodes without allocating them. |
+| `Managed` (default) | OVN-Kubernetes | OVN-K allocates one VTEP IP per node from the CIDRs, consuming them sequentially. **Not yet implemented**: the controller sets `Accepted=False` with reason `ManagedModeNotSupported`. |
+| `Unmanaged` | External provider / administrator | The VTEP IP is already configured on each node (for example on a dummy interface). ovnkube-node discovers the address that falls within the VTEP CIDRs and records it in the `k8s.ovn.org/vteps` node annotation. If several IPs on a node match, the VTEP is placed into a failed status. |
+
+**Note**: Because `mode` defaults to `Managed` and managed mode is not implemented, set `mode: Unmanaged` explicitly.
 
 ### VTEPStatus
 
@@ -115,17 +115,23 @@ type VTEPStatus struct {
 }
 ```
 
-**Condition Types**:
-- `VTEPReady`: VTEP configuration applied successfully
-- `VTEPFailed`: VTEP configuration failed
+**Condition Types**: the controller sets a single condition, `Accepted` (also shown by `kubectl get vtep` in the `ACCEPTED` and `REASON` columns).
+
+| Type | Status | Reason | Meaning |
+|------|--------|--------|---------|
+| `Accepted` | `True` | `Allocated` | Every node has a VTEP IP for this VTEP. |
+| `Accepted` | `False` | `AllocationFailed` | One or more nodes have no VTEP IP recorded in the `k8s.ovn.org/vteps` annotation. |
+| `Accepted` | `False` | `CIDROverlap` | The CIDRs overlap with another VTEP's CIDRs. |
+| `Accepted` | `False` | `EVPNIPv6NotSupported` | The VTEP has an IPv6 CIDR and is referenced by an EVPN CUDN. |
+| `Accepted` | `False` | `ManagedModeNotSupported` | `mode: Managed` is not yet implemented. |
 
 ---
 
 ## Examples
 
-### Example 1: Basic IPv4 VTEP (Managed Mode)
+### Example 1: Basic IPv4 VTEP (Unmanaged Mode)
 
-**Scenario**: Configure VTEP with IPv4 CIDR for EVPN.
+**Scenario**: Configure VTEP with IPv4 CIDR for EVPN. VTEP IPs are already configured on the nodes.
 
 ```yaml
 apiVersion: k8s.ovn.org/v1
@@ -135,17 +141,16 @@ metadata:
 spec:
   cidrs:
   - "100.64.0.0/24"
-  mode: Managed  # Optional, default is Managed
+  mode: Unmanaged  # Required today: the default (Managed) is not implemented
 ```
 
 **Expected Behavior**:
-- OVN-Kubernetes allocates one VTEP IP per node from `100.64.0.0/24`
-- Node 1 → `100.64.0.1`
-- Node 2 → `100.64.0.2`
-- Node 3 → `100.64.0.3`
+- ovnkube-node discovers, on each node, the address that falls within `100.64.0.0/24` (for example `100.64.0.1` on node 1, `100.64.0.2` on node 2)
+- The discovered IP is recorded in the node's `k8s.ovn.org/vteps` annotation
+- The VTEP reports `Accepted=True` (reason `Allocated`) once every node has a VTEP IP
 - VXLAN tunnels use these IPs as source/destination for EVPN traffic
 
-**Use Case**: Standard EVPN deployment with automatic VTEP IP management.
+**Use Case**: Standard EVPN deployment.
 
 ---
 
@@ -161,15 +166,15 @@ metadata:
 spec:
   cidrs:
   - "fd00:100:64::/64"
+  mode: Unmanaged
 ```
 
 **Expected Behavior**:
-- Nodes get IPv6 VTEP IPs from `fd00:100:64::/64`
-- Node 1 → `fd00:100:64::1`
-- Node 2 → `fd00:100:64::2`
-- VXLAN tunnels use IPv6 as transport
+- The object is valid under the schema
+- Node IPv6 addresses within `fd00:100:64::/64` are discovered as VTEP IPs
+- **Limitation**: IPv6 VTEPs are not supported for EVPN transport. As soon as an EVPN CUDN references this VTEP, it reports `Accepted=False` with reason `EVPNIPv6NotSupported`.
 
-**Use Case**: IPv6-only EVPN fabric.
+**Use Case**: Shown for API completeness; not usable for EVPN today.
 
 ---
 
@@ -186,21 +191,20 @@ spec:
   cidrs:
   - "100.67.0.0/24"         # IPv4
   - "fd00:100:67::/64"      # IPv6
+  mode: Unmanaged
 ```
 
 **Expected Behavior**:
-- Each node gets both an IPv4 and IPv6 VTEP IP
+- Each node gets at most one VTEP IP per address family
 - Node 1 → `100.67.0.1`, `fd00:100:67::1`
 - Node 2 → `100.67.0.2`, `fd00:100:67::2`
-- VXLAN tunnels can use either IPv4 or IPv6
+- **Limitation**: the IPv6 CIDR makes this VTEP unusable for EVPN CUDNs (`EVPNIPv6NotSupported`)
 
-**Use Case**: Mixed IPv4/IPv6 EVPN fabric.
-
-**Validation**: The two CIDRs must be from different IP families (one IPv4, one IPv6).
+**Validation**: There is no dual-stack rule on `cidrs`; any 1-20 non-overlapping CIDRs of either family are accepted.
 
 ---
 
-### Example 4: Unmanaged Mode
+### Example 4: Unmanaged Mode Node Setup
 
 **Scenario**: External system assigns VTEP IPs, OVN-K discovers them.
 
@@ -217,24 +221,27 @@ spec:
 
 **Expected Behavior**:
 - OVN-Kubernetes does NOT allocate VTEP IPs
-- External system (e.g., MetalLB, cloud controller) assigns IPs from `100.68.0.0/24` to nodes
-- OVN-Kubernetes discovers existing VTEP IPs on nodes via `ovn-encap-ip` configuration
+- The administrator or an external provider configures an IP from `100.68.0.0/24` as a primary address on a device on each node
+- ovnkube-node discovers the address within the VTEP CIDRs and writes it to the `k8s.ovn.org/vteps` node annotation
 - VXLAN tunnels use discovered IPs
 
 **Use Case**: Integration with external IP management system.
 
 **Setup Required**:
 ```bash
-# External system must configure VTEP interfaces and IPs on each node
+# The VTEP IP must already exist on each node, preferably on a device
+# without a physical link carrier such as a dummy interface.
 # Example on node:
-ovs-vsctl set Open_vSwitch . external_ids:ovn-encap-ip="100.68.0.5"
+ip link add vtep0 type dummy
+ip addr add 100.68.0.5/32 dev vtep0
+ip link set vtep0 up
 ```
 
 ---
 
-### Example 5: Large VTEP CIDR for Scalability
+### Example 5: Multiple CIDRs for Scalability
 
-**Scenario**: Large cluster requiring many VTEP IPs.
+**Scenario**: Large or growing cluster requiring many VTEP IPs.
 
 ```yaml
 apiVersion: k8s.ovn.org/v1
@@ -244,12 +251,14 @@ metadata:
 spec:
   cidrs:
   - "100.64.0.0/16"  # 65,536 IPs
+  - "100.65.0.0/16"  # Appended later to add capacity
+  mode: Unmanaged
 ```
 
 **Expected Behavior**:
-- CIDR supports up to 65,536 nodes (theoretical)
-- Each node allocated one IP from range
-- Room for future cluster expansion
+- Node VTEP IPs may come from any of the listed CIDRs
+- Up to 20 non-overlapping CIDRs can be listed
+- CIDRs can be appended later without recreating the VTEP
 
 **Use Case**: Large-scale deployments requiring many VTEP IPs.
 
@@ -301,19 +310,7 @@ VTEP works with EVPN to enable external connectivity for User Defined Networks.
 
 ### VTEP + UDN Example
 
-**UDN Configuration**:
-```yaml
-apiVersion: k8s.ovn.org/v1
-kind: UserDefinedNetwork
-metadata:
-  name: finance-udn
-  namespace: finance
-spec:
-  topology: Layer2
-  layer2:
-    subnets:
-    - "10.1.1.0/24"
-```
+EVPN transport is only available on `ClusterUserDefinedNetwork` (primary Layer2 or Layer3); the namespace-scoped `UserDefinedNetwork` has no `transport` or `evpn` fields.
 
 **VTEP Configuration**:
 ```yaml
@@ -324,9 +321,33 @@ metadata:
 spec:
   cidrs:
   - "100.64.0.0/24"
+  mode: Unmanaged
 ```
 
-**Result**: Finance UDN traffic between nodes uses VXLAN tunnels with VTEP IPs as endpoints, enabling EVPN integration.
+**CUDN Configuration**:
+```yaml
+apiVersion: k8s.ovn.org/v1
+kind: ClusterUserDefinedNetwork
+metadata:
+  name: finance
+spec:
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: finance
+  network:
+    topology: Layer2
+    layer2:
+      role: Primary
+      subnets:
+      - "10.1.1.0/24"
+    transport: EVPN
+    evpn:
+      vtep: cluster-vtep   # Name of the VTEP above
+      macVRF:
+        vni: 100
+```
+
+**Result**: Finance network traffic between nodes uses VXLAN tunnels with VTEP IPs as endpoints, enabling EVPN integration. A `RouteAdvertisements` selecting the CUDN is also required; see the [EVPN feature documentation](../../features/bgp-integration/evpn.md).
 
 ---
 
@@ -340,10 +361,11 @@ spec:
   cidrs:
   - "100.64.0.0/24"
 
-# ✅ Valid: 2 CIDRs (dual-stack)
+# ✅ Valid: several CIDRs, same or different IP family (up to 20)
 spec:
   cidrs:
   - "100.64.0.0/24"
+  - "100.65.0.0/24"
   - "fd00:100::/64"
 
 # ❌ Invalid: 0 CIDRs
@@ -351,30 +373,49 @@ spec:
   cidrs: []
 # Error: Must have at least 1 CIDR
 
-# ❌ Invalid: 3 CIDRs
+# ❌ Invalid: more than 20 CIDRs
+# Error: Maximum 20 CIDRs allowed
+```
+
+### CIDR Overlap Validation
+
+```yaml
+# ✅ Valid: Non-overlapping CIDRs
 spec:
   cidrs:
   - "100.64.0.0/24"
-  - "fd00:100::/64"
-  - "192.168.0.0/24"
-# Error: Maximum 2 CIDRs allowed
+  - "100.64.1.0/24"
+
+# ❌ Invalid: Overlapping CIDRs
+spec:
+  cidrs:
+  - "100.64.0.0/16"
+  - "100.64.1.0/24"       # Contained in the first CIDR
+# Error: CIDRs must not overlap with each other
 ```
 
-### Dual-Stack Validation
+### Managed Mode CIDR Updates
 
 ```yaml
-# ✅ Valid: Different IP families
+# Existing object
 spec:
+  mode: Managed
   cidrs:
-  - "100.64.0.0/24"        # IPv4
-  - "fd00:100::/64"        # IPv6
+  - "100.64.0.0/24"
 
-# ❌ Invalid: Same IP family (both IPv4)
+# ✅ Valid update: widen the existing entry and/or append
 spec:
+  mode: Managed
   cidrs:
-  - "100.64.0.0/24"        # IPv4
-  - "192.168.0.0/24"       # IPv4
-# Error: When 2 CIDRs are set, they must be from different IP families
+  - "100.64.0.0/23"
+  - "100.65.0.0/24"
+
+# ❌ Invalid update: remove, reorder or shrink an existing entry
+spec:
+  mode: Managed
+  cidrs:
+  - "100.65.0.0/24"
+# Error: In managed mode, existing CIDRs must remain at the same position and can only be expanded to a wider mask; shrinking the mask or reordering is not allowed
 ```
 
 ### CIDR Network Address
@@ -395,7 +436,7 @@ spec:
 ### Mode Validation
 
 ```yaml
-# ✅ Valid: Managed (explicit)
+# ✅ Valid under the schema: Managed (explicit), but not yet implemented
 spec:
   mode: Managed
 
@@ -407,12 +448,12 @@ spec:
 spec:
   cidrs:
   - "100.64.0.0/24"
-# mode defaults to Managed
+# mode defaults to Managed (not yet implemented, so the VTEP is not accepted)
 
 # ❌ Invalid: Unknown mode
 spec:
   mode: Auto
-# Error: Mode must be "Managed" or "Unmanaged"
+# Error: Unsupported value: "Auto": supported values: "Managed", "Unmanaged"
 ```
 
 ---
@@ -435,44 +476,43 @@ for node in $(kubectl get nodes -o name); do
   kubectl get $node -o jsonpath='{.metadata.annotations}' | grep vtep
 done
 
-# Check OVS configuration on node
-ssh <node> "ovs-vsctl get Open_vSwitch . external_ids:ovn-encap-ip"
+# Check the Accepted condition and its message
+kubectl get vtep <name> -o jsonpath='{.status.conditions}'
+
+# Check addresses on the node
+ssh <node> "ip -br addr"
 ```
 
 **Fix**:
 - Verify VTEP resource exists
-- Check `mode: Managed` is set (or omitted, defaults to Managed)
-- Verify CIDR has available IPs
-- Restart ovnkube-node pods:
-  ```bash
-  kubectl delete pod -n ovn-kubernetes -l app=ovnkube-node
-  ```
+- Check `mode: Unmanaged` is set (`Managed`, the default, is not yet implemented: reason `ManagedModeNotSupported`)
+- In unmanaged mode, verify every node has exactly one address per IP family within the VTEP CIDRs (reason `AllocationFailed` lists the nodes without one)
 
 ---
 
-### Issue 2: Dual-Stack Validation Error
+### Issue 2: CIDR Overlap Error
 
-**Symptom**: Cannot create VTEP with 2 CIDRs.
+**Symptom**: Cannot create VTEP with several CIDRs, or the VTEP reports `Accepted=False` with reason `CIDROverlap`.
 
-**Error**:
+**Error** (admission, overlap inside one VTEP):
 ```
-Error: When 2 CIDRs are set, they must be from different IP families
+Error: CIDRs must not overlap with each other
 ```
 
 **Debug**:
 
 ```bash
-# Check CIDR IP families
-kubectl get vtep <name> -o jsonpath='{.spec.cidrs}'
+# Compare the CIDRs of all VTEPs
+kubectl get vtep -o custom-columns=NAME:.metadata.name,CIDRS:.spec.cidrs
 ```
 
-**Fix**: Ensure one CIDR is IPv4 and the other is IPv6:
+**Fix**: Ensure no CIDR overlaps another one, in the same VTEP or in any other VTEP:
 
 ```yaml
 spec:
   cidrs:
-  - "100.64.0.0/24"        # IPv4 ✅
-  - "fd00:100:64::/64"     # IPv6 ✅
+  - "100.64.0.0/24"        # ✅
+  - "100.64.1.0/24"        # ✅
 ```
 
 ---
@@ -484,23 +524,18 @@ spec:
 **Debug**:
 
 ```bash
-# Check OVS tunnel ports on node
-ssh <node> "ovs-vsctl show | grep -A5 'type: vxlan'"
+# EVPN VXLAN devices are Linux kernel devices, not OVS tunnel ports
+ssh <node> "ip -d link show type vxlan"
 
-# Check VTEP IPs
-ssh <node> "ovs-vsctl get Open_vSwitch . external_ids:ovn-encap-ip"
-
-# Check tunnel status
-ssh <node> "ovs-ofctl dump-ports br-int | grep vxlan"
+# Check VTEP IPs recorded for the node
+kubectl get node <node> -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/vteps}'
 ```
 
 **Fix**:
+- Verify the VTEP reports `Accepted=True`
 - Verify VTEP IPs are reachable between nodes
 - Check firewall allows VXLAN port (UDP 4789)
-- Verify OVN configuration:
-  ```bash
-  ovn-nbctl show | grep encap
-  ```
+- Verify the BGP/EVPN sessions in FRR are established
 
 ---
 
@@ -515,15 +550,16 @@ ssh <node> "ovs-ofctl dump-ports br-int | grep vxlan"
 kubectl get vtep <name> -o jsonpath='{.spec.mode}'
 
 # Check node VTEP IP (should be set externally)
-ssh <node> "ovs-vsctl get Open_vSwitch . external_ids:ovn-encap-ip"
+ssh <node> "ip -br addr"
+kubectl get node <node> -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/vteps}'
 ```
 
 **Fix**:
-- Ensure external system has configured `ovn-encap-ip` on nodes
-- Verify IP is from VTEP CIDR range
+- Ensure the VTEP IP is configured as a primary address on a device on every node
+- Verify IP is from VTEP CIDR range, and that only one address per IP family on the node matches
 - Example manual configuration:
   ```bash
-  ssh <node> "ovs-vsctl set Open_vSwitch . external_ids:ovn-encap-ip=100.68.0.10"
+  ssh <node> "ip link add vtep0 type dummy && ip addr add 100.68.0.10/32 dev vtep0 && ip link set vtep0 up"
   ```
 
 ---
@@ -544,7 +580,7 @@ kubectl get nodes --no-headers | wc -l
 kubectl get vtep <name> -o jsonpath='{.spec.cidrs}'
 ```
 
-**Fix**: Use larger CIDR or remove unused node allocations.
+**Fix**: Append another CIDR to `spec.cidrs` (up to 20), or widen an existing one.
 
 ---
 
@@ -581,15 +617,15 @@ Service CIDR: 172.30.0.0/16
 
 ---
 
-### 3. Use Managed Mode for Standard Deployments
+### 3. Set the Mode Explicitly
 
 ```yaml
-# ✅ Good: Let OVN-K handle VTEP IP allocation
+# ✅ Good: Unmanaged is the only implemented mode
 spec:
-  mode: Managed  # or omit (defaults to Managed)
+  mode: Unmanaged
 ```
 
-**Why**: Simplifies operations, automatic per-node allocation.
+**Why**: Omitting `mode` defaults to `Managed`, which is not yet implemented and leaves the VTEP `Accepted=False`.
 
 ---
 
@@ -599,7 +635,7 @@ spec:
 # ✅ Good: Document external IP assignment process
 metadata:
   annotations:
-    external-ip-manager: "MetalLB v0.13.7"
+    external-ip-manager: "node provisioning playbook"
     ip-assignment-process: "See docs/evpn-setup.md"
 spec:
   mode: Unmanaged
@@ -612,14 +648,15 @@ spec:
 ### 5. Monitor VTEP Status
 
 ```bash
-# ✅ Good: Monitor VTEP readiness
+# ✅ Good: Monitor VTEP acceptance
 kubectl get vtep -o custom-columns=\
   NAME:.metadata.name,\
   MODE:.spec.mode,\
   CIDRS:.spec.cidrs,\
-  READY:.status.conditions[?(@.type=="VTEPReady")].status
+  ACCEPTED:.status.conditions[?(@.type=="Accepted")].status,\
+  REASON:.status.conditions[?(@.type=="Accepted")].reason
 
-# Alert if READY != True
+# Alert if ACCEPTED != True
 ```
 
 ---
@@ -629,10 +666,8 @@ kubectl get vtep -o custom-columns=\
 | Metric | Value | Notes |
 |--------|-------|-------|
 | **VTEP creation** | ~2s | CIDR validation + initial setup |
-| **VTEP IP allocation (per node)** | ~1s | In Managed mode |
 | **VXLAN encapsulation overhead** | 50 bytes | VXLAN (8) + UDP (8) + IP (20) + Ethernet (14) |
 | **EVPN convergence** | ~5s | BGP route advertisement + tunnel setup |
-| **Max VTEP IPs per cluster** | 65,536 | /16 CIDR limit (practical limit) |
 
 ---
 
@@ -661,8 +696,8 @@ kubectl get vtep -o custom-columns=\
 ## Related Resources
 
 - **EVPN Enhancement**: [OKEP-5088 EVPN Support](../../okeps/okep-5088-evpn.md)
-- **Multi-VTEP**: [Multi-VTEP Documentation](../../features/multiple-networks/multi-vtep.md)
-- **UserDefinedNetwork**: [UserDefinedNetwork API](userdefinednetwork.md) - UDNs used with EVPN
+- **EVPN Feature**: [EVPN Documentation](../../features/bgp-integration/evpn.md)
+- **ClusterUserDefinedNetwork**: [ClusterUserDefinedNetwork API](clusteruserdefinednetwork.md) - CUDNs reference a VTEP for EVPN transport
 - **FRRouting**: [FRR Website](https://frrouting.org/) - BGP/EVPN implementation
 - **VXLAN**: [RFC 7348](https://datatracker.ietf.org/doc/html/rfc7348) - VXLAN specification
 
@@ -683,3 +718,5 @@ kubectl get vtep -o custom-columns=\
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial VTEP API reference (Phase 5, Week 21) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

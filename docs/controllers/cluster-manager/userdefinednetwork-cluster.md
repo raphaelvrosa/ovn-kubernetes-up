@@ -230,14 +230,14 @@ High-level reconciliation flow for namespace-scoped UDN:
    - Set NetworkCreated condition to True if NAD created successfully
    - Set NetworkCreated condition to False if sync error or NAD deleted
 6. **Error Handling**:
-   - If network in use: re-queue with rate limiting, return status update error only
-   - Otherwise: return sync error and status update error
+   - Sync error and status update error are joined and returned; the work queue retries indefinitely with exponential backoff (100ms base, 5s cap)
+   - This includes the "network in use" error, since nothing enqueues the UDN when its last pod leaves or its network controller stops
 
 #### Code Example
 
 ```go
 // Reconcile UDN by creating/updating/deleting NAD
-func (c *Controller) reconcileUDN(key string) error {
+func (c *Controller) reconcileUDN(ctx context.Context, key string) error {
     namespace, name, err := cache.SplitMetaNamespaceKey(key)
     if err != nil {
         return err
@@ -250,85 +250,68 @@ func (c *Controller) reconcileUDN(key string) error {
 
     udnCopy := udn.DeepCopy()
 
-    // Sync NAD (create/update/delete based on UDN state)
-    nadCopy, syncErr := c.syncUserDefinedNetwork(udnCopy)
+    nadCopy, syncErr := c.syncUserDefinedNetwork(ctx, udnCopy)
 
-    // Update status regardless of sync outcome
-    updateStatusErr := c.updateUserDefinedNetworkStatus(udnCopy, nadCopy, syncErr)
-
-    // Special handling for network in use - re-queue without backoff
-    var networkInUse *networkInUseError
-    if errors.As(syncErr, &networkInUse) {
-        c.udnController.ReconcileRateLimited(key)
-        return updateStatusErr
-    }
+    updateStatusErr := c.updateUserDefinedNetworkStatus(ctx, udnCopy, nadCopy, syncErr)
 
     return errors.Join(syncErr, updateStatusErr)
 }
 
 // Sync NAD for UDN
-func (c *Controller) syncUserDefinedNetwork(udn *userdefinednetworkv1.UserDefinedNetwork) (*netv1.NetworkAttachmentDefinition, error) {
+func (c *Controller) syncUserDefinedNetwork(ctx context.Context, udn *userdefinednetworkv1.UserDefinedNetwork) (*netv1.NetworkAttachmentDefinition, error) {
     if udn == nil {
         return nil, nil
     }
 
-    // Deletion path
-    if !udn.DeletionTimestamp.IsZero() {
+    var role, topology string
+    if udn.Spec.Layer2 != nil {
+        role = string(udn.Spec.Layer2.Role)
+    } else if udn.Spec.Layer3 != nil {
+        role = string(udn.Spec.Layer3.Role)
+    }
+    topology = string(udn.Spec.Topology)
+
+    if !udn.DeletionTimestamp.IsZero() { // udn is being  deleted
         if controllerutil.ContainsFinalizer(udn, template.FinalizerUserDefinedNetwork) {
-            // Delete NAD
-            if err := c.deleteNAD(udn, udn.Namespace); err != nil {
-                return nil, fmt.Errorf("failed to delete NAD [%s/%s]: %w", udn.Namespace, udn.Name, err)
+            if err := c.deleteNAD(ctx, udn, udn.Namespace); err != nil {
+                return nil, fmt.Errorf("failed to delete NetworkAttachmentDefinition [%s/%s]: %w", udn.Namespace, udn.Name, err)
             }
 
-            // Wait for network controller to stop
+            // Ensure that the network controller is stopped(GetActiveNetwork returns nil) before allowing the UDN
+            // to be removed.
             if c.networkManager.GetActiveNetwork(util.GenerateUDNNetworkName(udn.Namespace, udn.Name)) != nil {
-                return nil, &networkInUseError{err: fmt.Errorf("controller for network %s is still running",
-                    util.GenerateUDNNetworkName(udn.Namespace, udn.Name))}
+                return nil, &networkInUseError{err: fmt.Errorf("cannot remove UDN, controller for network %s is still running", util.GenerateUDNNetworkName(udn.Namespace, udn.Name))}
             }
 
-            // Remove finalizer
             controllerutil.RemoveFinalizer(udn, template.FinalizerUserDefinedNetwork)
-            udn, err := c.udnClient.K8sV1().UserDefinedNetworks(udn.Namespace).Update(context.Background(), udn, metav1.UpdateOptions{})
+            udn, err := c.udnClient.K8sV1().UserDefinedNetworks(udn.Namespace).Update(ctx, udn, metav1.UpdateOptions{})
             if err != nil {
-                return nil, fmt.Errorf("failed to remove finalizer: %w", err)
+                return nil, fmt.Errorf("failed to remove finalizer to UserDefinedNetwork: %w", err)
             }
-            klog.Infof("Finalizer removed from UserDefinedNetwork [%s/%s]", udn.Namespace, udn.Name)
-
-            // Update metrics
-            var role, topology string
-            if udn.Spec.Layer2 != nil {
-                role = string(udn.Spec.Layer2.Role)
-            } else if udn.Spec.Layer3 != nil {
-                role = string(udn.Spec.Layer3.Role)
-            }
-            topology = string(udn.Spec.Topology)
+            klog.Infof("Finalizer removed from UserDefinedNetworks [%s/%s]", udn.Namespace, udn.Name)
             metrics.DecrementUDNCount(role, topology)
             metrics.DeleteDynamicUDNNodeCount(util.GenerateUDNNetworkName(udn.Namespace, udn.Name))
+
+            if config.Metrics.EnableScaleMetrics {
+                // Clean up UDN metric time series to prevent cardinality explosion
+                networkName := util.GenerateUDNNetworkName(udn.Namespace, udn.Name)
+                metrics.CleanupUDNMetrics(networkName)
+            }
         }
+
         return nil, nil
     }
 
-    // Creation/update path
     if finalizerAdded := controllerutil.AddFinalizer(udn, template.FinalizerUserDefinedNetwork); finalizerAdded {
-        udn, err := c.udnClient.K8sV1().UserDefinedNetworks(udn.Namespace).Update(context.Background(), udn, metav1.UpdateOptions{})
+        udn, err := c.udnClient.K8sV1().UserDefinedNetworks(udn.Namespace).Update(ctx, udn, metav1.UpdateOptions{})
         if err != nil {
-            return nil, fmt.Errorf("failed to add finalizer: %w", err)
+            return nil, fmt.Errorf("failed to add finalizer to UserDefinedNetwork: %w", err)
         }
         klog.Infof("Added Finalizer to UserDefinedNetwork [%s/%s]", udn.Namespace, udn.Name)
-
-        // Update metrics
-        var role, topology string
-        if udn.Spec.Layer2 != nil {
-            role = string(udn.Spec.Layer2.Role)
-        } else if udn.Spec.Layer3 != nil {
-            role = string(udn.Spec.Layer3.Role)
-        }
-        topology = string(udn.Spec.Topology)
         metrics.IncrementUDNCount(role, topology)
     }
 
-    // Create or update NAD
-    return c.updateNAD(udn, udn.Namespace)
+    return c.updateNAD(ctx, udn, udn.Namespace)
 }
 ```
 
@@ -346,15 +329,14 @@ High-level reconciliation flow for cluster-scoped CUDN:
      a. Delete NADs in all affected namespaces
      b. Wait for network controller to stop
      c. Remove finalizer from CUDN
-     d. Release EVPN VIDs (if EVPN network)
-     e. Delete namespace tracker entry
-     f. Decrement CUDN count metric
-     g. Return
+     d. `releaseClusterUDN`: delete namespace tracker entry, uncount the CUDN metric, release EVPN VIDs and VNI reservations
+     e. Return
 5. **Creation/Update Path**:
    - If finalizer not present:
      a. Add finalizer to CUDN
      b. Increment CUDN count metric
-   - Validate EVPN VTEP exists (if EVPN transport)
+   - Reject `spec.uplinks` when the Uplink feature is disabled
+   - Apply the EVPN validation result computed by `validateEVPN` (feature enabled, local gateway mode, VTEP exists and is accepted). If the VTEP is not accepted but NADs already exist, the existing NADs are left untouched
    - Get selected namespaces matching NamespaceSelector
    - Calculate namespace diff:
      - **To delete**: Namespaces in tracker but not in selected set
@@ -367,15 +349,16 @@ High-level reconciliation flow for cluster-scoped CUDN:
    - Set condition to False if VTEP not found (with specific reason)
    - Set condition to False if other sync error
 7. **Error Handling**:
-   - If network in use: re-queue with rate limiting
-   - If VTEP not found: update status, do NOT re-queue (VTEPNotifier will trigger reconciliation)
-   - Otherwise: return sync error and status update error
+   - If VTEP not found or not accepted: update status, do NOT re-queue (VTEPNotifier will trigger reconciliation)
+   - Otherwise (including "network in use"): return sync error and status update error; the work queue retries with exponential backoff (100ms base, 5s cap)
+   - A CUDN that disappeared without the finalizer is released with `releaseClusterUDN`
+   - The `TransportAccepted` condition is computed by `setTransportStatusCondition` and written together with `NetworkCreated`
 
 #### Code Example
 
 ```go
 // Reconcile CUDN by creating/updating/deleting NADs in selected namespaces
-func (c *Controller) reconcileCUDN(key string) error {
+func (c *Controller) reconcileCUDN(ctx context.Context, key string) error {
     _, name, err := cache.SplitMetaNamespaceKey(key)
     if err != nil {
         return err
@@ -383,27 +366,41 @@ func (c *Controller) reconcileCUDN(key string) error {
 
     cudn, err := c.cudnLister.Get(name)
     if err != nil && !apierrors.IsNotFound(err) {
-        return fmt.Errorf("failed to get CUDN %q from cache: %v", key, err)
+        return fmt.Errorf("failed to get ClusterUserDefinedNetwork %q from cache: %v", key, err)
+    }
+    if cudn == nil {
+        // A CUDN can disappear without this controller's finalizer; release
+        // whatever this controller still holds for it.
+        c.namespaceTrackerLock.Lock()
+        c.releaseClusterUDN(name)
+        c.namespaceTrackerLock.Unlock()
+        return nil
     }
 
     cudnCopy := cudn.DeepCopy()
 
-    // Sync NADs in all selected namespaces
-    nads, syncErr := c.syncClusterUDN(cudnCopy)
+    // Validate EVPN configuration once and pass the result to both sync and
+    // transport status so they see the same VTEP snapshot.
+    evpnErr := c.validateEVPN(cudnCopy)
 
-    // Update status
-    updateStatusErr := c.updateClusterUDNStatus(cudnCopy, nads, syncErr)
+    nads, syncErr := c.syncClusterUDN(ctx, cudnCopy, evpnErr)
 
-    // Special handling for network in use
-    var networkInUse *networkInUseError
-    if errors.As(syncErr, &networkInUse) {
-        c.cudnController.ReconcileRateLimited(key)
-        return updateStatusErr
+    // Set transport status condition (TransportAccepted) on cudnCopy
+    // The actual status update will be performed by updateClusterUDNStatus() below
+    transportUpdated, transportErr := c.setTransportStatusCondition(cudnCopy, evpnErr)
+    if transportErr != nil {
+        return fmt.Errorf("failed to validate transport for ClusterUserDefinedNetwork %q: %v", cudnCopy.Name, transportErr)
     }
 
-    // Special handling for VTEP not found (non-fatal, status updated, wait for VTEP creation)
+    // Update status with ALL conditions (TransportAccepted + NetworkCreated) in a single API call
+    updateStatusErr := c.updateClusterUDNStatus(ctx, cudnCopy, nads, syncErr, transportUpdated)
+
+    // vtepNotFoundError / vtepNotAcceptedError are non-fatal: the status has
+    // been updated to reflect the VTEP issue, and the VTEPNotifier will
+    // re-queue this CUDN when the VTEP is created or becomes accepted.
     var vtepNotFound *vtepNotFoundError
-    if errors.As(syncErr, &vtepNotFound) {
+    var vtepNotAccepted *vtepNotAcceptedError
+    if errors.As(syncErr, &vtepNotFound) || errors.As(syncErr, &vtepNotAccepted) {
         return updateStatusErr
     }
 
@@ -411,7 +408,7 @@ func (c *Controller) reconcileCUDN(key string) error {
 }
 
 // Sync NADs for CUDN in all selected namespaces
-func (c *Controller) syncClusterUDN(cudn *userdefinednetworkv1.ClusterUserDefinedNetwork) ([]netv1.NetworkAttachmentDefinition, error) {
+func (c *Controller) syncClusterUDN(ctx context.Context, cudn *userdefinednetworkv1.ClusterUserDefinedNetwork, evpnErr error) ([]netv1.NetworkAttachmentDefinition, error) {
     c.namespaceTrackerLock.Lock()
     defer c.namespaceTrackerLock.Unlock()
 
@@ -422,13 +419,12 @@ func (c *Controller) syncClusterUDN(cudn *userdefinednetworkv1.ClusterUserDefine
     cudnName := cudn.Name
     affectedNamespaces := c.namespaceTracker[cudnName]
 
-    // Deletion path
     if !cudn.DeletionTimestamp.IsZero() {
         if controllerutil.ContainsFinalizer(cudn, template.FinalizerUserDefinedNetwork) {
             var errs []error
-            for nsToDelete := range affectedNamespaces {
-                if err := c.deleteNAD(cudn, nsToDelete); err != nil {
-                    errs = append(errs, fmt.Errorf("failed to delete NAD [%s/%s]: %w",
+            for _, nsToDelete := range sets.List(affectedNamespaces) {
+                if err := c.deleteNAD(ctx, cudn, nsToDelete); err != nil {
+                    errs = append(errs, fmt.Errorf("failed to delete NetworkAttachmentDefinition [%s/%s]: %w",
                         nsToDelete, cudnName, err))
                 } else {
                     c.namespaceTracker[cudnName].Delete(nsToDelete)
@@ -439,91 +435,77 @@ func (c *Controller) syncClusterUDN(cudn *userdefinednetworkv1.ClusterUserDefine
                 return nil, errors.Join(errs...)
             }
 
-            // Wait for network controller to stop
+            // Ensure that the network controller is stopped(GetActiveNetwork returns nil) before allowing the cUDN
+            // to be removed.
             if c.networkManager.GetActiveNetwork(util.GenerateCUDNNetworkName(cudn.Name)) != nil {
-                return nil, &networkInUseError{err: fmt.Errorf("controller for network %s is still running",
-                    util.GenerateCUDNNetworkName(cudn.Name))}
+                return nil, &networkInUseError{err: fmt.Errorf("cannot remove cluster UDN, controller for network %s is still running", util.GenerateCUDNNetworkName(cudn.Name))}
             }
 
-            // Remove finalizer
+            var err error
             controllerutil.RemoveFinalizer(cudn, template.FinalizerUserDefinedNetwork)
-            cudn, err := c.udnClient.K8sV1().ClusterUserDefinedNetworks().Update(context.Background(), cudn, metav1.UpdateOptions{})
+            cudn, err = c.udnClient.K8sV1().ClusterUserDefinedNetworks().Update(ctx, cudn, metav1.UpdateOptions{})
             if err != nil {
-                return nil, fmt.Errorf("failed to remove finalizer: %w", err)
+                return nil, fmt.Errorf("failed to remove finalizer from ClusterUserDefinedNetwork %q: %w",
+                    cudnName, err)
             }
-            klog.Infof("Finalizer removed from CUDN %q", cudn.Name)
-
-            // Cleanup
-            delete(c.namespaceTracker, cudnName)
-
-            var role, topology string
-            if cudn.Spec.Network.Layer2 != nil {
-                role = string(cudn.Spec.Network.Layer2.Role)
-            } else if cudn.Spec.Network.Layer3 != nil {
-                role = string(cudn.Spec.Network.Layer3.Role)
-            } else if cudn.Spec.Network.Localnet != nil {
-                role = string(cudn.Spec.Network.Localnet.Role)
-            }
-            topology = string(cudn.Spec.Network.Topology)
-            metrics.DecrementCUDNCount(role, topology)
-            metrics.DeleteDynamicUDNNodeCount(util.GenerateCUDNNetworkName(cudn.Name))
-
-            // Release EVPN VIDs
-            c.releaseVIDForNetwork(cudnName)
+            klog.Infof("Finalizer removed from ClusterUserDefinedNetwork %q", cudn.Name)
+            c.releaseClusterUDN(cudnName)
         }
+
         return nil, nil
     }
 
-    // Creation/update path
+    // The Uplink is always a part of the CUDN CRD, but it is optional.
+    // Reject a CUDN that references an Uplink while the feature is disabled instead of silently ignoring spec.uplinks.
+    if len(cudn.Spec.Uplinks) > 0 && !util.IsUplinkEnabled() {
+        return nil, fmt.Errorf("spec.uplinks is set but the Uplink feature is disabled, ignoring this CUDN")
+    }
+
     if _, exist := c.namespaceTracker[cudnName]; !exist {
         c.namespaceTracker[cudnName] = sets.Set[string]{}
     }
 
     if finalizerAdded := controllerutil.AddFinalizer(cudn, template.FinalizerUserDefinedNetwork); finalizerAdded {
         var err error
-        cudn, err = c.udnClient.K8sV1().ClusterUserDefinedNetworks().Update(context.Background(), cudn, metav1.UpdateOptions{})
+        cudn, err = c.udnClient.K8sV1().ClusterUserDefinedNetworks().Update(ctx, cudn, metav1.UpdateOptions{})
         if err != nil {
-            return nil, fmt.Errorf("failed to add finalizer: %w", err)
+            return nil, fmt.Errorf("failed to add finalizer to ClusterUserDefinedNetwork %q: %w", cudnName, err)
         }
-        klog.Infof("Added Finalizer to CUDN %q", cudnName)
-
-        var role, topology string
-        if cudn.Spec.Network.Layer2 != nil {
-            role = string(cudn.Spec.Network.Layer2.Role)
-        } else if cudn.Spec.Network.Layer3 != nil {
-            role = string(cudn.Spec.Network.Layer3.Role)
-        } else if cudn.Spec.Network.Localnet != nil {
-            role = string(cudn.Spec.Network.Localnet.Role)
-        }
-        topology = string(cudn.Spec.Network.Topology)
-        metrics.IncrementCUDNCount(role, topology)
+        klog.Infof("Added Finalizer to ClusterUserDefinedNetwork %q", cudnName)
+        c.cudnMetricCounted(cudnName, &cudn.Spec.Network)
     }
 
-    // Validate EVPN VTEP if EVPN transport
-    if err := c.validateEVPNVTEP(cudn); err != nil {
-        return nil, err
+    if evpnErr != nil {
+        var vtepNA *vtepNotAcceptedError
+        if errors.As(evpnErr, &vtepNA) && len(c.namespaceTracker[cudnName]) > 0 {
+            // NADs already exist — don't tear down the working network,
+            // but also don't propagate any further changes (spec updates,
+            // new namespaces, etc.) while the VTEP is unhealthy.
+            // Return the existing NADs so NetworkCreated stays True.
+            klog.Warningf("VTEP %q is not accepted; freezing NADs for ClusterUserDefinedNetwork %q until VTEP is accepted again", vtepNA.vtepName, cudnName)
+            return c.getExistingNADs(cudn, c.namespaceTracker[cudnName])
+        }
+        return nil, evpnErr
     }
 
-    // Get selected namespaces
     selectedNamespaces, err := c.getSelectedNamespaces(cudn.Spec.NamespaceSelector)
     if err != nil {
         return nil, fmt.Errorf("failed to get selected namespaces: %w", err)
     }
 
-    // Delete NADs in obsolete namespaces
     var errs []error
-    for nsToDelete := range affectedNamespaces.Difference(selectedNamespaces) {
-        if err := c.deleteNAD(cudn, nsToDelete); err != nil {
-            errs = append(errs, fmt.Errorf("failed to delete NAD [%s/%s]: %w", nsToDelete, cudnName, err))
+    for _, nsToDelete := range sets.List(affectedNamespaces.Difference(selectedNamespaces)) {
+        if err := c.deleteNAD(ctx, cudn, nsToDelete); err != nil {
+            errs = append(errs, fmt.Errorf("failed to delete NetworkAttachmentDefinition [%s/%s]: %w",
+                nsToDelete, cudnName, err))
         } else {
             c.namespaceTracker[cudnName].Delete(nsToDelete)
         }
     }
 
-    // Create/update NADs in selected namespaces
     var nads []netv1.NetworkAttachmentDefinition
     for nsToUpdate := range selectedNamespaces {
-        nad, err := c.updateNAD(cudn, nsToUpdate)
+        nad, err := c.updateNAD(ctx, cudn, nsToUpdate)
         if err != nil {
             errs = append(errs, err)
         } else {
@@ -540,101 +522,109 @@ func (c *Controller) syncClusterUDN(cudn *userdefinednetworkv1.ClusterUserDefine
 
 #### Primary Network Validation
 
-For primary networks (Role=Primary), the controller enforces that only ONE primary NAD can exist per namespace:
+For primary networks (Role=Primary), `updateNAD` requires the UDN namespace label and `createNAD` enforces (best effort, from the informer cache, under `createNetworkLock`) that only ONE primary NAD can exist per namespace:
 
 ```go
-// Atomic NAD creation with primary network validation
-func (c *Controller) updateNAD(obj client.Object, namespace string) (*netv1.NetworkAttachmentDefinition, error) {
-    // Check if primary network requires UDN label on namespace
+// NAD create/update
+func (c *Controller) updateNAD(ctx context.Context, obj client.Object, namespace string) (_ *netv1.NetworkAttachmentDefinition, err error) {
+    start := time.Now()
+    defer func() {
+        if err != nil || !config.Metrics.EnableScaleMetrics {
+            return
+        }
+        duration := time.Since(start)
+        // Record workflow phase metric for NAD sync
+        // Use network-scoped name to avoid collisions between same-name UDNs in different namespaces
+        networkName := obj.GetName()
+        switch o := obj.(type) {
+        case *userdefinednetworkv1.UserDefinedNetwork:
+            networkName = util.GenerateUDNNetworkName(o.Namespace, o.Name)
+        case *userdefinednetworkv1.ClusterUserDefinedNetwork:
+            networkName = util.GenerateCUDNNetworkName(o.Name)
+        }
+        metrics.RecordUDNNADSyncDuration(networkName, duration.Seconds())
+    }()
     if utiludn.IsPrimaryNetwork(template.GetSpec(obj)) {
+        // check if required UDN label is on namespace
         ns, err := c.namespaceInformer.Lister().Get(namespace)
         if err != nil {
             return nil, fmt.Errorf("failed to get namespace %q: %w", namespace, err)
         }
 
         if _, exists := ns.Labels[types.RequiredUDNNamespaceLabel]; !exists {
+            // No Required label set on namespace while trying to render NAD for primary network on this namespace
             return nil, util.NewInvalidPrimaryNetworkError(namespace)
         }
     }
 
     existingNAD, err := c.nadLister.NetworkAttachmentDefinitions(namespace).Get(obj.GetName())
     if err != nil && !apierrors.IsNotFound(err) {
-        return nil, fmt.Errorf("failed to get NAD %s/%s: %v", namespace, obj.GetName(), err)
+        return nil, fmt.Errorf("failed to get NetworkAttachmentDefinition %s/%s from cache: %v", namespace, obj.GetName(), err)
     }
 
-    // Allocate EVPN VIDs if EVPN transport
-    renderOpts, err := c.allocateEVPNVIDsIfNeeded(obj)
+    renderOpts, err := c.allocateEVPNIDsIfNeeded(obj)
     if err != nil {
-        return nil, fmt.Errorf("failed to allocate EVPN VIDs: %w", err)
+        return nil, fmt.Errorf("failed to allocate EVPN IDs: %w", err)
     }
 
-    // Render NAD manifest from UDN/CUDN spec
     desiredNAD, err := c.renderNadFn(obj, namespace, renderOpts...)
     if err != nil {
-        return nil, fmt.Errorf("failed to render NAD: %w", err)
+        return nil, fmt.Errorf("failed to generate NetworkAttachmentDefinition: %w", err)
     }
 
     nadCopy := existingNAD.DeepCopy()
 
-    // NAD creation path
     if nadCopy == nil {
-        // Lock to prevent concurrent primary NAD creation
-        c.createNetworkLock.Lock()
-        defer c.createNetworkLock.Unlock()
-
-        if utiludn.IsPrimaryNetwork(template.GetSpec(obj)) {
-            actualNads, err := c.nadLister.NetworkAttachmentDefinitions(namespace).List(labels.Everything())
-            if err != nil {
-                return nil, fmt.Errorf("failed to list NADs: %w", err)
-            }
-            // Best-effort check: no primary NAD exists
-            if err := PrimaryNetAttachDefNotExist(actualNads); err != nil {
-                return nil, err
-            }
-        }
-
-        newNAD, err := c.nadClient.K8sCniCncfIoV1().NetworkAttachmentDefinitions(namespace).Create(
-            context.Background(), desiredNAD, metav1.CreateOptions{})
+        nadCopy, err = c.createNAD(ctx, obj, namespace, desiredNAD)
         if err != nil {
-            return nil, fmt.Errorf("failed to create NAD: %w", err)
+            return nil, err
         }
-        klog.Infof("Created NAD [%s/%s]", newNAD.Namespace, newNAD.Name)
-        return newNAD, nil
+        klog.Infof("Created NetworkAttachmentDefinition [%s/%s]", nadCopy.Namespace, nadCopy.Name)
     }
 
-    // NAD update path
     if !metav1.IsControlledBy(nadCopy, obj) {
-        return nil, fmt.Errorf("foreign NAD with desired name exists [%s/%s]", nadCopy.Namespace, nadCopy.Name)
+        return nil, fmt.Errorf("foreign NetworkAttachmentDefinition with the desired name already exist [%s/%s]", nadCopy.Namespace, nadCopy.Name)
     }
 
-    // Preserve internal (k8s.ovn.org) annotations
-    for k, v := range nadCopy.Annotations {
-        if strings.HasPrefix(k, types.OvnK8sPrefix) {
-            if desiredNAD.Annotations == nil {
-                desiredNAD.Annotations = make(map[string]string)
-            }
-            desiredNAD.Annotations[k] = v
+    if nadCopy.Spec.Config != desiredNAD.Spec.Config || !reflect.DeepEqual(nadCopy.Labels, desiredNAD.Labels) {
+        nadCopy.Spec.Config = desiredNAD.Spec.Config
+        nadCopy.Labels = desiredNAD.Labels
+        nadCopy, err = c.nadClient.K8sCniCncfIoV1().NetworkAttachmentDefinitions(namespace).
+            Update(ctx, nadCopy, metav1.UpdateOptions{})
+        if err != nil {
+            return nil, fmt.Errorf("failed to update NetworkAttachmentDefinition: %w", err)
         }
     }
 
-    // Skip update if no changes
-    if reflect.DeepEqual(nadCopy.Spec.Config, desiredNAD.Spec.Config) &&
-       reflect.DeepEqual(nadCopy.ObjectMeta.Labels, desiredNAD.ObjectMeta.Labels) &&
-       reflect.DeepEqual(desiredNAD.Annotations, nadCopy.Annotations) {
-        return nadCopy, nil
+    return c.applyNADAnnotations(ctx, nadCopy, desiredNAD.Annotations)
+}
+
+// NAD creation with primary network validation
+func (c *Controller) createNAD(ctx context.Context, obj client.Object, namespace string, desiredNAD *netv1.NetworkAttachmentDefinition) (*netv1.NetworkAttachmentDefinition, error) {
+    // Serialize the primary-network check and creation with other NAD creators.
+    c.createNetworkLock.Lock()
+    defer c.createNetworkLock.Unlock()
+
+    if utiludn.IsPrimaryNetwork(template.GetSpec(obj)) {
+        actualNads, err := c.nadLister.NetworkAttachmentDefinitions(namespace).List(labels.Everything())
+        if err != nil {
+            return nil, fmt.Errorf("failed to list NetworkAttachmentDefinition: %w", err)
+        }
+        // The informer cache makes this a best-effort check for an existing primary NAD.
+        if err := PrimaryNetAttachDefNotExist(actualNads); err != nil {
+            return nil, err
+        }
     }
 
-    nadCopy.Spec.Config = desiredNAD.Spec.Config
-    nadCopy.ObjectMeta.Labels = desiredNAD.ObjectMeta.Labels
-    nadCopy.Annotations = desiredNAD.Annotations
-    updatedNAD, err := c.nadClient.K8sCniCncfIoV1().NetworkAttachmentDefinitions(nadCopy.Namespace).Update(
-        context.Background(), nadCopy, metav1.UpdateOptions{})
+    if cudn, ok := obj.(*userdefinednetworkv1.ClusterUserDefinedNetwork); ok {
+        c.namespaceTracker[cudn.Name].Insert(namespace)
+    }
+    newNAD, err := c.nadClient.K8sCniCncfIoV1().NetworkAttachmentDefinitions(namespace).Create(ctx, desiredNAD, metav1.CreateOptions{})
     if err != nil {
-        return nil, fmt.Errorf("failed to update NAD: %w", err)
+        return nil, fmt.Errorf("failed to create NetworkAttachmentDefinition: %w", err)
     }
-    klog.Infof("Updated NAD [%s/%s]", updatedNAD.Namespace, updatedNAD.Name)
 
-    return updatedNAD, nil
+    return newNAD, nil
 }
 ```
 
@@ -644,46 +634,52 @@ NAD deletion is protected by a "network in use" check that prevents deletion if 
 
 ```go
 // Delete NAD with network-in-use validation
-func (c *Controller) deleteNAD(obj client.Object, namespace string) error {
+func (c *Controller) deleteNAD(ctx context.Context, obj client.Object, namespace string) error {
     nad, err := c.nadLister.NetworkAttachmentDefinitions(namespace).Get(obj.GetName())
-    if err != nil && !apierrors.IsNotFound(err) {
-        return fmt.Errorf("failed to get NAD %s/%s: %v", namespace, obj.GetName(), err)
+    if err != nil {
+        if !apierrors.IsNotFound(err) {
+            return fmt.Errorf("failed to get NetworkAttachmentDefinition %s/%s from cache: %v", namespace, obj.GetName(), err)
+        }
+        // Informer caches may lag object creation/deletion. Confirm a cache miss against the API
+        // before treating the NAD as absent and allowing cleanup bookkeeping to proceed.
+        nad, err = c.nadClient.K8sCniCncfIoV1().NetworkAttachmentDefinitions(namespace).Get(ctx, obj.GetName(), metav1.GetOptions{})
+        if err != nil {
+            if apierrors.IsNotFound(err) {
+                return nil
+            }
+            return fmt.Errorf("failed to get NetworkAttachmentDefinition %s/%s from api: %v", namespace, obj.GetName(), err)
+        }
     }
     nadCopy := nad.DeepCopy()
 
     if nadCopy == nil ||
-       !metav1.IsControlledBy(nadCopy, obj) ||
-       !controllerutil.ContainsFinalizer(nadCopy, template.FinalizerUserDefinedNetwork) {
+        !metav1.IsControlledBy(nadCopy, obj) ||
+        !controllerutil.ContainsFinalizer(nadCopy, template.FinalizerUserDefinedNetwork) {
         return nil
     }
 
-    // Validate no pods are using the NAD
     pods, err := c.podInformer.Lister().Pods(nadCopy.Namespace).List(labels.Everything())
     if err != nil {
-        return fmt.Errorf("failed to list pods: %w", err)
+        return fmt.Errorf("failed to list pods at target namespace %q: %w", nadCopy.Namespace, err)
     }
-
-    // Best-effort check: NAD not in use
+    // This is best-effort check no pod using the subject NAD,
+    // noting prevent a from being pod creation right after this check.
     if err := NetAttachDefNotInUse(nadCopy, pods); err != nil {
         return &networkInUseError{err: err}
     }
 
-    // Remove finalizer
     controllerutil.RemoveFinalizer(nadCopy, template.FinalizerUserDefinedNetwork)
-    updatedNAD, err := c.nadClient.K8sCniCncfIoV1().NetworkAttachmentDefinitions(nadCopy.Namespace).Update(
-        context.Background(), nadCopy, metav1.UpdateOptions{})
+    updatedNAD, err := c.nadClient.K8sCniCncfIoV1().NetworkAttachmentDefinitions(nadCopy.Namespace).Update(ctx, nadCopy, metav1.UpdateOptions{})
     if err != nil {
-        return fmt.Errorf("failed to remove NAD finalizer: %w", err)
+        return fmt.Errorf("failed to remove NetworkAttachmentDefinition finalizer: %w", err)
     }
-    klog.Infof("Finalizer removed from NAD [%s/%s]", updatedNAD.Namespace, updatedNAD.Name)
+    klog.Infof("Finalizer removed from NetworkAttachmentDefinition [%s/%s]", updatedNAD.Namespace, updatedNAD.Name)
 
-    // Delete NAD
-    err = c.nadClient.K8sCniCncfIoV1().NetworkAttachmentDefinitions(updatedNAD.Namespace).Delete(
-        context.Background(), updatedNAD.Name, metav1.DeleteOptions{})
+    err = c.nadClient.K8sCniCncfIoV1().NetworkAttachmentDefinitions(updatedNAD.Namespace).Delete(ctx, updatedNAD.Name, metav1.DeleteOptions{})
     if err != nil && !apierrors.IsNotFound(err) {
         return err
     }
-    klog.Infof("Deleted NAD [%s/%s]", updatedNAD.Namespace, updatedNAD.Name)
+    klog.Infof("Deleted NetworkAttachmetDefinition [%s/%s]", updatedNAD.Namespace, updatedNAD.Name)
 
     return nil
 }
@@ -695,13 +691,15 @@ func NetAttachDefNotInUse(nad *netv1.NetworkAttachmentDefinition, pods []*corev1
     for _, pod := range pods {
         podNetworks, err := util.UnmarshalPodAnnotationAllNetworks(pod.Annotations)
         if err != nil && !util.IsAnnotationNotSetError(err) {
-            return fmt.Errorf("failed to verify NAD not in use: unmarshal pod annotation failed: %w", err)
+            return fmt.Errorf("failed to verify NAD not in use [%[1]s/%[2]s]: failed to unmarshal pod annotation [%[1]s/%[3]s]: %[4]w",
+                nad.Namespace, nad.Name, pod.Name, err)
         }
         if _, ok := podNetworks[nadName]; ok {
             connectedPods = append(connectedPods, pod.Namespace+"/"+pod.Name)
         }
     }
     if len(connectedPods) > 0 {
+        // Sort the connected pods to ensure a consistent error
         slices.Sort(connectedPods)
         return fmt.Errorf("network in use by the following pods: %v", connectedPods)
     }
@@ -711,18 +709,19 @@ func NetAttachDefNotInUse(nad *netv1.NetworkAttachmentDefinition, pods []*corev1
 
 ### EVPN VID Allocation
 
-For EVPN networks, the controller allocates cluster-wide VLAN IDs (VIDs) for MAC-VRF and IP-VRF:
+For EVPN networks, the controller allocates cluster-wide VLAN IDs (VIDs) for MAC-VRF and IP-VRF and reserves the VNIs per VTEP (`reserveVNIs`), so that two networks sharing a VTEP cannot use the same VNI:
 
 #### VID Allocation Algorithm
 
 ```go
-// Allocate VIDs for EVPN networks
-func (c *Controller) allocateEVPNVIDsIfNeeded(obj client.Object) ([]template.RenderOption, error) {
+// Allocate VIDs and reserve VNIs for EVPN networks
+func (c *Controller) allocateEVPNIDsIfNeeded(obj client.Object) ([]template.RenderOption, error) {
     spec := template.GetSpec(obj)
     if spec.GetTransport() != userdefinednetworkv1.TransportOptionEVPN {
         return nil, nil
     }
 
+    // EVPN transport is requested - ensure the feature is enabled.
     if !util.IsEVPNEnabled() {
         return nil, fmt.Errorf("EVPN transport requested but EVPN feature is not enabled")
     }
@@ -733,9 +732,14 @@ func (c *Controller) allocateEVPNVIDsIfNeeded(obj client.Object) ([]template.Ren
     }
 
     networkName := obj.GetName()
-    var macVRFVID, ipVRFVID int
 
-    // Allocate VID for MAC-VRF if present (Layer2 topology)
+    // ptr.Deref yields zero-value VRFConfig for nil VRFs, reserveVNIs skips VNI 0
+    if err := c.reserveVNIs(networkName, evpnCfg.VTEP, ptr.Deref(evpnCfg.MACVRF, userdefinednetworkv1.VRFConfig{}).VNI, ptr.Deref(evpnCfg.IPVRF, userdefinednetworkv1.VRFConfig{}).VNI); err != nil {
+        return nil, fmt.Errorf("failed to reserve VNIs: %w", err)
+    }
+
+    var macVRFVID, ipVRFVID int
+    // Allocate VID for MAC-VRF if present
     if evpnCfg.MACVRF != nil {
         vid, err := c.vidAllocator.AllocateID(macVRFKey(networkName))
         if err != nil {
@@ -745,7 +749,7 @@ func (c *Controller) allocateEVPNVIDsIfNeeded(obj client.Object) ([]template.Ren
         klog.V(4).InfoS("Allocated VID for MAC-VRF", "network", networkName, "vid", vid)
     }
 
-    // Allocate VID for IP-VRF if present (Layer3 topology)
+    // Allocate VID for IP-VRF if present
     if evpnCfg.IPVRF != nil {
         vid, err := c.vidAllocator.AllocateID(ipVRFKey(networkName))
         if err != nil {
@@ -755,7 +759,9 @@ func (c *Controller) allocateEVPNVIDsIfNeeded(obj client.Object) ([]template.Ren
         klog.V(4).InfoS("Allocated VID for IP-VRF", "network", networkName, "vid", vid)
     }
 
-    // Return render options with allocated VIDs
+    // Return render options with allocated VIDs.
+    // Note: API validation ensures at least one of macVRF or ipVRF is specified,
+    // so at least one VID will be allocated if we reach here.
     return []template.RenderOption{template.WithEVPNVIDs(macVRFVID, ipVRFVID)}, nil
 }
 
@@ -774,21 +780,24 @@ func ipVRFKey(networkName string) string {
 The controller recovers VID allocations from existing NADs on startup to maintain stability:
 
 ```go
-// Recover VIDs from existing EVPN NADs on controller startup
-func (c *Controller) recoverEVPNVIDs(cudnNADs cudnToNADs) {
-    // Extract EVPN CUDNs with NADs
+// Recover VIDs and VNI reservations from existing EVPN CUDNs on controller startup
+func (c *Controller) recoverEVPNIDs(cudnNADs cudnToNADs) {
+    // Extract EVPN CUDNs with NADs into a slice for deterministic ordering.
     evpnCUDNs := make([]*cudnWithNADs, 0, len(cudnNADs))
     for _, entry := range cudnNADs {
         if entry.cudn.Spec.Network.Transport != userdefinednetworkv1.TransportOptionEVPN {
             continue
         }
         if len(entry.nads) == 0 {
+            klog.V(4).Infof("EVPN CUDN %s has no NADs, skipping VID recovery", entry.cudn.Name)
             continue
         }
         evpnCUDNs = append(evpnCUDNs, entry)
     }
 
-    // Sort by creation timestamp (oldest first) for deterministic conflict resolution
+    // Sort by creation timestamp (oldest first) for deterministic conflict resolution.
+    // When two CUDNs have conflicting VIDs, the oldest one wins.
+    // Use name as tie-breaker when timestamps are equal for consistent ordering.
     slices.SortFunc(evpnCUDNs, func(a, b *cudnWithNADs) int {
         if a.cudn.CreationTimestamp.Before(&b.cudn.CreationTimestamp) {
             return -1
@@ -800,7 +809,7 @@ func (c *Controller) recoverEVPNVIDs(cudnNADs cudnToNADs) {
     })
 
     for _, entry := range evpnCUDNs {
-        if err := c.recoverEVPNVIDsForCUDN(entry.cudn.Name); err != nil {
+        if err := c.recoverEVPNIDsForCUDN(entry.cudn.Name); err != nil {
             klog.Errorf("VID recovery failed for EVPN CUDN %s: %v. "+
                 "The CUDN will be reconciled and existing NAD VIDs will be preserved if possible.",
                 entry.cudn.Name, err)
@@ -809,26 +818,33 @@ func (c *Controller) recoverEVPNVIDs(cudnNADs cudnToNADs) {
     }
 }
 
-// Recover VIDs for a single CUDN using NetworkManager's cache
-func (c *Controller) recoverEVPNVIDsForCUDN(cudnName string) error {
+// Recover IDs for a single CUDN using NetworkManager's cache
+func (c *Controller) recoverEVPNIDsForCUDN(cudnName string) error {
     networkName := util.GenerateCUDNNetworkName(cudnName)
 
-    // Use NetworkManager's cached NetInfo (already parsed NAD)
+    // Use NetworkManager's cached NetInfo - it has already parsed the NAD
     netInfo := c.networkManager.GetNetwork(networkName)
     if netInfo == nil {
+        // NetworkManager doesn't have this network cached. This can happen if:
+        // - NetworkManager failed to parse the NAD (corrupted)
+        // - NAD doesn't exist yet
         return fmt.Errorf("network %s not found in NetworkManager cache", networkName)
+    }
+
+    if err := c.reserveVNIs(cudnName, netInfo.EVPNVTEPName(), netInfo.EVPNMACVRFVNI(), netInfo.EVPNIPVRFVNI()); err != nil {
+        return fmt.Errorf("failed to reserve VNIs for cudn %s: %w", cudnName, err)
     }
 
     macVRFVID := netInfo.EVPNMACVRFVID()
     ipVRFVID := netInfo.EVPNIPVRFVID()
-
+    // Check if this network has EVPN VIDs allocated
     if macVRFVID == 0 && ipVRFVID == 0 {
-        klog.V(4).Infof("EVPN CUDN %s has no VIDs allocated yet", cudnName)
-        return nil
+        klog.V(4).Infof("EVPN CUDN %s has no VIDs allocated yet, skipping recovery", cudnName)
+        return nil // No VIDs to recover
     }
 
     if err := c.reserveRecoveredVIDs(cudnName, macVRFVID, ipVRFVID); err != nil {
-        return fmt.Errorf("failed to reserve VIDs: %w", err)
+        return fmt.Errorf("failed to reserve VIDs for cudn %s: %w", cudnName, err)
     }
 
     klog.V(4).Infof("Recovered VIDs for CUDN %s (macVRF=%d, ipVRF=%d)", cudnName, macVRFVID, ipVRFVID)
@@ -841,14 +857,14 @@ func (c *Controller) reserveRecoveredVIDs(networkName string, macVRFVID, ipVRFVI
 
     if macVRFVID > 0 {
         if err := c.vidAllocator.ReserveID(macVRFKey(networkName), macVRFVID); err != nil {
-            errs = append(errs, fmt.Errorf("failed to reserve VID %d for MAC-VRF: %w", macVRFVID, err))
+            errs = append(errs, fmt.Errorf("failed to reserve VID %d for MAC-VRF of network %s: %w", macVRFVID, networkName, err))
         } else {
             klog.V(4).Infof("Recovered VID %d for MAC-VRF of network %s", macVRFVID, networkName)
         }
     }
     if ipVRFVID > 0 {
         if err := c.vidAllocator.ReserveID(ipVRFKey(networkName), ipVRFVID); err != nil {
-            errs = append(errs, fmt.Errorf("failed to reserve VID %d for IP-VRF: %w", ipVRFVID, err))
+            errs = append(errs, fmt.Errorf("failed to reserve VID %d for IP-VRF of network %s: %w", ipVRFVID, networkName, err))
         } else {
             klog.V(4).Infof("Recovered VID %d for IP-VRF of network %s", ipVRFVID, networkName)
         }
@@ -860,16 +876,17 @@ func (c *Controller) reserveRecoveredVIDs(networkName string, macVRFVID, ipVRFVI
 
 #### VID Release
 
-VIDs are released when a CUDN is deleted:
+VIDs and VNI reservations are released when a CUDN is deleted (`releaseClusterUDN` calls `releaseEVPNIDsForNetwork`):
 
 ```go
-// Release VIDs for deleted network
-func (c *Controller) releaseVIDForNetwork(networkName string) {
+// Release VIDs and VNIs for deleted network
+func (c *Controller) releaseEVPNIDsForNetwork(networkName string) {
     macVID := c.vidAllocator.ReleaseID(macVRFKey(networkName))
     ipVID := c.vidAllocator.ReleaseID(ipVRFKey(networkName))
     if macVID >= 0 || ipVID >= 0 {
         klog.V(4).Infof("Released VIDs for network %s: MAC-VRF=%d, IP-VRF=%d", networkName, macVID, ipVID)
     }
+    c.releaseVNIs(networkName)
 }
 ```
 
@@ -886,27 +903,42 @@ func (c *Controller) releaseVIDForNetwork(networkName string) {
 
 ### VTEP Validation (EVPN Only)
 
-For EVPN networks, the controller validates that the referenced VTEP CR exists:
+For EVPN networks, the controller validates that EVPN is enabled, that the gateway mode is local, and that the referenced VTEP CR exists and is accepted:
 
 ```go
-// Validate EVPN VTEP exists
-func (c *Controller) validateEVPNVTEP(cudn *userdefinednetworkv1.ClusterUserDefinedNetwork) error {
+// Validate EVPN configuration
+func (c *Controller) validateEVPN(cudn *userdefinednetworkv1.ClusterUserDefinedNetwork) error {
     if cudn.Spec.Network.Transport != userdefinednetworkv1.TransportOptionEVPN {
         return nil // Not an EVPN network
     }
 
-    if !util.IsEVPNEnabled() {
-        return fmt.Errorf("EVPN transport requested but EVPN feature is not enabled")
+    if !config.OVNKubernetesFeature.EnableEVPN {
+        return &evpnConfigError{msg: "EVPN transport requested but EVPN feature is not enabled"}
+    }
+    if config.Gateway.Mode != config.GatewayModeLocal {
+        return &evpnConfigError{msg: "EVPN transport requested but EVPN feature is only supported in local gateway mode"}
     }
 
-    // CEL validation ensures EVPN is set when transport is EVPN
+    return c.validateVTEP(cudn)
+}
+
+// Validate that the VTEP exists and is accepted (transport_validation.go)
+func (c *Controller) validateVTEP(cudn *userdefinednetworkv1.ClusterUserDefinedNetwork) error {
+    if cudn.Spec.Network.EVPN == nil || cudn.Spec.Network.EVPN.VTEP == "" {
+        return nil
+    }
+
     vtepName := cudn.Spec.Network.EVPN.VTEP
-    _, err := c.vtepLister.Get(vtepName)
+    vtep, err := c.vtepLister.Get(vtepName)
     if err != nil {
         if apierrors.IsNotFound(err) {
             return &vtepNotFoundError{vtepName: vtepName}
         }
         return fmt.Errorf("failed to get VTEP %q: %w", vtepName, err)
+    }
+
+    if !notifier.IsVTEPAccepted(vtep.Status.Conditions) {
+        return &vtepNotAcceptedError{vtepName: vtepName}
     }
 
     return nil
@@ -987,7 +1019,9 @@ func cudnReferencesVTEP(cudn *userdefinednetworkv1.ClusterUserDefinedNetwork, vt
 
 ```go
 func (c *Controller) initializeController() error {
-    // Reserve VID 0 and VID 1 (IEEE 802.1Q standard and convention)
+    // Reserve VID 0 and VID 1 to ensure they're never allocated to any network.
+    // VID 0 is reserved per IEEE 802.1Q standard.
+    // VID 1 is the default VLAN on many switches and avoided by convention.
     if err := c.vidAllocator.ReserveID(reservedVIDZeroKey, 0); err != nil {
         return fmt.Errorf("failed to reserve VID 0: %w", err)
     }
@@ -995,7 +1029,6 @@ func (c *Controller) initializeController() error {
         return fmt.Errorf("failed to reserve VID 1: %w", err)
     }
 
-    // Build CUDN → NADs index
     cudnNADs, err := c.buildCUDNToNADs()
     if err != nil {
         return err
@@ -1004,12 +1037,15 @@ func (c *Controller) initializeController() error {
         return nil
     }
 
-    // Initialize namespace tracker
     c.initializeNamespaceTracker(cudnNADs)
+    c.seedCUDNCountMetrics(cudnNADs)
 
-    // Recover EVPN VID allocations from existing NADs
     if util.IsEVPNEnabled() {
-        c.recoverEVPNVIDs(cudnNADs)
+        // Recover VID allocations from existing EVPN CUDNs.
+        // Recovery failures are logged and the affected CUDNs are enqueued for reconciliation,
+        // but don't block startup - this prevents a DoS where a malicious NAD could
+        // crash the entire cluster-manager.
+        c.recoverEVPNIDs(cudnNADs)
     }
 
     return nil
@@ -1071,7 +1107,7 @@ func (c *Controller) initializeNamespaceTracker(cudnNADs cudnToNADs) {
 ### UserDefinedNetwork Status
 
 ```go
-func (c *Controller) updateUserDefinedNetworkStatus(udn *userdefinednetworkv1.UserDefinedNetwork, nad *netv1.NetworkAttachmentDefinition, syncError error) error {
+func (c *Controller) updateUserDefinedNetworkStatus(ctx context.Context, udn *userdefinednetworkv1.UserDefinedNetwork, nad *netv1.NetworkAttachmentDefinition, syncError error) error {
     if udn == nil {
         return nil
     }
@@ -1079,7 +1115,11 @@ func (c *Controller) updateUserDefinedNetworkStatus(udn *userdefinednetworkv1.Us
     networkCreatedCondition := newNetworkCreatedCondition(nad, syncError)
 
     updated := meta.SetStatusCondition(&udn.Status.Conditions, *networkCreatedCondition)
-    if !updated {
+
+    vrfName := udnVRFName(udn, nad, syncError, nad != nil || c.nadStillExists(udn.Namespace, udn.Name))
+    vrfNameUpdated := vrfName != ptr.Deref(udn.Status.VRFName, "")
+
+    if !updated && !vrfNameUpdated {
         return nil
     }
 
@@ -1094,16 +1134,20 @@ func (c *Controller) updateUserDefinedNetworkStatus(udn *userdefinednetworkv1.Us
             Message:            &condition.Message,
         }
     }
+    statusApply := udnapplyconfkv1.UserDefinedNetworkStatus().
+        WithConditions(conditionsApply...)
+    if vrfName != "" {
+        statusApply = statusApply.WithVRFName(vrfName)
+    }
     udnApplyConf := udnapplyconfkv1.UserDefinedNetwork(udn.Name, udn.Namespace).
-        WithStatus(udnapplyconfkv1.UserDefinedNetworkStatus().
-            WithConditions(conditionsApply...))
+        WithStatus(statusApply)
     opts := metav1.ApplyOptions{FieldManager: "user-defined-network-controller"}
-    udn, err = c.udnClient.K8sV1().UserDefinedNetworks(udn.Namespace).ApplyStatus(context.Background(), udnApplyConf, opts)
+    udn, err = c.udnClient.K8sV1().UserDefinedNetworks(udn.Namespace).ApplyStatus(ctx, udnApplyConf, opts)
     if err != nil {
         if apierrors.IsNotFound(err) {
             return nil
         }
-        return fmt.Errorf("failed to update UDN status: %w", err)
+        return fmt.Errorf("failed to update UserDefinedNetwork status: %w", err)
     }
     klog.Infof("Updated status UserDefinedNetwork [%s/%s]", udn.Namespace, udn.Name)
     return nil
@@ -1140,27 +1184,38 @@ func newNetworkCreatedCondition(nad *netv1.NetworkAttachmentDefinition, syncErro
 - **Reasons**:
   - `NetworkAttachmentDefinitionCreated`: NAD successfully created
   - `NetworkAttachmentDefinitionDeleted`: NAD is being deleted
-  - `SyncError`: Generic sync error
-  - `VTEPNotFound`: EVPN VTEP does not exist
-  - `NetworkAttachmentDefinitionSyncError`: NAD sync error
+  - `SyncError`: Sync error (UDN)
+  - `NetworkAttachmentDefinitionSyncError`: NAD sync error (CUDN)
+  - `VTEPNotFound`, `VTEPNotAccepted`, `EVPNConfigError`: EVPN validation failures (CUDN)
+
+When the network gets a VRF device, the status also publishes its name in `status.vrfName` (`udnVRFName`, `clusterUDNVRFName`).
 
 ### ClusterUserDefinedNetwork Status
 
 ```go
-func (c *Controller) updateClusterUDNStatus(cudn *userdefinednetworkv1.ClusterUserDefinedNetwork, nads []netv1.NetworkAttachmentDefinition, syncError error) error {
+func (c *Controller) updateClusterUDNStatus(ctx context.Context, cudn *userdefinednetworkv1.ClusterUserDefinedNetwork, nads []netv1.NetworkAttachmentDefinition, syncError error, transportUpdated bool) error {
     if cudn == nil {
         return nil
     }
 
-    // Sort NADs by namespace for consistent ordering
+    // sort NADs by namespace names to avoid redundant updated due to inconsistent ordering
     slices.SortFunc(nads, func(a, b netv1.NetworkAttachmentDefinition) int {
         return strings.Compare(a.Namespace, b.Namespace)
     })
 
     networkCreatedCondition := newClusterNetworkCreatedCondition(nads, syncError)
 
-    updated := meta.SetStatusCondition(&cudn.Status.Conditions, networkCreatedCondition)
-    if !updated {
+    networkCreatedOrUpdated := meta.SetStatusCondition(&cudn.Status.Conditions, networkCreatedCondition)
+
+    vrfName := clusterUDNVRFName(cudn, nads, syncError, c.hasTrackedNamespaces(cudn.Name))
+    vrfNameUpdated := vrfName != ptr.Deref(cudn.Status.VRFName, "")
+
+    // Apply status if the VRF name, the NetworkCreated condition or the TransportAccepted condition changed
+    if !networkCreatedOrUpdated && !transportUpdated && !vrfNameUpdated {
+        // Record the metric from the existing API-confirmed conditions so it is
+        // populated after controller restarts, where the informer fires synthetic
+        // creates for all CUDNs but the conditions haven't changed.
+        recordCUDNConditionMetrics(cudn)
         return nil
     }
     conditionsApply := make([]*metaapplyv1.ConditionApplyConfiguration, len(cudn.Status.Conditions))
@@ -1173,20 +1228,25 @@ func (c *Controller) updateClusterUDNStatus(cudn *userdefinednetworkv1.ClusterUs
             Message:            &condition.Message,
         }
     }
+    statusApply := udnapplyconfkv1.ClusterUserDefinedNetworkStatus().
+        WithConditions(conditionsApply...)
+    if vrfName != "" {
+        statusApply = statusApply.WithVRFName(vrfName)
+    }
     var err error
     applyConf := udnapplyconfkv1.ClusterUserDefinedNetwork(cudn.Name).
-        WithStatus(udnapplyconfkv1.ClusterUserDefinedNetworkStatus().
-            WithConditions(conditionsApply...))
+        WithStatus(statusApply)
     opts := metav1.ApplyOptions{FieldManager: "user-defined-network-controller"}
     cudnName := cudn.Name
-    cudn, err = c.udnClient.K8sV1().ClusterUserDefinedNetworks().ApplyStatus(context.Background(), applyConf, opts)
+    cudn, err = c.udnClient.K8sV1().ClusterUserDefinedNetworks().ApplyStatus(ctx, applyConf, opts)
     if err != nil {
         if apierrors.IsNotFound(err) {
             return nil
         }
-        return fmt.Errorf("failed to update CUDN status %q: %w", cudnName, err)
+        return fmt.Errorf("failed to update ClusterUserDefinedNetwork status %q: %w", cudnName, err)
     }
     klog.Infof("Updated status ClusterUserDefinedNetwork %q", cudn.Name)
+    recordCUDNConditionMetrics(cudn)
 
     return nil
 }
@@ -1222,13 +1282,23 @@ func newClusterNetworkCreatedCondition(nads []netv1.NetworkAttachmentDefinition,
     if syncError != nil {
         condition.Status = metav1.ConditionFalse
 
-        // Check for specific error types
+        // Check for specific error types to provide better status reasons
         var vtepNotFound *vtepNotFoundError
+        var vtepNotAccepted *vtepNotAcceptedError
+        var evpnCfgErr *evpnConfigError
         if errors.As(syncError, &vtepNotFound) {
-            condition.Reason = reasonVTEPNotFound
+            condition.Reason = ReasonVTEPNotFound
             condition.Message = fmt.Sprintf("Cannot create network: VTEP '%s' does not exist. "+
                 "Create the VTEP CR first or update the CUDN to reference an existing VTEP.",
                 vtepNotFound.vtepName)
+        } else if errors.As(syncError, &vtepNotAccepted) {
+            condition.Reason = ReasonVTEPNotAccepted
+            condition.Message = fmt.Sprintf("Cannot create network: VTEP '%s' exists but is not accepted. "+
+                "The VTEP must be in Accepted status before the network can be created.",
+                vtepNotAccepted.vtepName)
+        } else if errors.As(syncError, &evpnCfgErr) {
+            condition.Reason = ReasonEVPNConfigError
+            condition.Message = evpnCfgErr.Error()
         } else {
             condition.Reason = reasonNADSyncError
             condition.Message = syncError.Error()
@@ -1259,9 +1329,11 @@ func newClusterNetworkCreatedCondition(nads []netv1.NetworkAttachmentDefinition,
 ### Rate Limiting
 
 ```go
-// Default controller rate limiter
+// from New()
 udnCfg := &controller.ControllerConfig[userdefinednetworkv1.UserDefinedNetwork]{
-    RateLimiter:    workqueue.DefaultTypedControllerRateLimiter[string](),
+    RateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[string](
+        reconcileBackoffBase, reconcileBackoffMax),
+    MaxAttempts:    controller.InfiniteAttempts,
     Reconcile:      c.reconcileUDN,
     ObjNeedsUpdate: c.udnNeedUpdate,
     Threadiness:    1,
@@ -1270,10 +1342,10 @@ udnCfg := &controller.ControllerConfig[userdefinednetworkv1.UserDefinedNetwork]{
 }
 ```
 
-**Exponential Backoff**:
-- Base delay: 5ms
-- Max delay: 1000s
-- Network in use errors: custom re-queue without exponential backoff
+**Exponential Backoff** (same configuration for the CUDN controller):
+- Base delay: 100ms (`reconcileBackoffBase`)
+- Max delay: 5s (`reconcileBackoffMax`)
+- Attempts: unlimited (`controller.InfiniteAttempts`), because nothing enqueues the owner when its last pod leaves or its network controller stops
 
 ### Memory Usage
 
@@ -1954,23 +2026,39 @@ go-controller/pkg/clustermanager/
 ```go
 // Controller manages UDN and CUDN lifecycle
 type Controller struct {
-    cudnController controller.Controller  // CUDN reconciler
-    udnController  controller.Controller  // UDN reconciler
-    nadNotifier    *notifier.NetAttachDefNotifier
+    // cudnController manage ClusterUserDefinedNetwork CRs.
+    cudnController controller.Controller
+    // udnController manage UserDefinedNetwork CRs.
+    udnController controller.Controller
+    // nadNotifier notifies subscribing controllers about NetworkAttachmentDefinition events.
+    nadNotifier *notifier.NetAttachDefNotifier
+    // namespaceInformer notifies subscribing controllers about Namespace events.
     namespaceNotifier *notifier.NamespaceNotifier
-    vtepNotifier   *notifier.VTEPNotifier  // EVPN only
-
-    // Namespace tracker: CUDN name → affected namespaces
+    // namespaceTracker tracks each CUDN CRs affected namespaces, enable finding stale NADs.
+    // Keys are CR name, value is affected namespace names slice.
     namespaceTracker     map[string]sets.Set[string]
     namespaceTrackerLock sync.RWMutex
-
-    // VID allocator for EVPN networks (1-4094)
-    vidAllocator id.Allocator
-
-    // Lock for atomic NAD creation (primary network validation)
+    // cudnMetricTracker tracks which CUDNs are counted in the CUDN gauge metric.
+    // Maps (role, topology, transport) labels to the set of CUDN names sharing
+    // that combination.
+    // Only mutated from syncClusterUDN and initializeController (single-threaded).
+    cudnMetricTracker map[cudnMetricKey]sets.Set[string]
+    // renderNadFn render NAD manifest from given object, enable replacing in tests.
+    renderNadFn RenderNetAttachDefManifest
+    // createNetworkLock lock should be held when NAD is created to avoid having two components
+    // trying to create an object with the same name.
     createNetworkLock sync.Mutex
 
     networkManager networkmanager.Interface
+
+    // vidAllocator allocates cluster-wide VLAN IDs for EVPN networks.
+    // VIDs are allocated per network name and stored in the NAD config JSON.
+    vidAllocator id.Allocator
+
+    // reservedVNIs tracks (VTEP, VNI) → network name to ensure no two networks
+    // sharing the same VTEP use the same VNI.
+    reservedVNIs     map[vniKey]string
+    reservedVNIsLock sync.RWMutex
 
     udnClient         userdefinednetworkclientset.Interface
     udnLister         userdefinednetworklister.UserDefinedNetworkLister
@@ -1979,9 +2067,16 @@ type Controller struct {
     nadLister         netv1lister.NetworkAttachmentDefinitionLister
     podInformer       corev1informer.PodInformer
     namespaceInformer corev1informer.NamespaceInformer
-    vtepLister        vteplister.VTEPLister  // EVPN only
+    // vtepLister provides read access to VTEP CRs for validating EVPN configuration.
+    vtepLister vteplister.VTEPLister
+    // vtepNotifier notifies subscribing controllers about VTEP events.
+    vtepNotifier *notifier.VTEPNotifier
+    // raLister provides read access to RouteAdvertisements CRs for validating no-overlay transport.
+    raLister ralister.RouteAdvertisementsLister
+    // raNotifier notifies subscribing controllers about RouteAdvertisements events.
+    raNotifier *notifier.RouteAdvertisementsNotifier
 
-    eventRecorder     record.EventRecorder
+    eventRecorder record.EventRecorder
 }
 
 // cudnToNADs maps CUDN name to its object and owned NADs
@@ -2000,11 +2095,22 @@ type networkInUseError struct {
 type vtepNotFoundError struct {
     vtepName string
 }
+
+type vtepNotAcceptedError struct {
+    vtepName string
+}
+
+type evpnConfigError struct {
+    msg string
+}
 ```
 
 ### Informer Event Handlers
 
 ```go
+// Simplified: error handling, owner lookups and the deleted-namespace path are omitted.
+// RouteAdvertisements events are handled the same way by ReconcileRouteAdvertisements.
+
 // UDN events → UDN controller queue
 func (c *Controller) udnNeedUpdate(_, _ *userdefinednetworkv1.UserDefinedNetwork) bool {
     return true  // Always reconcile
@@ -2267,3 +2373,5 @@ kubectl get nad evpn-network -n <evpn-enabled-namespace> -o jsonpath='{.spec.con
 ---
 
 **Next**: [EndpointSlice Mirror Controller](endpointslicemirror-cluster.md) (Week 5-6)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

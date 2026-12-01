@@ -29,7 +29,7 @@ spec:
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
-  name: production-firewall
+  name: default  # EgressFirewall must be named "default" (one per namespace)
   namespace: production
 spec:
   egress:
@@ -74,7 +74,7 @@ spec:
 apiVersion: k8s.ovn.org/v1
 kind: EgressQoS
 metadata:
-  name: production-qos
+  name: default  # EgressQoS must be named "default" (one per namespace)
   namespace: production
 spec:
   egress:

@@ -103,7 +103,7 @@ sequenceDiagram
 
     Note over CTRL,LINUX: Controller Start
     CTRL->>CTRL: Start()
-    CTRL->>GW: AddNetwork()
+    CTRL->>GW: Start()
 
     GW->>GW: Create UDN Management Port Controller
     GW->>LINUX: Create ovn-k8s-mp1 interface
@@ -154,9 +154,8 @@ sequenceDiagram
    └─ Return controller instance
 
 2. START
-   ├─ If DPU mode: watchPodsDPU()
    └─ If network segmentation AND primary network:
-      └─ gateway.AddNetwork()
+      └─ gateway.Start() → addNetworkWithResolvedUplink()
          ├─ Create UDN Management Port Controller
          ├─ Create management port interface (ovn-k8s-mpX)
          ├─ Create VRF device (vrf-<network-name>)
@@ -191,7 +190,7 @@ stateDiagram-v2
     InitializingGateway --> GatewayInitialized: Masquerade IPs allocated
     GatewayInitialized --> Starting: Start()
 
-    Starting --> CreatingMgmtPort: AddNetwork()
+    Starting --> CreatingMgmtPort: gateway.Start()
     CreatingMgmtPort --> CreatingVRF: ovn-k8s-mpX created
     CreatingVRF --> AttachingToVRF: VRF device created
     AttachingToVRF --> AddingRoutes: Management port attached
@@ -223,7 +222,7 @@ stateDiagram-v2
 ### Concurrency Model
 
 **Initialization**:
-- Sequential (controller creation → Start → AddNetwork)
+- Sequential (controller creation → Start → gateway.Start → addNetworkWithResolvedUplink)
 - Waits for patch port creation (30-second timeout)
 
 **Runtime**:
@@ -251,23 +250,12 @@ Example: ovn-k8s-mp1 (for network ID 1)
 
 **Creation**:
 ```go
-func (udng *UserDefinedNetworkGateway) AddNetwork() error {
-    // Get node subnets
-    nodeSubnets, err := udng.getLocalSubnets()
-
-    // Create management port controller
-    udng.mgmtPortController, err = managementport.NewUDNManagementPortController(
-        udng.nodeLister,
-        udng.node.Name,
-        nodeSubnets,      // e.g., [10.244.1.0/24]
-        udng.NetInfo,
-    )
-
-    // Create management port interface
-    err = udng.mgmtPortController.Create()
-
-    return nil
-}
+// from addNetworkWithResolvedUplink (called by UserDefinedNetworkGateway.Start)
+nodeSubnets, err := udng.getLocalSubnets() // e.g., [10.244.1.0/24]
+// ...
+udng.mgmtPortController, err = managementport.NewUDNManagementPortController(udng.nodeInformer, udng.nodeName, nodeSubnets, udng.NetInfo)
+// ...
+err = udng.mgmtPortController.Create()
 ```
 
 **Interface Configuration**:
@@ -295,25 +283,22 @@ ip addr show ovn-k8s-mp1
 
 **VRF Creation**:
 ```go
-func (udng *UserDefinedNetworkGateway) AddNetwork() error {
-    mplink, err := util.LinkByName(mgmtPortName)  // ovn-k8s-mp1
+// from addNetworkWithResolvedUplink, full and DPU-host modes
+mgmtPortName := util.GetNetworkScopedK8sMgmtHostIntfName(uint(udng.GetNetworkID())) // ovn-k8s-mp1
+mplink, err := util.LinkByName(mgmtPortName)
+// ...
 
-    // Calculate routing table ID
-    vrfTableId := util.CalculateRouteTableID(mplink.Attrs().Index)
-    // Formula: (linkIndex % 1000) + 1000
-    // Example: linkIndex=123 → vrfTableId=1123
+// Routing table ID: link index + config.OvnKubeNode.RoutingTableIDStart (default 1000)
+// Example: linkIndex=123 → vrfTableId=1123
+vrfTableId := util.CalculateRouteTableID(mplink.Attrs().Index)
+udng.vrfTableId = vrfTableId
 
-    vrfDeviceName := util.GetNetworkVRFName(udng.NetInfo)  // vrf-primary-udn
-
-    // Create VRF device
-    err = udng.vrfManager.AddVRF(
-        vrfDeviceName,           // vrf-primary-udn
-        mplink.Attrs().Name,     // ovn-k8s-mp1
-        uint32(vrfTableId),      // 1123
-        nil,
-    )
-
-    return nil
+vrfDeviceName := util.GetNetworkVRFName(udng.NetInfo)
+routes, err := udng.computeRoutesForUDN(mplink, nodeSubnets)
+// ...
+// Create VRF device and enslave the management port
+if err = udng.vrfManager.AddVRF(vrfDeviceName, mplink.Attrs().Name, uint32(udng.vrfTableId), nil); err != nil {
+    return fmt.Errorf("could not add VRF %d for network %s, err: %v", udng.vrfTableId, udng.GetNetworkName(), err)
 }
 ```
 
@@ -357,30 +342,21 @@ default via 172.18.0.1 dev breth0 mtu 1400
 
 **Allocation**:
 ```go
-func NewUserDefinedNetworkGateway(...) (*UserDefinedNetworkGateway, error) {
-    networkID := netInfo.GetNetworkID()
-
-    // Allocate IPv4 masquerade IPs
-    if config.IPv4Mode {
-        v4MasqIPs, err = udn.AllocateV4MasqueradeIPs(networkID)
-        // Returns 4 IPs:
-        // - ManagementPort.IP: 169.254.169.(10+networkID*4)
-        // - HostMasqueradeIP: 169.254.169.(11+networkID*4)
-        // - OVNMasqueradeIP: 169.254.169.(12+networkID*4)
-        // - DummyNextHopMasqueradeIP: 169.254.169.(13+networkID*4)
-    }
-
-    // Allocate IPv6 masquerade IPs
-    if config.IPv6Mode {
-        v6MasqIPs, err = udn.AllocateV6MasqueradeIPs(networkID)
-        // Returns 4 IPs:
-        // - ManagementPort.IP: fd69::(2+networkID*4)
-        // - HostMasqueradeIP: fd69::(3+networkID*4)
-        // - OVNMasqueradeIP: fd69::(4+networkID*4)
-        // - DummyNextHopMasqueradeIP: fd69::(5+networkID*4)
-    }
+// from NewUserDefinedNetworkGateway
+networkID := netInfo.GetNetworkID()
+masqCTMark := ctMarkUDNBase + uint(networkID)
+pktMark := pktMarkBase + uint(networkID)
+if config.IPv4Mode {
+    v4MasqIPs, err = udn.AllocateV4MasqueradeIPs(networkID)
+    // ...
+}
+if config.IPv6Mode {
+    v6MasqIPs, err = udn.AllocateV6MasqueradeIPs(networkID)
+    // ...
 }
 ```
+
+The masquerade IPs are derived from the network ID by `AllocateV4MasqueradeIPs` / `AllocateV6MasqueradeIPs` in `go-controller/pkg/util/udn`.
 
 **Example Allocation** (network ID 1):
 ```
@@ -411,25 +387,67 @@ IPv6:
 **Rule Creation**:
 ```go
 func (udng *UserDefinedNetworkGateway) updateUDNVRFIPRules() error {
-    // Rule 1: Traffic FROM UDN subnet → VRF table
-    for _, subnet := range nodeSubnets {
-        rule := &netlink.Rule{
-            Src:      subnet,           // 10.244.1.0/24
-            Table:    udng.vrfTableId,  // 1123
-            Priority: UDNMasqueradeIPRulePriority,  // 2000
-        }
-        udng.ruleManager.Insert(rule, metadata)
+    addIPRules, deleteIPRules, err := udng.constructUDNVRFIPRules()
+    if err != nil {
+        return fmt.Errorf("unable to get iprules for network %s, err: %v", udng.GetNetworkName(), err)
     }
 
-    // Rule 2: Traffic TO masquerade IP → VRF table
-    if masqIPv4 != nil {
-        rule := &netlink.Rule{
-            Dst:      masqIPv4,         // 169.254.169.10/32
-            Table:    udng.vrfTableId,  // 1123
-            Priority: UDNMasqueradeIPRulePriority,  // 2000
+    for _, rule := range addIPRules {
+        if err = udng.ruleManager.AddWithMetadata(rule, udng.GetNetworkRuleMetadata()); err != nil {
+            return fmt.Errorf("unable to create iprule %v for network %s, err: %v", rule, udng.GetNetworkName(), err)
         }
-        udng.ruleManager.Insert(rule, metadata)
     }
+    for _, rule := range deleteIPRules {
+        if err = udng.ruleManager.Delete(rule); err != nil {
+            return fmt.Errorf("unable to delete iprule for network %s, err: %v", udng.GetNetworkName(), err)
+        }
+    }
+    return nil
+}
+
+func (udng *UserDefinedNetworkGateway) constructUDNVRFIPRules() ([]iprulemanager.IPRule, []iprulemanager.IPRule, error) {
+    var addIPRules []iprulemanager.IPRule
+    var delIPRules []iprulemanager.IPRule
+    var masqIPRules []iprulemanager.IPRule
+    var subnetIPRules []iprulemanager.IPRule
+    masqIPv4, err := udng.getV4MasqueradeIP()
+    if err != nil {
+        return nil, nil, err
+    }
+    masqIPv6, err := udng.getV6MasqueradeIP()
+    if err != nil {
+        return nil, nil, err
+    }
+
+    if masqIPv4 != nil {
+        addIPRules = append(addIPRules, generateIPRuleForPacketMark(udng.pktMark, false, uint(udng.vrfTableId)))
+        masqIPRules = append(masqIPRules, generateIPRuleForMasqIP(masqIPv4.IP, false, uint(udng.vrfTableId)))
+        for _, subnet := range udng.Subnets() {
+            if utilnet.IsIPv4CIDR(subnet.CIDR) {
+                subnetIPRules = append(subnetIPRules, generateIPRuleForUDNSubnet(subnet.CIDR, false, uint(udng.vrfTableId)))
+            }
+        }
+    }
+    if masqIPv6 != nil {
+        addIPRules = append(addIPRules, generateIPRuleForPacketMark(udng.pktMark, true, uint(udng.vrfTableId)))
+        masqIPRules = append(masqIPRules, generateIPRuleForMasqIP(masqIPv6.IP, true, uint(udng.vrfTableId)))
+        for _, subnet := range udng.Subnets() {
+            if utilnet.IsIPv6CIDR(subnet.CIDR) {
+                subnetIPRules = append(subnetIPRules, generateIPRuleForUDNSubnet(subnet.CIDR, true, uint(udng.vrfTableId)))
+            }
+        }
+    }
+    switch {
+    case udng.isNetworkAdvertisedToDefaultVRF:
+        // the network is advertised to the default VRF
+        addIPRules = append(addIPRules, masqIPRules...)
+        addIPRules = append(addIPRules, subnetIPRules...)
+    default:
+        // network is not advertised on the default VRF
+        addIPRules = append(addIPRules, masqIPRules...)
+        delIPRules = append(delIPRules, subnetIPRules...)
+    }
+    return addIPRules, delIPRules, nil
 }
 ```
 
@@ -438,15 +456,19 @@ func (udng *UserDefinedNetworkGateway) updateUDNVRFIPRules() error {
 # IP rule list
 ip rule list
 
-# Priority 2000: From UDN subnet → VRF table
-2000:	from 10.244.1.0/24 lookup 1123
+# Priority 2000: Packets carrying the network's packet mark → VRF table
+2000:	from all fwmark 0x1001 lookup 1123
 
-# Priority 2000: To masquerade IP → VRF table
-2000:	from all to 169.254.169.10 lookup 1123
+# Priority 2000: To the network's masquerade IP → VRF table
+2000:	from all to <UDN masquerade IP> lookup 1123
+
+# Priority 2000: To the UDN subnet → VRF table
+# (only while the network is advertised to the default VRF)
+2000:	from all to 10.244.0.0/16 lookup 1123
 ```
 
 **Why IP Rules?**:
-- Policy routing: Select routing table based on source/destination
+- Policy routing: Select routing table based on packet mark or destination
 - VRF routing: Ensure UDN traffic uses VRF routing table
 - Isolation: Keep UDN traffic separate from default network
 
@@ -459,35 +481,48 @@ ip rule list
 **Mark Values**:
 ```go
 const (
-    ctMarkUDNBase = 3        // Conntrack mark base
-    pktMarkBase = 4096       // Packet mark base
+    ctMarkUDNBase = 3    // Conntrack mark base
+    pktMarkBase   = 4096 // Packet mark base
 )
 
-// Per-network marks
-masqCTMark := ctMarkUDNBase + networkID   // 3 + 1 = 4 (for network ID 1)
-pktMark := pktMarkBase + networkID         // 4096 + 1 = 4097
+// Per-network marks (NewUserDefinedNetworkGateway)
+masqCTMark := ctMarkUDNBase + uint(networkID) // 3 + 1 = 4 (for network ID 1)
+pktMark := pktMarkBase + uint(networkID)      // 4096 + 1 = 4097 (0x1001)
 ```
 
 **NFTables Chain Creation**:
 ```go
 func (udng *UserDefinedNetworkGateway) addMarkChain() error {
-    chain := &knftables.Chain{
-        Name: GetUDNMarkChain(fmt.Sprintf("0x%x", udng.pktMark)),  // udn-mark-0x1001
-        Comment: fmt.Sprintf("%s: UDN packet marking", udng.GetNetworkName()),
+    counterIfDebug := ""
+    if config.Logging.Level > 4 {
+        counterIfDebug = "counter"
     }
 
-    // Add rule to mark packets
+    nft, err := nodenft.GetNFTablesHelper()
+    if err != nil {
+        return err
+    }
+    tx := nft.NewTransaction()
+    chain := &knftables.Chain{
+        Name:    GetUDNMarkChain(fmt.Sprintf("0x%x", udng.pktMark)),
+        Comment: ptr.To(fmt.Sprintf("%s: UDN packet marking", udng.GetNetworkName())),
+    }
+    tx.Add(chain)
+    tx.Flush(chain)
+
     tx.Add(&knftables.Rule{
         Chain: chain.Name,
-        Rule: knftables.Concat("meta mark set", fmt.Sprintf("0x%x", udng.pktMark)),
+        Rule:  knftables.Concat("meta mark set", fmt.Sprintf("0x%x", udng.pktMark), counterIfDebug),
     })
+
+    return nft.Run(context.TODO(), tx)
 }
 ```
 
 **NFTables Configuration**:
 ```bash
 # NFTables chain for UDN packet marking
-nft list chain ip ovn-kubernetes udn-mark-0x1001
+nft list chain inet ovn-kubernetes udn-mark-0x1001
 
 # Rule: Mark packets with UDN-specific mark
 meta mark set 0x1001
@@ -505,24 +540,29 @@ meta mark set 0x1001
 
 **Flow Addition**:
 ```go
-func (udng *UserDefinedNetworkGateway) AddNetwork() error {
-    // Add network to OpenFlow manager
-    err = udng.openflowManager.addNetwork(
-        udng.NetInfo,
-        nodeSubnets,     // [10.244.1.0/24]
-        mgmtIPs,         // [10.244.1.2/24]
-        udng.masqCTMark, // 4
-        udng.pktMark,    // 4097
-        udng.v6MasqIPs,
-        udng.v4MasqIPs,
-    )
+// from addNetworkWithResolvedUplink, full and DPU modes
+err = udng.openflowManager.addNetwork(udng.openflowBridgeName, uplinkBridge, udng.NetInfo, nodeSubnets, mgmtIPs,
+    udng.masqCTMark, udng.pktMark, udng.v6MasqIPs, udng.v4MasqIPs)
+// ...
 
-    // Wait for patch port creation (by OVN)
-    waiter := newStartupWaiterWithTimeout(30 * time.Second)
-    waiter.AddWait(readyFunc, postFunc)
-    err = waiter.Wait()
-
+// Wait for patch port creation (by OVN), waitForPatchPortTimeout = 30s
+waiter := newStartupWaiterWithTimeout(waitForPatchPortTimeout)
+readyFunc := func() (bool, error) {
+    if err := udng.openflowManager.setNetworkOfPatchPort(udng.openflowBridgeName, udng.GetNetworkName()); err != nil {
+        return false, nil
+    }
+    return true, nil
+}
+postFunc := func() error {
+    if err := udng.gateway.ReconcileNetwork(udng.NetInfo); err != nil {
+        return fmt.Errorf("failed to reconcile flows on bridge for network %s; error: %v", udng.GetNetworkName(), err)
+    }
+    // ... sync Uplink bridge flows when the network has an Uplink ...
     return nil
+}
+waiter.AddWait(readyFunc, postFunc)
+if err := waiter.Wait(); err != nil {
+    // ...
 }
 ```
 
@@ -555,11 +595,8 @@ table=5,priority=100,ct_state=+trk,ct_mark=0x4,ip,nw_src=10.244.1.0/24,actions=c
 **Advertisement Status Update**:
 ```go
 func (udng *UserDefinedNetworkGateway) updateAdvertisementStatus() {
-    // Check if network is advertised via BGP
-    udng.isNetworkAdvertised = util.IsPodNetworkAdvertised(udng.NetInfo)
-
-    // Check if advertised to default VRF
-    udng.isNetworkAdvertisedToDefaultVRF = util.IsPodNetworkAdvertisedAtNode(udng.NetInfo, udng.node.Name)
+    udng.isNetworkAdvertised = util.IsPodNetworkAdvertisedAtNode(udng.NetInfo, udng.nodeName)
+    udng.isNetworkAdvertisedToDefaultVRF = util.IsPodNetworkAdvertisedAtNodeDefaultVRF(udng.NetInfo, udng.nodeName)
 }
 ```
 
@@ -569,18 +606,42 @@ When a UDN is advertised via BGP, additional isolation rules are needed:
 
 ```go
 func (udng *UserDefinedNetworkGateway) updateAdvertisedUDNIsolationRules() error {
-    if !udng.isNetworkAdvertised {
-        return nil  // Not advertised, no isolation needed
+    switch {
+    case udng.isNetworkAdvertised:
+        return udng.addAdvertisedUDNIsolationRules()
+    default:
+        return udng.deleteAdvertisedUDNIsolationRules()
+    }
+}
+
+func (udng *UserDefinedNetworkGateway) addAdvertisedUDNIsolationRules() error {
+    nft, err := nodenft.GetNFTablesHelper()
+    if err != nil {
+        return fmt.Errorf("failed to get nftables helper: %v", err)
+    }
+    tx := nft.NewTransaction()
+
+    for _, udnNet := range udng.Subnets() {
+        set := nftablesAdvertisedUDNsSetV4
+        if utilnet.IsIPv6CIDR(udnNet.CIDR) {
+            set = nftablesAdvertisedUDNsSetV6
+        }
+        tx.Add(&knftables.Element{
+            Set:     set,
+            Key:     []string{udnNet.CIDR.String()},
+            Comment: knftables.PtrTo(udng.GetNetworkName()),
+        })
+
     }
 
-    // Create NFTables rules to prevent UDN pods from accessing:
-    // 1. Default network pods (except via services)
-    // 2. Node interfaces (except management port)
-    // 3. Other UDN pods (except via services)
-
-    // Add isolation rules to prevent direct pod-to-pod across networks
+    if tx.NumOperations() == 0 {
+        return nil
+    }
+    return nft.Run(context.TODO(), tx)
 }
 ```
+
+The UDN subnets are added to the nftables sets `nftablesAdvertisedUDNsSetV4` / `nftablesAdvertisedUDNsSetV6` (and removed again when the network stops being advertised); the nftables sets themselves and the rules that reference them are created by the default network gateway code in `go-controller/pkg/node/gateway_shared_intf.go`.
 
 **Why Advertisement Matters?**:
 - Advertised UDNs can be reached from external networks
@@ -704,7 +765,7 @@ ip rule list | grep 2000
 **Verify NFTables**:
 ```bash
 # Check packet marking chain
-nft list chain ip ovn-kubernetes udn-mark-0x1001
+nft list chain inet ovn-kubernetes udn-mark-0x1001
 # meta mark set 0x1001
 ```
 
@@ -1001,59 +1062,62 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<pod> -c ovnkube-controller | grep "
 ```go
 type UserDefinedNodeNetworkController struct {
     BaseNodeNetworkController
-
-    // Pod events factory handler (DPU mode only)
-    podHandler *factory.Handler
-
-    // UDN gateway (primary networks only)
+    // responsible for programing gateway elements for this network
     gateway *UserDefinedNetworkGateway
-
-    // Management port device manager
+    // management port device manager
     mpdm *managementport.MgmtPortDeviceManager
 }
 ```
 
 **UserDefinedNetworkGateway**:
 ```go
+// abbreviated: Uplink related fields are omitted
 type UserDefinedNetworkGateway struct {
+    // network information
     util.NetInfo
-
-    node          *corev1.Node
+    // node on which the gateway is programmed
+    nodeName      string
+    nodeInformer  coreinformers.NodeInformer
     nodeLister    listers.NodeLister
     kubeInterface kube.Interface
-
-    // VRF manager (shared, locked)
+    // vrf manager that creates and manages vrfs for all UDNs
     vrfManager *vrfmanager.Controller
-
-    // Conntrack mark for this network (base + networkID)
+    // masqCTMark holds the mark value for this network
+    // which is used for egress traffic in shared gateway mode
     masqCTMark uint
-
-    // Packet mark for this network (base + networkID)
+    // pktMark hold the packets mark value for this network
+    // which is used for directing traffic towards the UDN
     pktMark uint
-
-    // Masquerade IPs
+    // masquerade IPs for this network
     v4MasqIPs *udn.MasqueradeIPs
     v6MasqIPs *udn.MasqueradeIPs
-
-    // Default gateway (for OpenFlow integration)
+    // default network's gateway, used to program UDN flows on breth0
     *gateway
-
-    // IP rules manager (shared, locked)
+    // iprules manager that creates and manages iprules for all UDNs
     ruleManager iprulemanager.Interface
 
-    // Management port controller
+    // management port controller
     mgmtPortController *managementport.UDNManagementPortController
 
-    // Reconcile channel (buffered, size 1)
-    reconcile chan struct{}
+    ovsClient libovsdbclient.Client
+    // ... Uplink state lister, controller and bookkeeping ...
+    openflowBridgeName string
+    nextHops           []net.IP
 
-    // VRF routing table ID
+    // gatewayReconciler is fed advertised-state changes by the network manager.
+    gatewayReconciler controllerutil.Reconciler
+
+    // operationMutex serializes initial setup, Uplink transitions, ordinary
+    // UDN reconciliation, and terminal cleanup for this network.
+    operationMutex sync.Mutex
+
+    // route table ID corresponding to management port interface of the network
     vrfTableId int
 
-    // Gateway interface index
+    gwInterfaceName  string
     gwInterfaceIndex int
 
-    // Advertisement status (cached)
+    // BGP state saved at the start of a reconciliation run
     isNetworkAdvertisedToDefaultVRF bool
     isNetworkAdvertised             bool
 }
@@ -1066,61 +1130,38 @@ type UserDefinedNetworkGateway struct {
 func (nc *UserDefinedNodeNetworkController) Start(_ context.Context) error {
     klog.Infof("Starting UDN node network controller for network %s", nc.GetNetworkName())
 
-    // DPU mode: watch pods
-    if config.OvnKubeNode.Mode == types.NodeModeDPU {
-        handler, err := nc.watchPodsDPU()
-        nc.podHandler = handler
-    }
-
-    // Primary network: add gateway
     if util.IsNetworkSegmentationSupportEnabled() && nc.IsPrimaryNetwork() {
-        if err := nc.gateway.AddNetwork(); err != nil {
-            return fmt.Errorf("failed to add network to node gateway: %w", err)
+        if err := nc.gateway.Start(); err != nil {
+            return fmt.Errorf("failed to start node gateway for network %s at node %s: %w",
+                nc.GetNetworkName(), nc.name, err)
         }
     }
-
     return nil
 }
 ```
 
-**AddNetwork**:
+**Gateway Start**:
 ```go
-func (udng *UserDefinedNetworkGateway) AddNetwork() error {
-    // 1. Create management port
-    udng.mgmtPortController, err = managementport.NewUDNManagementPortController(...)
-    err = udng.mgmtPortController.Create()
+// Start creates the gateway plumbing and starts the reconcilers. Without an
+// Uplink it calls addNetworkWithResolvedUplink(nil) directly; with an Uplink
+// the plumbing is created from the UplinkState reconciler.
+func (udng *UserDefinedNetworkGateway) Start() error
 
-    // 2. Create VRF
-    err = udng.vrfManager.AddVRF(vrfDeviceName, mplink.Attrs().Name, vrfTableId, nil)
-
-    // 3. Add management port IPs
-    err = udng.addUDNManagementPortIPs(mplink)
-
-    // 4. Add VRF routes
-    routes, err := udng.computeRoutesForUDN(mplink)
-    err = udng.vrfManager.AddVRFRoutes(vrfDeviceName, routes)
-
-    // 5. Add IP rules
-    err = udng.updateUDNVRFIPRules()
-
-    // 6. Add isolation rules (if advertised)
-    err = udng.updateAdvertisedUDNIsolationRules()
-
-    // 7. Add OpenFlow rules
-    err = udng.openflowManager.addNetwork(...)
-
-    // 8. Wait for patch port
-    waiter := newStartupWaiterWithTimeout(30 * time.Second)
-    err = waiter.Wait()
-
-    // 9. Add packet marking chain
-    err = udng.addMarkChain()
-
-    // 10. Start reconciliation loop
-    udng.run()
-
-    return nil
-}
+// addNetworkWithResolvedUplink, order of operations (full mode):
+//  1. updateAdvertisementStatus()
+//  2. Create management port (managementport.NewUDNManagementPortController, Create)
+//  3. Configure the resolved Uplink gateway, if any
+//  4. Compute VRF routes (computeRoutesForUDN) and create the VRF (vrfManager.AddVRF)
+//  5. Add management port IPs (addUDNManagementPortIPs)
+//  6. Add VRF routes (vrfManager.AddVRFRoutes)
+//  7. Apply IP rules and routes (applyAdvertisedRoutingState)
+//  8. Update isolation sets (updateAdvertisedUDNIsolationRules)
+//  9. Add static neighbor entries for the masquerade IPs (addUDNMasqIPNeighbors)
+// 10. Add OpenFlow rules (openflowManager.addNetwork) and wait for the patch port
+// 11. Add packet marking chain (addMarkChain)
+func (udng *UserDefinedNetworkGateway) addNetworkWithResolvedUplink(
+    resolved *resolvedUplinkGateway,
+) error
 ```
 
 ---
@@ -1160,3 +1201,5 @@ func (udng *UserDefinedNetworkGateway) AddNetwork() error {
 - **Previous**: [Default Node Network Controller](default-node-network-controller.md)
 - **Next**: [EgressIP Node Controller](egressip-node-controller.md)
 - **Up**: [Node-Level Controllers](../index.md#node-level-controllers-ovnkube-node)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

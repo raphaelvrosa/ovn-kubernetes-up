@@ -212,7 +212,7 @@ High-level reconciliation flow for EgressFirewall events:
 
 ```go
 // Reconcile EgressFirewall
-func (c *Controller) reconcileEgressFirewall(key string) error {
+func (c *Controller) reconcileEgressFirewall(ctx context.Context, key string) error {
     c.lock.Lock()
     defer c.lock.Unlock()
 
@@ -228,13 +228,13 @@ func (c *Controller) reconcileEgressFirewall(key string) error {
     if err != nil {
         if apierrors.IsNotFound(err) {
             // EgressFirewall deleted: delete all DNSNameResolvers for this namespace
-            return c.resInfo.DeleteDNSNamesForNamespace(namespace)
+            return c.resInfo.DeleteDNSNamesForNamespace(ctx, namespace)
         }
         return fmt.Errorf("failed to fetch egress firewall %s in namespace %s", name, namespace)
     }
 
     // EgressFirewall added/updated: update DNSNameResolvers
-    return c.resInfo.ModifyDNSNamesForNamespace(util.GetDNSNames(ef), namespace)
+    return c.resInfo.ModifyDNSNamesForNamespace(ctx, util.GetDNSNames(ef), namespace)
 }
 
 // Extract DNS names from EgressFirewall rules
@@ -288,7 +288,7 @@ High-level reconciliation flow for DNSNameResolver events:
 
 ```go
 // Reconcile DNSNameResolver
-func (c *Controller) reconcileDNSNameResolver(key string) error {
+func (c *Controller) reconcileDNSNameResolver(ctx context.Context, key string) error {
     c.lock.Lock()
     defer c.lock.Unlock()
 
@@ -313,9 +313,9 @@ func (c *Controller) reconcileDNSNameResolver(key string) error {
 
             // Recreate the DNSNameResolver
             klog.Warningf("Recreating deleted dns name resolver object %s for dns name %s", name, dnsName)
-            return createDNSNameResolver(c.ocpNetworkClient, name, dnsName)
+            return createDNSNameResolver(ctx, c.ocpNetworkClient, name, dnsName)
         }
-        return fmt.Errorf("failed to fetch dns name resolver %s: %v", name, err)
+        return fmt.Errorf("reconcileDNSNameResolver failed to fetch dns name resolver %s in namespace %s", name, namespace)
     }
 
     // DNSNameResolver added/updated: delete if it shouldn't exist
@@ -325,7 +325,7 @@ func (c *Controller) reconcileDNSNameResolver(key string) error {
     if !c.resInfo.IsDNSNameMatchingResolverName(dnsName, resolverObj.Name) {
         // Delete orphan DNSNameResolver
         klog.Warningf("Deleting additional dns name resolver object %s for dns name %s", resolverObj.Name, dnsName)
-        return deleteDNSNameResolver(c.ocpNetworkClient, resolverObj.Name)
+        return deleteDNSNameResolver(ctx, c.ocpNetworkClient, resolverObj.Name)
     }
     return nil
 }
@@ -364,7 +364,7 @@ type resolverDetails struct {
 
 ```go
 // Add DNS name and create DNSNameResolver if needed
-func (resInfo *resolverInfo) addDNSName(dnsName, namespace string) error {
+func (resInfo *resolverInfo) addDNSName(ctx context.Context, dnsName, namespace string) error {
     objDetails, exists := resInfo.dnsNameToResolverDetails[dnsName]
     if !exists {
         objDetails = &resolverDetails{
@@ -381,7 +381,7 @@ func (resInfo *resolverInfo) addDNSName(dnsName, namespace string) error {
             return err
         }
 
-        if err := createDNSNameResolver(resInfo.ocpNetworkClient, objDetails.objName, dnsName); err != nil {
+        if err := createDNSNameResolver(ctx, resInfo.ocpNetworkClient, objDetails.objName, dnsName); err != nil {
             return err
         }
         resInfo.resolverNameToDNSName[objDetails.objName] = dnsName
@@ -406,7 +406,7 @@ func (resInfo *resolverInfo) addDNSName(dnsName, namespace string) error {
 
 ```go
 // Delete DNS name and remove DNSNameResolver if no longer used
-func (resInfo *resolverInfo) deleteDNSName(dnsName, namespace string) error {
+func (resInfo *resolverInfo) deleteDNSName(ctx context.Context, dnsName, namespace string) error {
     objDetails, exists := resInfo.dnsNameToResolverDetails[dnsName]
     if exists {
         // Remove namespace from usage list
@@ -414,7 +414,7 @@ func (resInfo *resolverInfo) deleteDNSName(dnsName, namespace string) error {
 
         // If no longer used in any namespace, delete DNSNameResolver
         if objDetails.namespaces.Len() == 0 {
-            err := deleteDNSNameResolver(resInfo.ocpNetworkClient, objDetails.objName)
+            err := deleteDNSNameResolver(ctx, resInfo.ocpNetworkClient, objDetails.objName)
             if err != nil {
                 // Rollback: re-add namespace on error
                 objDetails.namespaces.Insert(namespace)
@@ -1284,3 +1284,5 @@ kubectl get dnsnameresolver -n ovn-kubernetes
 ---
 
 **Next**: [Network Connect Cluster Controller](networkconnect-cluster.md) (Week 5-6)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

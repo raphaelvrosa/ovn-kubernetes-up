@@ -19,11 +19,12 @@
 - Multi-tenant isolation
 
 **Key Characteristics**:
-- **Namespace-scoped**: One EgressFirewall per namespace
+- **Namespace-scoped**: One EgressFirewall per namespace; the object must be named `default`
 - **Rule-based**: Ordered list of Allow/Deny rules
 - **First-match wins**: Rules evaluated in order, first match applies
-- **DNS resolution**: Dynamic IP updates for DNS names (5 min refresh)
+- **DNS resolution**: Dynamic IP updates for DNS names (refreshed according to the DNS record TTL)
 - **Default allow**: Traffic allowed if no rule matches
+- **External traffic only**: Rules apply to traffic leaving the cluster network, not to pod-to-pod traffic
 
 ---
 
@@ -34,6 +35,7 @@
 ```go
 type EgressFirewall struct {
     metav1.TypeMeta   `json:",inline"`
+    // metadata.name must be "default"
     metav1.ObjectMeta `json:"metadata,omitempty"`
 
     // Specification of the desired behavior
@@ -51,7 +53,7 @@ Defines the egress firewall rules for the namespace.
 ```go
 type EgressFirewallSpec struct {
     // List of egress firewall rules
-    // Required: yes (at least one rule)
+    // Required: yes
     Egress []EgressFirewallRule `json:"egress"`
 }
 ```
@@ -79,7 +81,7 @@ type EgressFirewallRule struct {
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `type` | `string` | Yes | Rule action: `"Allow"` or `"Deny"`. |
+| `type` | `EgressFirewallRuleType` (string) | Yes | Rule action: `"Allow"` or `"Deny"` (enum). |
 | `to` | `EgressFirewallDestination` | Yes | Destination specification (CIDR, DNS name, or node selector). Must specify exactly one. |
 | `ports` | `[]EgressFirewallPort` | No | Port and protocol restrictions. If omitted, applies to all ports/protocols. |
 
@@ -105,10 +107,10 @@ type EgressFirewallDestination struct {
 | Field | Type | Description |
 |-------|------|-------------|
 | `cidrSelector` | `string` | CIDR range (e.g., `"203.0.113.0/24"`, `"0.0.0.0/0"` for all). IPv4 or IPv6. |
-| `dnsName` | `string` | Fully qualified domain name (e.g., `"api.example.com"`). Supports wildcard prefix (`"*.example.com"`). Resolved every 5 minutes. |
-| `nodeSelector` | `metav1.LabelSelector` | Selects Kubernetes nodes by labels. Matches node IPs (internal and external). |
+| `dnsName` | `string` | Domain name (e.g., `"api.example.com"`). Must match the pattern `^(\*\.)?([A-Za-z0-9-]+\.)*[A-Za-z0-9-]+\.?$`. A single leading wildcard label is allowed (`"*.example.com"`) and matches exactly one label; wildcard names require the DNS name resolver feature (`--enable-dns-name-resolver`). Re-resolved according to the record TTL. |
+| `nodeSelector` | `metav1.LabelSelector` | Selects Kubernetes nodes by labels. Matches the host addresses of the selected nodes. |
 
-**Validation**: Exactly one of `cidrSelector`, `dnsName`, or `nodeSelector` must be set.
+**Validation**: Exactly one of `cidrSelector`, `dnsName`, or `nodeSelector` must be set (`MinProperties=1`, `MaxProperties=1`).
 
 ### EgressFirewallPort
 
@@ -148,8 +150,10 @@ type EgressFirewallStatus struct {
 ```
 
 **Status Values**:
-- `"EgressFirewall Rules applied"`: Rules successfully programmed
-- `"EgressFirewall Rules failed"`: Rule programming failed (check `messages`)
+- `"EgressFirewall Rules applied"`: Rules successfully programmed in every zone
+- `"EgressFirewall Rules not correctly applied"`: Rule programming failed in at least one zone (check `messages`)
+
+`messages` holds one entry per zone, prefixed with the zone name (for example `<zone>: EgressFirewall Rules applied`). `status` is aggregated from them by the cluster manager and stays empty until every zone has reported.
 
 ---
 
@@ -163,7 +167,7 @@ type EgressFirewallStatus struct {
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
-  name: backend-firewall
+  name: default
   namespace: backend
 spec:
   egress:
@@ -213,7 +217,7 @@ spec:
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
-  name: frontend-firewall
+  name: default
   namespace: frontend
 spec:
   egress:
@@ -253,7 +257,7 @@ spec:
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
-  name: api-firewall
+  name: default
   namespace: api
 spec:
   egress:
@@ -277,7 +281,7 @@ spec:
 - `sub.sub1.example.com` → Denied ❌ (wildcard matches only one label)
 - `example.com` → Denied ❌ (wildcard doesn't match base domain)
 
-**Note**: Wildcard `*` matches exactly one label.
+**Note**: Wildcard `*` matches exactly one label, and only a single `*` at the beginning of the name is allowed. Wildcard DNS names are supported when the DNS name resolver feature is enabled (`--enable-dns-name-resolver`).
 
 ---
 
@@ -289,7 +293,7 @@ spec:
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
-  name: kube-system-firewall
+  name: default
   namespace: kube-system
 spec:
   egress:
@@ -332,7 +336,7 @@ spec:
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
-  name: web-firewall
+  name: default
   namespace: web
 spec:
   egress:
@@ -413,8 +417,8 @@ spec:
 ### How It Works
 
 1. **Initial Resolution**: When EgressFirewall created, DNS names resolved to IPs
-2. **Periodic Refresh**: Re-resolved every **5 minutes**
-3. **ACL Update**: ACLs updated with new IPs automatically
+2. **Periodic Refresh**: Re-resolved when the **TTL** of the DNS records expires
+3. **Address Set Update**: The ACL matches an OVN address set per DNS name; the address set is updated with new IPs automatically
 4. **Multiple IPs**: DNS names resolving to multiple IPs matched against all
 
 ### Example
@@ -429,22 +433,22 @@ spec:
 
 **Initial**:
 ```bash
-# ACL created for both IPs
-match: ip4.dst == {203.0.113.10, 203.0.113.11}
+# ACL matches the address set of the DNS name, which holds both IPs
+match: ip4.dst == $<address-set>   # {203.0.113.10, 203.0.113.11}
 ```
 
-**After DNS change** (5 min later):
+**After DNS change** (once the TTL expires):
 ```bash
 # IPs changed to 203.0.113.20, 203.0.113.21
-# ACL automatically updated
-match: ip4.dst == {203.0.113.20, 203.0.113.21}
+# Address set automatically updated; the ACL is unchanged
+match: ip4.dst == $<address-set>   # {203.0.113.20, 203.0.113.21}
 ```
 
 ### Limitations
 
-- **5-minute refresh**: Changes not immediate
-- **DNS TTL ignored**: Uses 5-minute interval regardless of TTL
-- **Resolution failures**: Logged, existing IPs retained
+- **TTL-based refresh**: Changes are picked up when the record TTL expires, not immediately
+- **Resolver view**: Names are resolved by OVN-Kubernetes, not by the pod; if a pod gets a different answer, a rule may not match
+- **Resolution failures**: Retried with backoff, existing IPs retained
 
 ---
 
@@ -452,13 +456,15 @@ match: ip4.dst == {203.0.113.20, 203.0.113.21}
 
 ### One EgressFirewall Per Namespace
 
-```bash
-# ✅ Valid: One EgressFirewall in namespace
-kubectl apply -f backend-firewall.yaml -n backend
+The CRD schema requires `metadata.name` to be `default`, which limits each namespace to a single EgressFirewall.
 
-# ❌ Invalid: Second EgressFirewall in same namespace
+```bash
+# ✅ Valid: EgressFirewall named "default"
+kubectl apply -f default-firewall.yaml -n backend
+
+# ❌ Invalid: any other metadata.name
 kubectl apply -f another-firewall.yaml -n backend
-# Error: Only one EgressFirewall allowed per namespace
+# Error: metadata.name in body should match '^default$'
 ```
 
 ### Destination Field (Exactly One)
@@ -482,11 +488,11 @@ to:
 to:
   cidrSelector: 192.0.2.0/24
   dnsName: api.example.com
-# Error: Only one destination type allowed
+# Error: spec.egress[0].to in body should have at most 1 properties
 
 # ❌ Invalid: No fields set
 to: {}
-# Error: Must specify cidrSelector, dnsName, or nodeSelector
+# Error: spec.egress[0].to in body should have at least 1 properties
 ```
 
 ### Protocol Values
@@ -540,13 +546,10 @@ kubectl exec -n backend pod1 -- curl https://blocked.com
 kubectl get egressfirewall -n backend
 
 # Check status
-kubectl get egressfirewall -n backend backend-firewall -o yaml
+kubectl get egressfirewall -n backend default -o yaml
 
-# Check ACLs programmed
-ovn-nbctl find ACL external_ids:egressfirewall=backend-firewall
-
-# Check pod in port group
-ovn-nbctl get port_group backend_egress_firewall ports
+# Check ACLs programmed (ACLs are keyed by namespace)
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=EgressFirewall' 'external_ids:"k8s.ovn.org/name"=backend'
 
 # Test with tcpdump
 tcpdump -i eth0 -nn host blocked.com
@@ -567,13 +570,13 @@ tcpdump -i eth0 -nn host blocked.com
 nslookup api.example.com
 
 # Check ACL has IPs
-ovn-nbctl find ACL external_ids:egressfirewall=backend-firewall | grep match
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=EgressFirewall' 'external_ids:"k8s.ovn.org/name"=backend' | grep match
 
 # Check controller logs
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-node | grep "DNS.*api.example.com"
+kubectl logs -n ovn-kubernetes ovnkube-node-<id> -c ovnkube-controller | grep "api.example.com"
 ```
 
-**Fix**: Verify DNS reachable, check resolution successful, wait 5 min for refresh.
+**Fix**: Verify DNS reachable, check resolution successful, wait for the record TTL to expire.
 
 ---
 
@@ -588,7 +591,7 @@ Wildcard matches only **one label**:
 - `*.example.com` does NOT match `sub.sub.example.com` ❌
 - `*.example.com` does NOT match `example.com` ❌
 
-**Fix**: Use specific DNS names or CIDR if wildcard insufficient.
+**Fix**: Verify the DNS name resolver feature is enabled (wildcards depend on it). Use specific DNS names or CIDR if wildcard insufficient.
 
 ---
 
@@ -606,10 +609,10 @@ kubectl get nodes -l node-role.kubernetes.io/control-plane
 kubectl get node <node-name> -o jsonpath='{.status.addresses}'
 
 # Verify ACL has node IPs
-ovn-nbctl find ACL external_ids:egressfirewall=<name> | grep match
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=EgressFirewall' 'external_ids:"k8s.ovn.org/name"=<namespace>' | grep match
 ```
 
-**Fix**: Verify node labels, check both internal and external IPs included.
+**Fix**: Verify node labels, and check the node's addresses are listed in its `k8s.ovn.org/host-cidrs` annotation.
 
 ---
 
@@ -631,7 +634,7 @@ spec:
   # ... other rules ...
 ```
 
-**Why**: DNS required for dnsName resolution and application functionality.
+**Why**: Needed when the DNS server is outside the cluster network. Traffic to in-cluster DNS pods is not subject to EgressFirewall.
 
 ---
 
@@ -706,9 +709,9 @@ spec:
 |--------|-------|-------|
 | **ACL programming** | ~1s | Per EgressFirewall creation |
 | **ACL match latency** | ~20µs | ACL table lookup |
-| **DNS re-resolution** | 5 min | Fixed interval |
-| **Max rules per namespace** | ~100 | Practical limit |
-| **ACL priority range** | 1000-2000 | Higher priority than default |
+| **DNS re-resolution** | Record TTL | Not a fixed interval |
+| **Max rules per namespace** | 8000 | Enforced by the controller (not by the CRD schema) |
+| **ACL priority range** | 10000 down to 2001 | First rule gets 10000; each later rule gets one less |
 
 ---
 
@@ -717,6 +720,7 @@ spec:
 - **Traffic Flow Documentation**: [EgressFirewall Flow](../../traffic-flows/egress-traffic/egressfirewall.md)
 - **Controller Documentation**: [EgressFirewall Controller](../../controllers/ovn-controller/egressfirewall-controller.md)
 - **EgressIP**: [EgressIP API](egressip.md) - Pod-level source IP assignment
+- **DNS Name Resolver**: [DNS name resolution](../../features/network-security-controls/dns-name-resolution.md) - Wildcard DNS names and CoreDNS integration
 - **NetworkPolicy**: [NetworkPolicy](../../features/network-security-controls/network-policy.md) - Pod-level ingress/egress policies
 
 ---
@@ -736,3 +740,5 @@ spec:
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial EgressFirewall API reference (Phase 5, Week 21) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

@@ -4,25 +4,33 @@
 # Use Case: Real-time processing (IoT, video analytics, industrial automation)
 
 ---
-# Step 1: User Defined Network with NoOverlay transport
+# Step 1: Cluster User Defined Network with NoOverlay transport
+# NoOverlay transport is only available on ClusterUserDefinedNetwork (primary
+# Layer3); the namespace-scoped UserDefinedNetwork has no transport field.
 apiVersion: k8s.ovn.org/v1
-kind: UserDefinedNetwork
+kind: ClusterUserDefinedNetwork
 metadata:
-  name: edge-low-latency-network
-  namespace: edge-processing
+  name: edge-low-latency  # Under 16 characters, so the VRF can use the same name
+  labels:
+    network: edge-low-latency  # Selected by the RouteAdvertisements in step 4
 spec:
-  topology: Layer3
-  transport: NoOverlay  # No encapsulation overhead
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: edge-processing
 
-  layer3:
-    role: Primary
-    subnets:
-    - cidr: "100.64.0.0/16"
-      hostSubnet: 24
+  network:
+    topology: Layer3
+    transport: NoOverlay  # No encapsulation overhead
 
-  noOverlay:
-    outboundSNAT: Disabled  # Direct routing, no NAT overhead
-    routing: Managed        # OVN-K manages routing via BGP
+    layer3:
+      role: Primary
+      subnets:
+      - cidr: "10.64.0.0/16"
+        hostSubnet: 24
+
+    noOverlay:
+      outboundSNAT: Disabled  # Direct routing, pod IPs are not SNATed
+      routing: Unmanaged      # BGP is configured by the resources in steps 4 and 5
 
 ---
 # Step 2: NetworkQoS for real-time traffic
@@ -91,10 +99,15 @@ kind: RouteAdvertisements
 metadata:
   name: edge-bgp-routes
 spec:
+  # Advertise the no-overlay CUDN; it is not accepted until this exists
   networkSelectors:
-  - networkSelectionType: DefaultNetwork
+  - networkSelectionType: ClusterUserDefinedNetworks
+    clusterUserDefinedNetworkSelector:
+      networkSelector:
+        matchLabels:
+          network: edge-low-latency
 
-  nodeSelector: {}
+  nodeSelector: {}  # PodNetwork must be advertised from all nodes
 
   frrConfigurationSelector:
     matchLabels:
@@ -109,17 +122,24 @@ apiVersion: frrk8s.metallb.io/v1beta1
 kind: FRRConfiguration
 metadata:
   name: edge-site-bgp
+  namespace: frr-k8s-system
   labels:
     bgp-config: edge-site
 spec:
   bgp:
     routers:
     - asn: 64600                    # Edge site AS
-      id: 192.168.100.1             # Edge router ID
       neighbors:
       - asn: 65000                  # Upstream network AS
         address: 192.168.100.254    # Local gateway
         port: 179
+        toReceive:                  # Accept the pod subnets of the other nodes
+          allowed:
+            mode: filtered
+            prefixes:
+            - prefix: 10.64.0.0/16
+              ge: 24
+              le: 24
 
 ---
 # Step 6: Create namespace
@@ -129,12 +149,15 @@ metadata:
   name: edge-processing
   labels:
     site: edge-location-1
+    # Required at namespace creation to use a primary (C)UDN
+    k8s.ovn.org/primary-user-defined-network: ""
 
 # Expected Result:
 # Low-Latency Networking:
-# - NoOverlay transport: No Geneve encapsulation overhead
-# - Direct routing via BGP
-# - No SNAT overhead for intra-cluster traffic
+# - NoOverlay transport: No Geneve encapsulation overhead for the CUDN
+# - Direct routing via BGP (pod subnets exchanged through the upstream gateway)
+# - No SNAT for pod-to-pod traffic; pod IPs are preserved on egress (outboundSNAT: Disabled)
+# - CUDN condition TransportAccepted=True once the RouteAdvertisements is accepted
 # - Latency reduction: ~200-500µs vs Geneve overlay
 #
 # QoS Hierarchy:
@@ -145,7 +168,7 @@ metadata:
 # Egress Optimization:
 # - Cloud-bound traffic uses EgressIP for return routing
 # - Local traffic uses direct routing (no NAT)
-# - BGP advertises pod network to local infrastructure
+# - BGP advertises the CUDN pod subnets to local infrastructure
 #
 # Performance Characteristics:
 # - Pod-to-pod latency: <100µs (same node), <500µs (different node)
@@ -170,12 +193,15 @@ metadata:
 #    - Cloud integration: EgressIP for device provisioning
 
 # Verification:
-# # Check NoOverlay network (no Geneve tunnels):
-# ovs-vsctl show | grep geneve
-# # Should NOT show Geneve tunnels for edge-low-latency-network
+# # Check the NoOverlay transport was accepted:
+# kubectl get clusteruserdefinednetwork edge-low-latency -o jsonpath='{.status.conditions}'
+# # Should show: TransportAccepted=True (reason NoOverlayTransportAccepted)
+#
+# kubectl get routeadvertisements edge-bgp-routes
+# # Should show: STATUS Accepted
 #
 # # Check BGP routes:
-# kubectl exec -n metallb-system frr-<pod> -- vtysh -c "show bgp summary"
+# kubectl exec -n frr-k8s-system frr-k8s-daemon-<pod> -c frr -- vtysh -c "show bgp summary"
 # # Should show: 192.168.100.254, State: Established
 #
 # # Test low-latency (from realtime-controller pod):

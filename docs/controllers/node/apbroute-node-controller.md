@@ -293,28 +293,42 @@ func NewExternalNodeController(
 
 **Differences from Master Controller**:
 ```go
-// Master controller initialization
-c := NewExternalMasterController(
-    stopCh,
-    podInformer,
-    namespaceInformer,
-    apbRouteInformer,
-    nbClient,                          // northBoundClient for NBDB ops
-    addressSetFactory,
-    routeCache,
-    controllerName,
-    zone,
-    updatePolicyStatusFunc,            // Function to update CR status
-)
+// Master controller constructor (master_controller.go)
+func NewExternalMasterController(
+    apbRoutePolicyClient adminpolicybasedrouteclient.Interface,
+    stopCh <-chan struct{},
+    podInformer coreinformers.PodInformer,
+    namespaceInformer coreinformers.NamespaceInformer,
+    apbRouteInformer adminpolicybasedrouteinformer.AdminPolicyBasedExternalRouteInformer,
+    nodeLister corev1listers.NodeLister,
+    nbClient libovsdbclient.Client,
+    addressSetFactory addressset.AddressSetFactory,
+    controllerName string,
+    nodeName string,
+) (*ExternalGatewayMasterController, error)
 
-// Node controller initialization
-c := NewExternalNodeController(
-    podInformer,
-    namespaceInformer,
-    apbRouteInformer,
-    stopCh,
-)
-// Uses conntrackClient (created internally)
+// Node controller constructor (node_controller.go)
+func NewExternalNodeController(
+    podInformer coreinformers.PodInformer,
+    namespaceInformer coreinformers.NamespaceInformer,
+    apbRouteInformer adminpolicybasedrouteinformer.AdminPolicyBasedExternalRouteInformer,
+    stopCh <-chan struct{},
+) (*ExternalGatewayNodeController, error) {
+
+    c := &ExternalGatewayNodeController{
+        stopCh: stopCh,
+        mgr: newExternalPolicyManager(
+            stopCh,
+            podInformer,
+            namespaceInformer,
+            apbRouteInformer,
+            &conntrackClient{podLister: podInformer.Lister()},
+            nil),
+    }
+
+    return c, nil
+}
+// Uses conntrackClient as the network client
 // Uses nil for updatePolicyStatusFunc (no status updates)
 ```
 
@@ -345,7 +359,7 @@ func (c *ExternalGatewayNodeController) Run(wg *sync.WaitGroup, threadiness int)
 #### 3. Gateway IP Deletion (conntrackClient)
 
 ```go
-func (c *conntrackClient) deleteGatewayIPs(podNsName ktypes.NamespacedName, toBeDeletedGWIPs, toBeKept sets.Set[string]) error
+func (c *conntrackClient) deleteGatewayIPs(podNsName ktypes.NamespacedName, _, toBeKept sets.Set[string]) error
 ```
 
 **Purpose**: Delete conntrack entries for removed gateway IPs.
@@ -357,21 +371,18 @@ func (c *conntrackClient) deleteGatewayIPs(podNsName ktypes.NamespacedName, toBe
 
 **Process**:
 ```go
-// Get pod from lister
-pod, err := c.podLister.Pods(podNsName.Namespace).Get(podNsName.Name)
-if err != nil {
-    return err
+func (c *conntrackClient) deleteGatewayIPs(podNsName ktypes.NamespacedName, _, toBeKept sets.Set[string]) error {
+    // loop through all the IPs on the annotations; ARP for their MACs and form an allowlist
+    return util.SyncConntrackForExternalGateways(toBeKept, nil, func() ([]*corev1.Pod, error) {
+        pod, err := c.podLister.Pods(podNsName.Namespace).Get(podNsName.Name)
+        return []*corev1.Pod{pod}, err
+    })
 }
-
-// Call utility function to sync conntrack
-return util.SyncConntrackForExternalGateways(toBeKept, nil, func() ([]*corev1.Pod, error) {
-    return []*corev1.Pod{pod}, nil
-})
 ```
 
 **Why `toBeDeletedGWIPs` is unused**:
 
-The conntrack sync function uses an **allow-list approach**: it lists all conntrack entries for the pod and deletes any that reference gateway IPs NOT in the `toBeKept` set. This is more robust than explicitly tracking which IPs to delete because:
+The conntrack sync function uses an **allow-list approach**: it resolves the MAC addresses of the gateway IPs in `toBeKept` (ECMP conntrack flows carry the next-hop MAC as a conntrack label) and deletes the pod's conntrack entries whose label does not match any of those MACs. This is more robust than explicitly tracking which IPs to delete because:
 1. Handles stale entries from previous policy changes
 2. Avoids race conditions if multiple policies affect the same pod
 3. Ensures final state matches current policy (not just delta)
@@ -379,18 +390,15 @@ The conntrack sync function uses an **allow-list approach**: it lists all conntr
 **Example**:
 ```go
 // Policy change: Remove gateway 192.168.1.10, keep 192.168.1.20
-deleteGatewayIPs(
-    podNsName: "default/my-pod",
-    toBeDeletedGWIPs: {"192.168.1.10"},  // UNUSED
-    toBeKept: {"192.168.1.20"},          // USED as allow-list
-)
-
-// Function will:
-// 1. List all conntrack entries for default/my-pod
-// 2. For each entry with dst IP = 192.168.1.X:
-//    - If X in toBeKept (192.168.1.20): KEEP
-//    - If X not in toBeKept (192.168.1.10): DELETE
-// 3. Result: Only 192.168.1.20 conntrack entries remain
+//   podNsName:        default/my-pod
+//   toBeDeletedGWIPs: {"192.168.1.10"}  // UNUSED
+//   toBeKept:         {"192.168.1.20"}  // USED as allow-list
+//
+// SyncConntrackForExternalGateways will:
+// 1. Resolve the MAC address of 192.168.1.20 and convert it to a conntrack label
+// 2. For each IP of default/my-pod, delete the conntrack entries (matched on the
+//    original destination IP field) whose label is not in the allow-list of MAC labels
+// 3. Result: Only conntrack entries labelled with the MAC of 192.168.1.20 remain
 ```
 
 ---
@@ -398,7 +406,7 @@ deleteGatewayIPs(
 #### 4. Gateway IP Addition (conntrackClient)
 
 ```go
-func (c *conntrackClient) addGatewayIPs(pod *corev1.Pod, egress *gateway_info.GatewayInfoList) (bool, error)
+func (c *conntrackClient) addGatewayIPs(_ *corev1.Pod, _ *gateway_info.GatewayInfoList) (bool, error)
 ```
 
 **Purpose**: No-op for conntrack client (conntrack entries are created automatically by kernel).
@@ -411,17 +419,20 @@ Conntrack entries are created automatically by the Linux kernel when packets are
 
 **Comparison with master controller**:
 ```go
-// Master controller's northBoundClient.addGatewayIPs
+// Master controller's northBoundClient.addGatewayIPs (abbreviated)
 func (nb *northBoundClient) addGatewayIPs(pod *corev1.Pod, egress *gateway_info.GatewayInfoList) (bool, error) {
-    // Creates Logical_Router_Static_Route in NBDB
-    // Creates Address_Set for hybrid routing
-    // Creates Logical_Router_Policy for hybrid mode
-    return applyGatewayRoutesForPod(pod, egress)
+    if util.PodCompleted(pod) || util.PodWantsHostNetwork(pod) {
+        return false, nil
+    }
+    // ... build podIPs from pod.Status.PodIPs; return false if there are none ...
+    // ... delete per-pod SNATs when config.Gateway.DisableSNATMultipleGWs is set ...
+    podNsName := ktypes.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}
+    return true, nb.addGWRoutesForPod(egress.Elems(), podIPs, podNsName, pod.Spec.NodeName, util.GetGatewayRouterFromNode(pod.Spec.NodeName))
 }
 
 // Node controller's conntrackClient.addGatewayIPs
-func (c *conntrackClient) addGatewayIPs(pod *corev1.Pod, egress *gateway_info.GatewayInfoList) (bool, error) {
-    // No-op: kernel creates conntrack entries automatically
+// addGatewayIPs is a NOP (no operation) in the conntrack client as it does not add any entry to the conntrack table.
+func (c *conntrackClient) addGatewayIPs(_ *corev1.Pod, _ *gateway_info.GatewayInfoList) (bool, error) {
     return true, nil
 }
 ```
@@ -535,30 +546,41 @@ When multiple gateway IPs are configured for a pod, the Linux kernel uses **ECMP
 **Implementation**:
 
 ```go
-// util.SyncConntrackForExternalGateways implementation (simplified)
-func SyncConntrackForExternalGateways(toBeKept sets.Set[string], podIPs []net.IP, getPods func() ([]*corev1.Pod, error)) error {
-    if config.DisableConntrackCache {
-        return nil  // Conntrack sync disabled
+// go-controller/pkg/util/external_gw_conntrack.go (abbreviated)
+func SyncConntrackForExternalGateways(gwIPsToKeep sets.Set[string], isPodInLocalZone func(pod *corev1.Pod) (bool, error),
+    podsGetter func() ([]*corev1.Pod, error)) error {
+    // ... split gwIPsToKeep into IPv4 and IPv6 ...
+
+    // Resolve the MAC addresses of the gateways to keep; ECMP conntrack
+    // flows carry the next hop MAC as a label
+    ipv4Macs, err := getIPv4Macs(ipv4IPs...)
+    // ...
+    ipv6Macs, err := getIPv6Macs(ipv6IPs...)
+    // ...
+    validNextHopMACs := [][]byte{}
+    for _, mac := range append(ipv4Macs, ipv6Macs...) {
+        validNextHopMACs = append(validNextHopMACs, convertMacToLabel(mac))
+    }
+    // With no MACs to keep, use a label that matches nothing so that every
+    // labelled entry of the pods is purged
+    if len(validNextHopMACs) == 0 {
+        validNextHopMACs = append(validNextHopMACs, []byte("does-not-contain-anything"))
     }
 
-    pods, _ := getPods()
+    pods, err := podsGetter()
+    // ...
     for _, pod := range pods {
-        podIPs := getAllPodIPs(pod)
+        // ... skip pods outside the local zone when isPodInLocalZone is set ...
+        podIPs, err := GetPodIPsOfNetwork(pod, &DefaultNetInfo{}, nil)
+        // ...
         for _, podIP := range podIPs {
-            // List all conntrack entries for pod IP
-            entries, _ := conntrack.List(podIP)
-
-            for _, entry := range entries {
-                gwIP := entry.Reply.Dst  // Gateway IP
-
-                // If gateway IP not in allow-list, delete conntrack entry
-                if !toBeKept.Has(gwIP.String()) {
-                    conntrack.Delete(entry)
-                }
-            }
+            // delete entries whose label is not in the allowlist of MACs
+            _, err := DeleteConntrack(podIP.String(), 0, "", netlink.ConntrackOrigDstIP, validNextHopMACs)
+            // ...
         }
     }
-    return nil
+
+    return utilerrors.Join(errs...)
 }
 ```
 
@@ -617,37 +639,45 @@ The `externalPolicyManager` is a shared component used by both APB Route control
 **Different Implementations** (networkClient interface):
 
 ```go
+// Both clients implement the same interface (network_client.go)
+type networkClient interface {
+    deleteGatewayIPs(podNsName ktypes.NamespacedName, toBeDeletedGWIPs, toBeKept sets.Set[string]) error
+    addGatewayIPs(pod *corev1.Pod, egress *gateway_info.GatewayInfoList) (bool, error)
+}
+
 // Master controller
 type northBoundClient struct {
+    routeLister adminpolicybasedroutelisters.AdminPolicyBasedExternalRouteLister
+    nodeLister  corev1listers.NodeLister
+    podLister   corev1listers.PodLister
+    // NorthBound client interface
     nbClient libovsdbclient.Client
-    // ... other fields
+
+    // An address set factory that creates address sets
+    addressSetFactory        addressset.AddressSetFactory
+    externalGatewayRouteInfo *ExternalGatewayRouteInfoCache
+
+    controllerName string
+
+    nodeName string
 }
 
-func (nb *northBoundClient) deleteGatewayIPs(podNsName, toBeDeletedGWIPs, toBeKept) error {
-    // Delete Logical_Router_Static_Route from NBDB
-    // Delete Logical_Router_Policy for hybrid routing
-    // Delete Address_Set if last route removed
-}
+// deleteGatewayIPs: removes the pod's static routes towards toBeDeletedGWIPs (deletePodGWRoute)
+func (nb *northBoundClient) deleteGatewayIPs(podNsName ktypes.NamespacedName, toBeDeletedGWIPs, _ sets.Set[string]) error
 
-func (nb *northBoundClient) addGatewayIPs(pod, egress) (bool, error) {
-    // Create Logical_Router_Static_Route in NBDB
-    // Create Logical_Router_Policy for hybrid routing
-    // Create Address_Set if needed
-}
+// addGatewayIPs: adds the gateway routes for the pod (addGWRoutesForPod)
+func (nb *northBoundClient) addGatewayIPs(pod *corev1.Pod, egress *gateway_info.GatewayInfoList) (bool, error)
 
 // Node controller
 type conntrackClient struct {
     podLister corev1listers.PodLister
 }
 
-func (c *conntrackClient) deleteGatewayIPs(podNsName, toBeDeletedGWIPs, toBeKept) error {
-    // Delete conntrack entries for pod (allow-list = toBeKept)
-}
+// deleteGatewayIPs: deletes conntrack entries for the pod (allow-list = toBeKept)
+func (c *conntrackClient) deleteGatewayIPs(podNsName ktypes.NamespacedName, _, toBeKept sets.Set[string]) error
 
-func (c *conntrackClient) addGatewayIPs(pod, egress) (bool, error) {
-    // No-op: kernel creates conntrack automatically
-    return true, nil
-}
+// addGatewayIPs: no-op, the kernel creates conntrack entries automatically
+func (c *conntrackClient) addGatewayIPs(_ *corev1.Pod, _ *gateway_info.GatewayInfoList) (bool, error)
 ```
 
 **Benefits**:
@@ -658,29 +688,38 @@ func (c *conntrackClient) addGatewayIPs(pod, egress) (bool, error) {
 **Example**: Policy deletion
 
 ```go
-// externalPolicyManager (shared)
-func (m *externalPolicyManager) syncRoutePolicy(policyName string) error {
-    policy, _ := m.routeLister.Get(policyName)
-
-    if policy == nil {
-        // Policy deleted: cleanup for all target pods
-        for _, pod := range getTargetPods(oldPolicyState) {
-            m.netClient.deleteGatewayIPs(
-                podNsName: pod,
-                toBeDeletedGWIPs: oldGatewayIPs,
-                toBeKept: emptySet,  // Remove all gateway IPs
-            )
+// externalPolicyManager (shared), abbreviated
+func (m *externalPolicyManager) syncRoutePolicy(policyName string) (sets.Set[string], error) {
+    // gwIPs are used to update policy status with the latest applied config
+    gwIPs := sets.New[string]()
+    return gwIPs, m.routePolicySyncCache.DoWithLock(policyName, func(policyName string) error {
+        updatedPolicyObj, err = m.routeLister.Get(policyName)
+        // ...
+        var updatedPolicy *routePolicyConfig
+        if apierrors.IsNotFound(err) || !updatedPolicyObj.DeletionTimestamp.IsZero() {
+            // policy deleted
+            updatedPolicy = nil
+            m.deletePolicyRefObjects(policyName)
+        } else {
+            updatedPolicy, err = m.getPolicyConfigAndUpdatePolicyRefs(updatedPolicyObj, true)
+            // ...
         }
-        return nil
-    }
 
-    // ... policy reconciliation
+        existingPolicy, found := m.routePolicySyncCache.Load(policyName)
+        // ...
+
+        // cleans up stale gateways present in existingPolicy but not in updatedPolicy
+        // and creates the new ones, through the networkClient
+        err = m.updateRoutePolicy(existingPolicy, updatedPolicy)
+        // ...
+        return nil
+    })
 }
 
-// Master controller result:
+// Master controller result for a deleted policy:
 // - Deletes OVN static routes for all target pods
 
-// Node controller result:
+// Node controller result for a deleted policy:
 // - Deletes conntrack entries for all target pods
 ```
 
@@ -694,13 +733,13 @@ func (m *externalPolicyManager) syncRoutePolicy(policyName string) error {
 
 ```go
 type policyReferencedObjects struct {
-    targetNamespaces    sets.Set[string]               // Namespaces matching from.namespaceSelector
-    dynamicGWNamespaces sets.Set[string]               // Namespaces matching dynamicHops[].namespaceSelector
+    targetNamespaces    sets.Set[string]                // Namespaces matching from.namespaceSelector
+    dynamicGWNamespaces sets.Set[string]                // Namespaces matching dynamicHops[].namespaceSelector
     dynamicGWPods       sets.Set[ktypes.NamespacedName] // Pods matching dynamicHops selectors
 }
 
-// externalPolicyManager
-policyReferencedObjects map[string]*policyReferencedObjects  // policyName → referenced objects
+// field of externalPolicyManager, guarded by policyReferencedObjectsLock
+policyReferencedObjects map[string]*policyReferencedObjects // policyName → referenced objects
 ```
 
 **Lifecycle**:
@@ -829,13 +868,15 @@ The controller must find all affected policies and requeue them for reconciliati
 
 **Process**:
 ```go
-func (m *externalPolicyManager) syncNamespace(ns *corev1.Namespace, policyQueue) error {
-    // Find policies affected by namespace change
-    policyNames, _ := m.getPoliciesForNamespaceChange(ns)
+func (m *externalPolicyManager) syncNamespace(namespace *corev1.Namespace, routeQueue workqueue.TypedRateLimitingInterface[string]) error {
+    policyKeys, err := m.getPoliciesForNamespaceChange(namespace)
+    if err != nil {
+        return err
+    }
 
-    // Requeue each policy
-    for policyName := range policyNames {
-        policyQueue.Add(policyName)
+    klog.V(5).Infof("APB queuing policies: %v for namespace: %s", policyKeys, namespace.Name)
+    for policyKey := range policyKeys {
+        routeQueue.Add(policyKey)
     }
 
     return nil
@@ -855,13 +896,14 @@ The controller must find all affected policies and requeue them.
 
 **Process**:
 ```go
-func (m *externalPolicyManager) syncPod(pod *corev1.Pod, policyQueue) error {
-    // Find policies affected by pod change
-    policyNames, _ := m.getPoliciesForPodChange(pod)
-
-    // Requeue each policy
-    for policyName := range policyNames {
-        policyQueue.Add(policyName)
+func (m *externalPolicyManager) syncPod(pod *corev1.Pod, routeQueue workqueue.TypedRateLimitingInterface[string]) error {
+    policyKeys, err := m.getPoliciesForPodChange(pod)
+    if err != nil {
+        return err
+    }
+    klog.V(5).Infof("APB queuing policies: %v for pod: %s/%s", policyKeys, pod.Namespace, pod.Name)
+    for policyName := range policyKeys {
+        routeQueue.Add(policyName)
     }
 
     return nil
@@ -874,28 +916,30 @@ Not all pod/namespace changes require policy reconciliation. The controller filt
 
 **Namespace**:
 ```go
-func (m *externalPolicyManager) onNamespaceUpdate(oldObj, newObj) {
-    if oldNs.ResourceVersion == newNs.ResourceVersion ||
-       !newNs.GetDeletionTimestamp().IsZero() {
-        return  // Skip: no change or being deleted
+func (m *externalPolicyManager) onNamespaceUpdate(oldObj, newObj interface{}) {
+    // ... type assertions to *corev1.Namespace ...
+    if oldNamespace.ResourceVersion == newNamespace.ResourceVersion || !newNamespace.GetDeletionTimestamp().IsZero() {
+        return // Skip: no change or being deleted
     }
-
-    m.namespaceQueue.Add(newNs)
+    m.namespaceQueue.Add(newNamespace)
 }
 ```
 
 **Pod**:
 ```go
-func (m *externalPolicyManager) onPodUpdate(oldObj, newObj) {
-    // Only process if labels OR podIPs OR multus annotation OR ready condition OR deletion timestamp changed
-    if reflect.DeepEqual(o.Labels, n.Labels) &&
-       reflect.DeepEqual(o.Status.PodIPs, n.Status.PodIPs) &&
-       reflect.DeepEqual(o.Annotations[nettypes.NetworkStatusAnnot], n.Annotations[nettypes.NetworkStatusAnnot]) &&
-       reflect.DeepEqual(v1pod.GetPodReadyCondition(o.Status), v1pod.GetPodReadyCondition(n.Status)) &&
-       reflect.DeepEqual(o.DeletionTimestamp, n.DeletionTimestamp) {
-        return  // Skip: no relevant changes
-    }
+func (m *externalPolicyManager) onPodUpdate(oldObj, newObj interface{}) {
+    // ... type assertions to *corev1.Pod (o = old, n = new) ...
 
+    // if labels AND assigned Pod IPs AND the multus network status annotations AND
+    // pod PodReady condition AND deletion timestamp (PodTerminating) are
+    // the same, skip processing changes to the pod.
+    if reflect.DeepEqual(o.Labels, n.Labels) &&
+        reflect.DeepEqual(o.Status.PodIPs, n.Status.PodIPs) &&
+        reflect.DeepEqual(o.Annotations[nettypes.NetworkStatusAnnot], n.Annotations[nettypes.NetworkStatusAnnot]) &&
+        reflect.DeepEqual(v1pod.GetPodReadyCondition(o.Status), v1pod.GetPodReadyCondition(n.Status)) &&
+        reflect.DeepEqual(o.DeletionTimestamp, n.DeletionTimestamp) {
+        return
+    }
     m.podQueue.Add(n)
 }
 ```
@@ -915,43 +959,48 @@ func (m *externalPolicyManager) onPodUpdate(oldObj, newObj) {
 | **deleteGatewayIPs** | Deletes NBDB resources | Deletes conntrack entries |
 | **Complexity** | ~500 lines (static routes, hybrid policies, address sets) | ~20 lines (conntrack deletion) |
 
-**northBoundClient.deleteGatewayIPs** (simplified):
+**northBoundClient.deleteGatewayIPs**:
 ```go
-func (nb *northBoundClient) deleteGatewayIPs(podNsName, toBeDeletedGWIPs, toBeKept) error {
-    // 1. Find all static routes for pod → toBeDeletedGWIPs
-    routes := findRoutesForPodAndGateways(podNsName, toBeDeletedGWIPs)
-
-    // 2. Delete static routes from NBDB
-    for _, route := range routes {
-        deleteLogicalRouterStaticRoute(route)
-    }
-
-    // 3. If hybrid mode: Update hybrid route policies and address sets
-    if config.Gateway.Mode == config.GatewayModeLocal {
-        // Delete pod IP from Address_Set if no routes remain
-        if noRemainingRoutes(podNsName) {
-            deleteFromAddressSet(podNsName)
-
-            // Delete Logical_Router_Policy for pod if address set empty
-            if addressSetEmpty(podNsName) {
-                deleteHybridRoutePolicy(podNsName)
+func (nb *northBoundClient) deleteGatewayIPs(podNsName ktypes.NamespacedName, toBeDeletedGWIPs, _ sets.Set[string]) error {
+    return nb.externalGatewayRouteInfo.Cleanup(podNsName, func(routeInfo *RouteInfo) error {
+        pod, err := nb.podLister.Pods(routeInfo.PodName.Namespace).Get(routeInfo.PodName.Name)
+        var deletedPod bool
+        if err != nil && apierrors.IsNotFound(err) {
+            // Mark this routeInfo as deleted
+            deletedPod = true
+        }
+        if err == nil {
+            if !nb.isLocalPod(pod) {
+                klog.V(4).Infof("APB will not delete exgw routes for pod %s not on the local node %s", routeInfo.PodName, nb.nodeName)
+                return nil
             }
         }
-    }
-
-    return nil
+        for podIP, routes := range routeInfo.PodExternalRoutes {
+            for gw, gr := range routes {
+                if toBeDeletedGWIPs.Has(gw) || deletedPod {
+                    // we cannot delete an external gateway IP from the north bound if it's also being provided by an external gateway annotation or if it is also
+                    // defined by a coexisting policy in the same namespace
+                    if err := nb.deletePodGWRoute(routeInfo, podIP, gw, gr); err != nil {
+                        return fmt.Errorf("APB delete pod GW route failed: %w", err)
+                    }
+                    delete(routes, gw)
+                }
+            }
+        }
+        return nil
+    })
 }
 ```
 
+`deletePodGWRoute` removes the static route (and its BFD entry) and, when the pod has no route left, the hybrid route policy for the pod.
+
 **conntrackClient.deleteGatewayIPs** (actual):
 ```go
-func (c *conntrackClient) deleteGatewayIPs(podNsName, toBeDeletedGWIPs, toBeKept) error {
-    // Get pod
-    pod, err := c.podLister.Pods(podNsName.Namespace).Get(podNsName.Name)
-
-    // Delete conntrack entries (allow-list = toBeKept)
+func (c *conntrackClient) deleteGatewayIPs(podNsName ktypes.NamespacedName, _, toBeKept sets.Set[string]) error {
+    // loop through all the IPs on the annotations; ARP for their MACs and form an allowlist
     return util.SyncConntrackForExternalGateways(toBeKept, nil, func() ([]*corev1.Pod, error) {
-        return []*corev1.Pod{pod}, nil
+        pod, err := c.podLister.Pods(podNsName.Namespace).Get(podNsName.Name)
+        return []*corev1.Pod{pod}, err
     })
 }
 ```
@@ -965,7 +1014,7 @@ func (c *conntrackClient) deleteGatewayIPs(podNsName, toBeDeletedGWIPs, toBeKept
 
 2. **Node controller**: Delegates to kernel conntrack subsystem
    - Conntrack entries created automatically by kernel
-   - Deletion is simple: list entries, filter by allow-list, delete non-matching
+   - Deletion is simple: delete the pod's entries whose MAC label is not in the allow-list
    - No NBDB interaction, no complex data structures
 
 ---
@@ -1651,3 +1700,5 @@ Describe("APB Route Node Controller", func() {
 ---
 
 **Navigation**: [Controllers Index](../index.md) | [Node Controllers](../index.md#node-level-controllers-ovnkube-node)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

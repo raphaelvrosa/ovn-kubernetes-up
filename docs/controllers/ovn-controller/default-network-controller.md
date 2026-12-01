@@ -27,11 +27,12 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 **API Version**: N/A (not a CRD controller, manages core Kubernetes resources)
 
 **Source Files**:
-- Primary: `go-controller/pkg/ovn/default_network_controller.go:1-800`
-- Topology Setup: `go-controller/pkg/ovn/master.go:1-400`
-- Pod IPAM: `go-controller/pkg/ovn/base_network_controller_pods.go:1-1000`
-- Namespace Handling: `go-controller/pkg/ovn/base_network_controller_namespace.go:1-500`
-- Network Policy: `go-controller/pkg/ovn/base_network_controller_policy.go:1-2000`
+- Primary: `go-controller/pkg/ovn/default_network_controller.go`
+- Topology Setup: `go-controller/pkg/ovn/master.go`
+- Pod Handling: `go-controller/pkg/ovn/ovn.go` (`ensurePod`), `go-controller/pkg/ovn/pods.go` (`addLogicalPort`)
+- Pod IPAM: `go-controller/pkg/ovn/base_network_controller_pods.go`
+- Namespace Handling: `go-controller/pkg/ovn/base_network_controller_namespace.go`
+- Network Policy: `go-controller/pkg/ovn/base_network_controller_policy.go`
 - Tests: `go-controller/pkg/ovn/*_test.go`
 
 **Metrics Endpoint**: :9108/metrics
@@ -94,17 +95,17 @@ Resources monitored by this controller:
 - **Pods**
   - Purpose: Create/delete logical switch ports, allocate/release IPs
   - Events: Add, Update, Delete
-  - Handler: `WatchPods` → `syncPod` / `deletePod`
+  - Handler: `WatchPods` → `ensurePod` / `removePod`
 
 - **Nodes**
   - Purpose: Create node logical switches, configure gateways
   - Events: Add, Update, Delete
-  - Handler: `WatchNodes` → `addNode` / `updateNode` / `deleteNode`
+  - Handler: shared `NodeController` (`go-controller/pkg/controllers/node/node_controller.go`) → `ReconcileNode` → `addUpdateLocalNodeEvent` / `addUpdateRemoteNodeEvent` / `deleteNodeEvent`
 
 - **Namespaces**
   - Purpose: Create namespace address sets for network policies
   - Events: Add, Update, Delete
-  - Handler: `WatchNamespaces` → `addNamespace` / `updateNamespace` / `deleteNamespace`
+  - Handler: `WatchNamespaces` → `AddNamespace` / `updateNamespace` / `deleteNamespace`
 
 - **NetworkPolicies**
   - Purpose: Create ACLs for namespace-scoped network isolation
@@ -228,7 +229,8 @@ Resources created/updated by this controller:
    ```
    Order of watch starts:
    1. WatchNamespaces (no dependencies)
-   2. WatchNodes (creates node switches, depended on by pods)
+   2. startNodeReconciliation (starts the shared node controller, registers this
+      controller as node handler and waits for the local node switch; depended on by pods)
    3. StartServiceController (depends on nodes for load balancer distribution)
    4. WatchPods (depends on nodes and namespaces)
    5. Start ANP Controller (if enabled, depends on pods/namespaces)
@@ -244,7 +246,7 @@ Resources created/updated by this controller:
 
 **Trigger**: Pod Add/Update/Delete event
 
-**Pod Add/Update** (`syncPod`):
+**Pod Add/Update** (`ensurePod`):
 
 1. **Validation**:
    ```
@@ -287,7 +289,7 @@ Resources created/updated by this controller:
    - Configure hybrid overlay (if enabled)
    ```
 
-**Pod Delete** (`deletePod`):
+**Pod Delete** (`removePod` → `deleteLogicalPort`):
 
 1. **Logical Switch Port Deletion**:
    ```
@@ -315,7 +317,7 @@ Resources created/updated by this controller:
 
 **Trigger**: Node Add/Update/Delete event
 
-**Node Add** (`addNode`):
+**Node Add** (`ReconcileNode` → `addUpdateLocalNodeEvent` → `addNode`):
 
 1. **Subnet Validation**:
    ```
@@ -366,7 +368,7 @@ Resources created/updated by this controller:
    - Configure routes to node's host subnet via this port
    ```
 
-**Node Update** (`updateNode`):
+**Node Update** (`ReconcileNode` → `addUpdateLocalNodeEvent` with only the changed `nodeSyncs` flags set):
 
 1. **Subnet Change Detection**:
    ```
@@ -386,7 +388,7 @@ Resources created/updated by this controller:
    - Trigger pod LSP updates for live migration scenarios
    ```
 
-**Node Delete** (`deleteNode`):
+**Node Delete** (`ReconcileNode` → `deleteNodeEvent`):
 
 1. **Pod Cleanup**:
    ```
@@ -418,7 +420,7 @@ Resources created/updated by this controller:
 
 **Trigger**: Namespace Add/Update/Delete event
 
-**Namespace Add** (`addNamespace`):
+**Namespace Add** (`AddNamespace`):
 
 1. **Address Set Creation**:
    ```
@@ -526,13 +528,13 @@ if !exists {
 }
 bnc.namespacesMutex.Unlock()
 
-// Logical switch manager (thread-safe IP allocation)
-err := bnc.lsManager.AllocateIPs(switchName, podIPs)
+// Logical switch manager (thread-safe IP allocation, tracked per owner)
+err := bnc.lsManager.AllocateIPs(switchName, owner, podIPs)
 // LSM internally locks, no external locking needed
 
 // NBDB transaction (provides isolation)
-ops, err := libovsdbops.CreateLogicalSwitchPortOps(nbClient, ops, lsp)
-_, err = libovsdbops.TransactAndCheck(nbClient, ops)
+ops, err := libovsdbops.CreateOrUpdateLogicalSwitchPortsOnSwitchWithCustomFieldsOps(bnc.nbClient, nil, ls, customFields, lsp)
+_, err = libovsdbops.TransactAndCheck(bnc.nbClient, ops)
 ```
 
 ### Error Handling
@@ -558,18 +560,32 @@ _, err = libovsdbops.TransactAndCheck(nbClient, ops)
 
 **Example**:
 ```go
-// Retry framework usage for pods
-func (oc *DefaultNetworkController) WatchPods() error {
-    return oc.retryPods.WatchResource()
+// Retry framework usage for pods (go-controller/pkg/ovn/base_network_controller_pods.go)
+func (bnc *BaseNetworkController) WatchPods() error {
+    if bnc.podHandler != nil {
+        return nil
+    }
+
+    handler, err := bnc.retryPods.WatchResource()
+    if err == nil {
+        bnc.podHandler = handler
+    }
+    return err
 }
 
-// Retry framework will automatically retry on error
-func (oc *DefaultNetworkController) syncPod(key string) error {
-    // ... reconciliation logic ...
-    if err != nil {
-        return err // Retry framework will retry with backoff
+// Called from the pod event handler; a returned error makes the
+// retry framework retry the pod later (go-controller/pkg/ovn/ovn.go)
+func (oc *DefaultNetworkController) ensurePod(ctx context.Context, oldPod, pod *corev1.Pod, addPort bool) error {
+    // Try unscheduled pods later
+    if !util.PodScheduled(pod) {
+        return nil
     }
-    return nil
+
+    if oc.isPodScheduledOnLocalNode(pod) {
+        return oc.ensureLocalZonePod(ctx, oldPod, pod, addPort)
+    }
+
+    return oc.ensureRemoteZonePod(ctx, oldPod, pod)
 }
 ```
 
@@ -583,30 +599,25 @@ func (oc *DefaultNetworkController) syncPod(key string) error {
 
 **Creation** (`newClusterRouter`):
 ```go
+// go-controller/pkg/ovn/master.go
 func (oc *DefaultNetworkController) newClusterRouter() (*nbdb.LogicalRouter, error) {
-    // Create Logical_Router with name "ovn_cluster_router"
-    lr := &nbdb.LogicalRouter{
-        Name: types.OVNClusterRouter,
-        ExternalIDs: map[string]string{
-            "k8s-cluster-id": oc.clusterID,
-            "network":        types.DefaultNetworkName,
-        },
-        Options: map[string]string{
-            "chassis": nil, // Distributed router (no specific chassis)
-            "copp":    defaultCOPPUUID, // Control plane protection
-        },
-    }
-
-    // Enable multicast if configured
+    // Enable multicast relay if configured
     if oc.multicastSupport {
-        lr.Options["mcast_relay"] = "true"
+        return oc.gatewayTopologyFactory.NewClusterRouterWithMulticastSupport(
+            oc.GetNetworkScopedClusterRouterName(),
+            oc.GetNetInfo(),
+            oc.defaultCOPPUUID,
+        )
     }
-
-    // Create router in NBDB
-    err := libovsdbops.CreateOrUpdateLogicalRouter(oc.nbClient, lr)
-    return lr, err
+    return oc.gatewayTopologyFactory.NewClusterRouter(
+        oc.GetNetworkScopedClusterRouterName(),
+        oc.GetNetInfo(),
+        oc.defaultCOPPUUID,
+    )
 }
 ```
+
+The `GatewayTopologyFactory` (`go-controller/pkg/ovn/topology/topologyfactory.go`) creates the `ovn_cluster_router` Logical_Router with external ID `k8s-cluster-router: yes`, option `always_learn_from_arp_request: false` (plus `mcast_relay: true` with multicast support) and the default COPP (control plane protection) reference.
 
 **Routes**:
 - Static routes to each node's host subnet via router-to-switch ports
@@ -621,11 +632,7 @@ func (oc *DefaultNetworkController) newClusterRouter() (*nbdb.LogicalRouter, err
 ```go
 // Join switch with predefined CIDR (100.64.0.0/16 for IPv4, fd98::/64 for IPv6)
 joinSwitch := &nbdb.LogicalSwitch{
-    Name: types.OVNJoinSwitch,
-    ExternalIDs: map[string]string{
-        "k8s-cluster-id": oc.clusterID,
-        "network":        types.DefaultNetworkName,
-    },
+    Name: types.OVNJoinSwitch, // "join"
 }
 
 // Create join-to-router port on join switch
@@ -661,10 +668,6 @@ nodeSwitch := &nbdb.LogicalSwitch{
         "subnet":       "10.244.0.0/24",
         "exclude_ips":  "10.244.0.2", // Management port IP
     },
-    ExternalIDs: map[string]string{
-        "k8s-cluster-id": oc.clusterID,
-        "network":        types.DefaultNetworkName,
-    },
 }
 ```
 
@@ -682,9 +685,8 @@ nodeSwitch := &nbdb.LogicalSwitch{
 gwRouter := &nbdb.LogicalRouter{
     Name: "GR_worker-1",
     ExternalIDs: map[string]string{
-        "k8s-cluster-id": oc.clusterID,
-        "network":        types.DefaultNetworkName,
-        "node":           "worker-1",
+        "physical_ip":  "<node-external-ip>",
+        "physical_ips": "<node-external-ips>",
     },
     Options: map[string]string{
         "chassis": "<node-chassis-id>", // Bind to specific node chassis
@@ -722,17 +724,17 @@ gwRouter := &nbdb.LogicalRouter{
 **Example**:
 ```go
 // Initialize LSM for node switch
-lsm := lsm.NewLogicalSwitchManager()
-lsm.AddSwitch("worker-1", []*net.IPNet{
+manager := lsm.NewLogicalSwitchManager()
+err := manager.AddOrUpdateSwitch("worker-1", []*net.IPNet{
     {IP: net.ParseIP("10.244.0.0"), Mask: net.CIDRMask(24, 32)},
-})
+}, nil, nil)
 
-// Allocate pod IP
+// Allocate pod IP on behalf of an owner (the pod)
 podIP := net.ParseIP("10.244.0.10")
-err := lsm.AllocateIPs("worker-1", []*net.IPNet{
+err = manager.AllocateIPs("worker-1", owner, []*net.IPNet{
     {IP: podIP, Mask: net.CIDRMask(32, 32)},
 })
-// err == nil if successful, ErrAllocated if already in use
+// err == nil if successful, an "already allocated" error if in use
 ```
 
 ### IP Release
@@ -808,52 +810,26 @@ MAC:    0a:58:0a:f4:00:0a
 **Key Test Scenarios**:
 
 1. **Pod IP Allocation and LSP Creation**
-   - File: `base_network_controller_pods_test.go:100-300`
+   - File: `pods_test.go` ("OVN Pod Operations": "reconciles a new pod", "reconciles an existing pod")
    - Description: Validates IP allocation from host subnet, LSP creation in NBDB
 
-2. **Node Switch Creation and Management Port**
-   - File: `default_network_controller_test.go:50-150`
-   - Description: Tests node switch creation, management port setup, cluster router port
+2. **Node Switch, Gateway and Management Port**
+   - File: `master_test.go` ("Default network controller operations": "sets up a local gateway", "sets up a shared gateway")
+   - Description: Tests node switch creation, gateway setup, cluster router port
 
 3. **Namespace Address Set Management**
-   - File: `base_network_controller_namespace_test.go:50-200`
+   - File: `namespace_test.go` ("OVN Namespace Operations": "reconciles an existing namespace with pods", "creates an empty address set and port group for the namespace without pods")
    - Description: Validates address set creation/deletion, pod membership
 
-4. **Topology Setup (Cluster Router, Join Switch)**
-   - File: `master_test.go:100-250`
-   - Description: Tests cluster router creation, join switch setup, COPP configuration
+4. **Node Sync**
+   - File: `master_test.go` (`TestController_syncNodes`, `TestController_deleteStaleNodeChassis`)
+   - Description: Tests removal of stale node switches and chassis during sync
 
-5. **Stale LSP Cleanup**
-   - File: `base_network_controller_pods_test.go:400-500`
-   - Description: Validates deletion of LSPs for non-existent pods during sync
+5. **Pod Retry and Stale LSP Cleanup**
+   - File: `pods_test.go` ("correctly retries a failure while adding a pod", "correctly remove a LSP from a pod that has stale nodeName annotation")
+   - Description: Validates the pod retry path and deletion of stale LSPs
 
-**Example Test**:
-```go
-Describe("Default Network Controller", func() {
-    Context("when pod is created", func() {
-        It("should allocate IP and create LSP", func() {
-            pod := &corev1.Pod{
-                ObjectMeta: metav1.ObjectMeta{
-                    Name: "test-pod",
-                    Namespace: "default",
-                    Annotations: map[string]string{
-                        "k8s.ovn.org/pod-networks": `{"default":{"ip_addresses":["10.244.0.10/24"],"mac_address":"0a:58:0a:f4:00:0a"}}`,
-                    },
-                },
-                Spec: corev1.PodSpec{NodeName: "worker-1"},
-            }
-
-            err := controller.syncPod(pod)
-            Expect(err).NotTo(HaveOccurred())
-
-            // Verify LSP created
-            lsp, err := libovsdbops.GetLogicalSwitchPort(nbClient, &nbdb.LogicalSwitchPort{Name: "default_test-pod"})
-            Expect(err).NotTo(HaveOccurred())
-            Expect(lsp.Addresses).To(ContainElement("0a:58:0a:f4:00:0a 10.244.0.10"))
-        })
-    })
-})
-```
+**Test Structure**: The Ginkgo suites start a fake OVN controller backed by a libovsdb test harness, create the Kubernetes objects through a fake clientset, start the relevant watchers (for example `WatchPods()`), and then compare the NBDB contents with the expected logical switches, ports and routers.
 
 ### Integration Tests
 
@@ -1408,16 +1384,12 @@ lsp := &nbdb.LogicalSwitchPort{
     ExternalIDs: map[string]string{
         "pod": "true",
         "namespace": "default",
-        "pod_name": "nginx-xxx",
     },
 }
 
-ops, err := libovsdbops.CreateLogicalSwitchPortOps(nbClient, nil, lsp)
-_, err = libovsdbops.TransactAndCheck(nbClient, ops)
-
-// Add LSP to node switch
+// Create/update the LSP and add it to the node switch in one set of operations
 sw := &nbdb.LogicalSwitch{Name: "worker-1"}
-ops, err = libovsdbops.AddPortsToSwitchOps(nbClient, nil, sw, lsp)
+ops, err := libovsdbops.CreateOrUpdateLogicalSwitchPortsOnSwitchWithCustomFieldsOps(nbClient, nil, sw, customFields, lsp)
 _, err = libovsdbops.TransactAndCheck(nbClient, ops)
 ```
 
@@ -1484,3 +1456,5 @@ The Default Network Controller orchestrates the following sub-controllers (docum
 ---
 
 **Feedback**: [ovn-kubernetes/issues](https://github.com/ovn-org/ovn-kubernetes/issues)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

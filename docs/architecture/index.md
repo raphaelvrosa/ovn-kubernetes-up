@@ -133,7 +133,7 @@ Internal structure of major containers.
 **What**: Internal components of ovnkube-cluster-manager
 
 **Shows**:
-- 9 controllers (Default Network, Zone, EgressIP, EgressService, UDN, etc.)
+- Cluster-level controllers (Default Network, Node Allocation, EgressIP, EgressService, UDN, etc.)
 - Leader election mechanism
 - Subnet allocation logic
 - DNS name resolution
@@ -216,9 +216,9 @@ Detailed code interactions for specific scenarios.
 - Session affinity (ClientIP)
 
 **Key Code**:
-- `ServicesController.syncService()`
-- `LoadBalancerManager.EnsureLoadBalancer()`
-- `libovsdbops.CreateOrUpdateLoadBalancer()`
+- `Controller.syncService()` and `Controller.syncServiceForNetwork()` in `go-controller/pkg/ovn/controller/services/services_controller.go`
+- `EnsureLBs()` in `go-controller/pkg/ovn/controller/services/loadbalancer.go`
+- `libovsdbops.CreateOrUpdateLoadBalancersOps()`
 
 **When to read**: Debugging Services, load balancing, endpoint issues
 
@@ -235,13 +235,13 @@ Detailed code interactions for specific scenarios.
 - EgressIP Zone Controller (SNAT configuration)
 - Logical_Router_Policy creation (reroute)
 - NAT SNAT creation
-- Cloud provider integration (AWS, Azure, GCP)
+- Cloud platform integration (CloudPrivateIPConfig)
 - High availability (multiple nodes)
 
 **Key Code**:
-- `EgressIPClusterController.reconcileEgressIP()`
-- `EgressIPZoneController.syncEgressIP()`
-- `createReroutePolicy()`, `createSNAT()`
+- `egressIPClusterController.reconcileEgressIP()` and `assignEgressIPs()` in `go-controller/pkg/clustermanager/egressip_controller.go`
+- `EgressIPController.reconcileEgressIP()` and `addPodEgressIPAssignment()` in `go-controller/pkg/ovn/egressip.go`
+- `createReroutePolicyOps()`, `createNATRuleOps()`
 
 **When to read**: Debugging EgressIP, SNAT, egress traffic
 
@@ -252,9 +252,9 @@ Detailed code interactions for specific scenarios.
 ```
 OVN-Kubernetes System
 │
-├── Control Plane (ovnkube-cluster-manager) - 12 controllers
+├── Control Plane (ovnkube-cluster-manager)
 │   ├── Default Network Cluster Controller
-│   ├── Zone Cluster Controller
+│   ├── Node Allocation Controller
 │   ├── EgressIP Cluster Controller
 │   ├── EgressService Controller
 │   ├── UDN Controller
@@ -262,10 +262,11 @@ OVN-Kubernetes System
 │   ├── DNS Name Resolver Controller
 │   ├── Network Connect Controller
 │   ├── Route Advertisements Controller
-│   ├── (handlers: Node/Zone registration, Subnet allocation)
+│   ├── Managed BGP, No-Overlay, Uplink and VTEP Controllers (feature-gated)
+│   ├── (shared: Status Manager, Network Manager)
 │
-├── Zone Controller (ovnkube-controller, per-node) - 17 controllers
-│   ├── Pod Controller (CNI ADD/DEL)
+├── Zone Controller (ovnkube-controller, per-node)
+│   ├── Pod handling (LSP creation, IP allocation)
 │   ├── Services Controller (Load Balancing)
 │   ├── Network Policy Controller
 │   ├── Admin Network Policy Controller
@@ -273,6 +274,7 @@ OVN-Kubernetes System
 │   ├── EgressIP Zone Controller
 │   ├── EgressService Zone Controller
 │   ├── EgressQoS Controller
+│   ├── NetworkQoS Controller
 │   ├── UDN Layer2 Zone Controller
 │   ├── UDN Layer3 Zone Controller
 │   ├── UDN Localnet Zone Controller
@@ -280,11 +282,12 @@ OVN-Kubernetes System
 │   ├── Network Connect Zone Controller
 │   ├── APB Route Zone Controller
 │   ├── Unidling Controller
-│   ├── Multicast Controller
+│   ├── Multicast support
+│   ├── Route Import Controller
 │   ├── Zone Interconnect Handler
 │   └── Zone Chassis Handler
 │
-├── Node Controllers (per-node) - 9 controllers
+├── Node Controllers (per-node)
 │   ├── Default Node Network Controller
 │   ├── Gateway Controller
 │   ├── CNI Server
@@ -672,3 +675,5 @@ Want to contribute to architecture documentation?
 2. **Want to understand components?** → Read [C2: Container Diagram](c4/container.md)
 3. **Deep dive into controllers?** → Explore [C3: Component Diagrams](c4/components/)
 4. **Debugging a specific feature?** → Check [C4: Code Diagrams](c4/code/)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

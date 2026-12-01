@@ -212,23 +212,15 @@ stateDiagram-v2
 
 **Locking Pattern**:
 ```go
-// Allocators use internal locking
-func (sa *SubnetAllocator) AllocateNetwork(nodeName string) (*net.IPNet, error) {
-    sa.mutex.Lock()
-    defer sa.mutex.Unlock()
+// Allocators use internal locking (BaseSubnetAllocator embeds sync.Mutex)
+func (sna *BaseSubnetAllocator) AllocateIPv4Network(owner string) (*net.IPNet, error) {
+    sna.Lock()
+    defer sna.Unlock()
     // ... allocation logic
 }
-
-// K8s API updates use optimistic concurrency
-func (kube *Kube) SetAnnotationsOnNode(nodeName string, annotations map[string]interface{}) error {
-    return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-        node, err := kube.GetNode(nodeName)
-        // ... update annotations
-        _, err = kube.UpdateNode(node) // Fails if resourceVersion changed
-        return err
-    })
-}
 ```
+
+Node annotation writes go through `updateNodeNetworkAnnotationsWithRetry` in `go-controller/pkg/clustermanager/node/node_allocator.go`, which retries on update conflicts.
 
 ### Error Handling
 
@@ -298,7 +290,6 @@ This controller does not use environment variables directly. Configuration is vi
 
 | Gate | Default | Description |
 |------|---------|-------------|
-| `EnableInterconnect` | `true` | **REQUIRED** - Enables distributed Interconnect architecture |
 | `EnablePersistentIPs` | `false` | Enables persistent IP allocation via IPAMClaims (for StatefulSets) |
 | `EnableMultiNetwork` | `false` | Enables user-defined networks (UDN) |
 
@@ -332,41 +323,22 @@ This controller does not use environment variables directly. Configuration is vi
 **Key Test Scenarios**:
 
 1. **Node Subnet Allocation**
-   - File: `network_cluster_controller_test.go:TestNodeAllocator`
+   - File: `go-controller/pkg/clustermanager/node/node_allocator_test.go` (`TestController_allocateNodeSubnets`)
    - Description: Tests subnet allocation from cluster pool, dual-stack scenarios
 
 2. **Pod IP Allocation (Layer2)**
-   - File: `pod_allocator_test.go:TestPodIPAllocation`
+   - File: `go-controller/pkg/clustermanager/pod/allocator_test.go` (`TestPodAllocator_reconcileForNAD`)
    - Description: Tests IP/MAC allocation for Layer2 pods with Interconnect
 
 3. **Persistent IP Allocation**
-   - File: `ipam_claim_test.go:TestIPAMClaimReconciliation`
+   - File: `go-controller/pkg/persistentips/allocator_test.go`
    - Description: Tests IPAMClaim processing and IP reservation
 
 4. **Allocation Conflict Handling**
-   - File: `network_cluster_controller_test.go:TestDuplicateNodeID`
-   - Description: Tests allocation when duplicate IDs/subnets detected
+   - File: `go-controller/pkg/clustermanager/node/node_allocator_test.go` (`TestController_allocateNodeSubnets_ReleaseOnError`)
+   - Description: Tests that allocated subnets are released when allocation fails
 
-**Example Test**:
-```go
-Describe("Network Cluster Controller", func() {
-    Context("when node is added", func() {
-        It("should allocate subnet and tunnel ID", func() {
-            node := &corev1.Node{
-                ObjectMeta: metav1.ObjectMeta{Name: "node1"},
-            }
-
-            err := ncc.AddResource(node, false)
-            Expect(err).NotTo(HaveOccurred())
-
-            // Verify annotations
-            node, _ = fakeClient.CoreV1().Nodes().Get(context.TODO(), "node1", metav1.GetOptions{})
-            Expect(node.Annotations).To(HaveKey("k8s.ovn.org/node-subnets"))
-            Expect(node.Annotations).To(HaveKey("k8s.ovn.org/node-id"))
-        })
-    })
-})
-```
+**Controller-level tests** (`go-controller/pkg/clustermanager/network_cluster_controller_test.go`, `network_cluster_controller_node_test.go`) are plain Go tests, for example `TestReconcileNodeCleansUpOnNoHostSubnetTransition` and `TestShouldReconcileNodeWhenNetworkSpecificSubnetChanges`.
 
 ### Integration Tests
 
@@ -376,7 +348,7 @@ Describe("Network Cluster Controller", func() {
 
 ### E2E Tests
 
-**Test Files**: `test/e2e/e2e_ipam.go`, `test/e2e/e2e_persistent_ips.go`
+**Test Files**: `test/e2e/node_subnet.go`, `test/e2e/ipam_claim.go`
 
 **Scenarios Covered**:
 - Node addition triggers subnet allocation
@@ -411,34 +383,51 @@ make test-e2e GINKGO_FOCUS="IPAM"
 
 **Code Flow**:
 ```go
-// 1. Node event triggers reconciliation
-func (h *networkClusterControllerEventHandler) AddResource(obj interface{}, _ bool) error {
-    node := obj.(*corev1.Node)
-    return h.ncc.nodeAllocator.HandleAddUpdateNodeEvent(node)
+// 1. The shared node controller calls ReconcileNode on every registered
+//    network controller (add case shown)
+func (ncc *networkClusterController) ReconcileNode(ctx context.Context, oldNode, newNode *corev1.Node, oldState, newState *sharednode.NodeAnnotationState) error {
+    // ... delete, NoHostSubnet transition and dynamic UDN cases ...
+    err = ncc.nodeAllocator.HandleAddUpdateNodeEvent(ctx, newNode)
+    ncc.handleAddUpdateNodeResult(newNode, err)
+    // ...
+    statusErr := ncc.updateNetworkStatus(ctx, nodeName, err)
+    return errors.Join(err, statusErr)
 }
 
-// 2. Node allocator checks if allocation needed
-func (na *NodeAllocator) HandleAddUpdateNodeEvent(node *corev1.Node) error {
-    if !na.NeedsNodeAllocation(node) {
-        return nil // Already allocated
+// 2. Node allocator handles hybrid overlay nodes, then syncs annotations
+func (na *NodeAllocator) HandleAddUpdateNodeEvent(ctx context.Context, node *corev1.Node) error {
+    defer na.recordSubnetUsage()
+
+    if util.NoHostSubnet(node) {
+        // ... hybrid overlay subnet handling only ...
+        return nil
     }
 
-    // 3. Allocate subnet from pool
-    subnets, allocatedSubnets, err := na.allocateNodeSubnets(
-        na.clusterSubnetAllocator,
-        node.Name,
-        nil, // no existing subnets
-        true, // IPv4 mode
-        false, // IPv6 mode
-    )
-    if err != nil {
-        return fmt.Errorf("error allocating HostSubnet for node %s: %v", node.Name, err)
-    }
+    return na.syncNodeNetworkAnnotations(ctx, node)
+}
 
-    // 4. Write to node annotation
-    return na.kube.SetAnnotationsOnNode(node.Name, map[string]interface{}{
-        "k8s.ovn.org/node-subnets": util.MarshalSubnetAnnotation(subnets),
-    })
+// 3. syncNodeNetworkAnnotations allocates what is missing and writes it
+func (na *NodeAllocator) syncNodeNetworkAnnotations(ctx context.Context, node *corev1.Node) error {
+    // ...
+    if na.hasNodeSubnetAllocation() {
+        existingSubnets, err := util.ParseNodeHostSubnetAnnotation(node, networkName)
+        // ...
+        ipv4Mode, ipv6Mode := na.netInfo.IPMode()
+        validExistingSubnets, allocatedSubnets, err = na.allocateNodeSubnets(na.clusterSubnetAllocator, node.Name, existingSubnets, ipv4Mode, ipv6Mode)
+        if err != nil {
+            return err
+        }
+        // ...
+    }
+    // ... allocate or reserve the Layer2 tunnel ID when the network needs one ...
+
+    // 4. Write to node annotations only if something changed; on failure the
+    //    newly allocated subnets and tunnel ID are released again
+    if len(updatedSubnetsMap) > 0 || networkID != types.NoNetworkID || newTunnelID != types.NoTunnelID {
+        err = na.updateNodeNetworkAnnotationsWithRetry(ctx, node.Name, updatedSubnetsMap, networkID, newTunnelID)
+        // ...
+    }
+    return nil
 }
 ```
 
@@ -450,8 +439,9 @@ metadata:
   name: worker-1
   annotations:
     k8s.ovn.org/node-subnets: '{"default":"10.244.1.0/24"}'
-    k8s.ovn.org/node-id: "3"
 ```
+
+The `k8s.ovn.org/node-id` annotation is not written by this controller; node IDs are allocated by `nodeAllocationController` in `go-controller/pkg/clustermanager/node_allocation_controller.go`.
 
 ### Pod IP Allocation (Layer2 Network)
 
@@ -466,33 +456,42 @@ metadata:
 **Code Flow**:
 ```go
 // Pod allocation for Layer2 network
-func (pa *PodAllocator) Reconcile(oldPod, newPod *corev1.Pod) error {
-    if newPod == nil {
-        // Pod deleted - release IP
-        return pa.releaseIPAllocation(oldPod)
+func (a *PodAllocator) Reconcile(ctx context.Context, old, new *corev1.Pod) error {
+    releaseFromAllocator := true
+    return a.reconcile(ctx, old, new, releaseFromAllocator)
+}
+
+func (a *PodAllocator) reconcileForNAD(ctx context.Context, old, new *corev1.Pod, nadKey string, network *nettypes.NetworkSelectionElement, releaseIPsFromAllocator bool) error {
+    // ...
+    podDeleted := new == nil
+    podCompleted := util.PodCompleted(pod)
+
+    if podCompleted || podDeleted {
+        // Pod deleted or completed - release IPs
+        return a.releasePodOnNAD(ctx, pod, nadKey, network, podDeleted, releaseIPsFromAllocator)
     }
 
-    // Allocate IP and MAC
-    ipAllocation, err := pa.allocator.AllocateIP(newPod.Namespace, newPod.Name)
-    if err != nil {
-        return err
-    }
+    return a.allocatePodOnNAD(ctx, pod, nadKey, network)
+}
 
-    mac, err := pa.macAllocator.AllocateMAC(newPod.Name)
-    if err != nil {
-        pa.allocator.ReleaseIP(ipAllocation) // rollback
-        return err
-    }
+func (a *PodAllocator) allocatePodOnNAD(ctx context.Context, pod *corev1.Pod, nadKey string, network *nettypes.NetworkSelectionElement) error {
+    // ... pick the IP allocator (IPAM networks) and tunnel ID allocator ...
 
-    // Write to pod annotation
-    podAnnotation := util.PodAnnotation{
-        IPs:  []string{ipAllocation.String()},
-        MAC:  mac.String(),
-    }
-    return pa.kube.SetAnnotationsOnPod(newPod.Namespace, newPod.Name,
-        map[string]interface{}{
-            "k8s.ovn.org/pod-networks": podAnnotation.Marshal(),
-        })
+    // Allocates IPs, MAC and tunnel ID and writes the pod annotation
+    // (k8s.ovn.org/pod-networks) in one step
+    updatedPod, podAnnotation, err := a.podAnnotationAllocator.AllocatePodAnnotationWithTunnelID(
+        ctx,
+        ipAllocator,
+        a.netInfo.GetNetworkName(), podIdAllocationName(nadKey, string(pod.UID)),
+        idAllocator,
+        pod,
+        nadKey,
+        network,
+        reallocate,
+        networkRole,
+    )
+    // ... record a pod event for pool exhaustion, conflicts, family mismatch ...
+    return err
 }
 ```
 
@@ -940,34 +939,48 @@ Tier 3: Node-Level (ovnkube-node)
 type networkClusterController struct {
     watchFactory *factory.WatchFactory
     kube         kube.InterfaceOVN
-    stopChan     chan struct{}
-    wg           *sync.WaitGroup
+    // used only for the rare live apiserver node read in the node allocator
+    nodeClient kubernetes.Interface
+    stopChan   chan struct{}
+    wg         *sync.WaitGroup
 
-    // Event handlers for each resource type
-    nodeHandler      *factory.Handler
-    podHandler       *factory.Handler
+    // shared node controller delivering node events (see ReconcileNode)
+    nodeReconciler *sharednode.NodeController
+
+    // retry framework for L2 pod ip allocation
+    podHandler *factory.Handler
+    retryPods  *objretry.RetryFramework
+
+    // retry framework for persistent ip allocation
     ipamClaimHandler *factory.Handler
-
-    // Retry frameworks (queue + backoff)
-    retryNodes      *objretry.RetryFramework
-    retryPods       *objretry.RetryFramework
-    retryIPAMClaims *objretry.RetryFramework
+    retryIPAMClaims  *objretry.RetryFramework
 
     // Allocators
-    tunnelIDAllocator   id.Allocator                     // Tunnel ID allocator (0-65535)
-    podAllocator        *pod.PodAllocator                // Pod IP/MAC allocator (Layer2)
-    nodeAllocator       *node.NodeAllocator              // Node subnet allocator
+    tunnelIDAllocator   id.Allocator                       // tunnel IDs within the network
+    podAllocator        *pod.PodAllocator                  // Pod IP/MAC allocator (Layer2/Localnet)
+    nodeAllocator       *node.NodeAllocator                // Node subnet allocator
     ipamClaimReconciler *persistentips.IPAMClaimReconciler // Persistent IP reconciler
-    subnetAllocator     subnet.Allocator                 // IP pool allocator
+    subnetAllocator     subnet.Allocator                   // IP pool allocator
 
     networkManager networkmanager.Interface // Network lifecycle manager
-    recorder       record.EventRecorder      // Kubernetes event recorder
-    statusReporter NetworkStatusReporter     // UDN status reporter
+    recorder       record.EventRecorder     // Kubernetes event recorder
+    statusReporter NetworkStatusReporter    // UDN status reporter
 
     // Error tracking for UDN networks
     nodeErrors        map[string]string
     nodeErrorsLock    sync.Mutex
+    nodeSyncFailed    sync.Map
     reportedErrorNode string
+
+    // dynamic UDN allocation: active nodes and pending cleanup timers
+    dynamicUDNNodeRefsLock    sync.Mutex
+    dynamicUDNNodeRefs        map[string]bool
+    dynamicUDNNodeCount       int
+    dynamicUDNNodeRemovalLock sync.Mutex
+    dynamicUDNNodeRemoval     map[string]time.Time
+
+    nadKeysLock sync.Mutex
+    lastNADKeys sets.Set[string]
 
     // Network metadata
     util.ReconcilableNetInfo // Embedded: GetNetworkName(), GetNetworkID(), Subnets(), etc.
@@ -985,6 +998,7 @@ func newNetworkClusterController(
     recorder record.EventRecorder,
     networkManager networkmanager.Interface,
     errorReporter NetworkStatusReporter,
+    nodeReconciler *sharednode.NodeController,
 ) *networkClusterController
 ```
 **Purpose**: Constructor, initializes controller with network information and dependencies
@@ -993,19 +1007,18 @@ func newNetworkClusterController(
 
 ---
 
-#### `init()`
+#### `init(ctx context.Context)`
 ```go
-func (ncc *networkClusterController) init() error
+func (ncc *networkClusterController) init(ctx context.Context) error
 ```
 **Purpose**: Initializes allocators and reserves existing allocations from Kubernetes API
 
 **Algorithm**:
-1. Initialize tunnel ID allocator (if network requires tunnels)
-2. Reserve existing tunnel IDs from node annotations
-3. Initialize node allocator (if Layer3/default network)
-4. Initialize pod allocator (if Layer2 network with Interconnect)
-5. Initialize IPAMClaim reconciler (if persistent IPs enabled)
-6. Sync existing allocations from annotations to in-memory state
+1. Reset the network status (`resetStatus`)
+2. Initialize tunnel ID allocator (if `util.DoesNetworkRequireTunnelIDs`), reserving ID 0
+3. For primary Layer2 UDNs without transit router, reserve existing per-node tunnel IDs from node annotations
+4. Initialize node allocator (if `hasNodeAllocation()`: Layer3, Layer2 or the default network) and call its `Init`
+5. If `hasPodAllocation()` (Layer2, or Localnet with IPAM): create the pod retry framework and IP allocator, the IPAMClaim reconciler (if `allowPersistentIPs()`), and the pod allocator, then call its `Init`
 
 ---
 
@@ -1013,69 +1026,53 @@ func (ncc *networkClusterController) init() error
 ```go
 func (ncc *networkClusterController) Start(ctx context.Context) error
 ```
-**Purpose**: Starts controller goroutines and syncs informers
+**Purpose**: Initializes the controller and starts its event sources
 
 **Algorithm**:
 1. Call `init()` to initialize allocators
-2. Start node watcher (if `hasNodeAllocation()`)
-3. Start IPAMClaim watcher (if `allowPersistentIPs()`)
-4. Start pod watcher (if `hasPodAllocation()`)
-5. Wait for informer sync (blocks until all resources cached)
-6. Begin processing events from work queues
+2. Register with the shared node controller via `nodeReconciler.RegisterNetworkController(ncc)` (if `hasNodeAllocation()`); node events are then delivered through `SyncNodes` and `ReconcileNode`
+3. If `hasPodAllocation()`: start the IPAMClaim watcher first (if `allowPersistentIPs()`), so existing claims are reserved before pods are processed
+4. Start the pod watcher
 
 ---
 
-#### `HandleAddUpdateNodeEvent(node *corev1.Node)`
+#### `HandleAddUpdateNodeEvent(ctx, node)`
 ```go
-func (na *NodeAllocator) HandleAddUpdateNodeEvent(node *corev1.Node) error
+func (na *NodeAllocator) HandleAddUpdateNodeEvent(ctx context.Context, node *corev1.Node) error
 ```
 **Purpose**: Allocates subnet and tunnel ID for a node
 
 **Algorithm**:
-1. Check if allocation needed (via `NeedsNodeAllocation()`)
-2. Allocate subnet from cluster pool (if Layer3/default network)
-   ```go
-   subnets, allocatedSubnets, err := na.allocateNodeSubnets(
-       na.clusterSubnetAllocator,
-       node.Name,
-       existingSubnets, // may be nil or partial
-       ipv4Mode, ipv6Mode,
-   )
-   ```
-3. Allocate tunnel ID (if network requires tunnels)
-   ```go
-   tunnelID, err := na.idAllocator.AllocateID(node.Name)
-   ```
-4. Write to node annotations via `kube.SetAnnotationsOnNode()`
-5. Update metrics (`recordSubnetUsage()`)
-6. Generate Kubernetes event on error
+1. For nodes without a host subnet (`util.NoHostSubnet`), only handle hybrid overlay subnets and return
+2. Otherwise call `syncNodeNetworkAnnotations`, which:
+   - Allocates subnets from the cluster pool when the network has node subnet allocation, keeping valid existing ones
+     ```go
+     validExistingSubnets, allocatedSubnets, err = na.allocateNodeSubnets(na.clusterSubnetAllocator, node.Name, existingSubnets, ipv4Mode, ipv6Mode)
+     ```
+   - Allocates a tunnel ID if the network needs one and the node has none, otherwise reserves the existing one
+     ```go
+     newTunnelID, err = na.idAllocator.AllocateID(networkName + "_" + node.Name)
+     ```
+   - Writes changed values with `updateNodeNetworkAnnotationsWithRetry()`; on failure releases what was newly allocated
+3. Update metrics (`recordSubnetUsage()`, deferred)
+
+Whether a node update needs this call at all is decided by the caller (`shouldReconcileNode`, which uses `NeedsNodeAllocationWithState`).
 
 **Returns**: `error` if allocation fails (triggers retry)
 
 ---
 
-#### `Reconcile(oldPod, newPod *corev1.Pod)` (Pod Allocator)
+#### `Reconcile(ctx, old, new *corev1.Pod)` (Pod Allocator)
 ```go
-func (pa *PodAllocator) Reconcile(oldPod, newPod *corev1.Pod) error
+func (a *PodAllocator) Reconcile(ctx context.Context, old, new *corev1.Pod) error
 ```
-**Purpose**: Allocates IP/MAC for a pod on Layer2 network
+**Purpose**: Allocates or releases IP/MAC/tunnel ID for a pod on this network
 
-**Algorithm**:
-1. Check if pod requires allocation (Layer2/Localnet topology only)
-2. Check for persistent IP (IPAMClaim lookup)
-   ```go
-   ipAllocation, err := pa.persistentIPAllocator.GetPersistentIP(pod.Namespace, pod.Name)
-   ```
-3. If no persistent IP, allocate from subnet pool
-   ```go
-   ipAllocation, err := pa.ipAllocator.AllocateIP(pod.Namespace, pod.Name)
-   ```
-4. Allocate MAC address (if preconfigured MAC not set)
-   ```go
-   mac, err := pa.macAllocator.AllocateMAC(pod.Name)
-   ```
-5. Write to pod annotation: `k8s.ovn.org/pod-networks`
-6. Update metrics
+**Algorithm** (`reconcile`, `reconcileForNAD`):
+1. Skip unscheduled and host-network pods
+2. Resolve which NADs of this network the pod is attached to (`util.GetPodNADToNetworkMappingWithActiveNetwork`); return if none
+3. For each NAD: release (`releasePodOnNAD`) if the pod is deleted or completed, otherwise allocate (`allocatePodOnNAD`)
+4. `allocatePodOnNAD` delegates to `podAnnotationAllocator.AllocatePodAnnotationWithTunnelID`, which allocates IPs (honouring IPAMClaims for persistent IPs), MAC and tunnel ID and writes the `k8s.ovn.org/pod-networks` annotation
 
 **Returns**: `error` if allocation fails (triggers retry)
 
@@ -1083,37 +1080,25 @@ func (pa *PodAllocator) Reconcile(oldPod, newPod *corev1.Pod) error
 
 ### Informer Setup
 
-**Node Informer**:
+**Node events**: the controller does not watch nodes itself. `Start` registers it with the shared node controller:
 ```go
-// Node events trigger reconciliation
-ncc.retryNodes = ncc.newRetryFramework(factory.NodeType, true)
-
-// Event handlers
-resourceHandler := &objretry.ResourceHandler{
-    HasUpdateFunc: true,
-    ObjType:       factory.NodeType,
-    EventHandler: &networkClusterControllerEventHandler{
-        objType: factory.NodeType,
-        ncc:     ncc,
-    },
+if err := ncc.nodeReconciler.RegisterNetworkController(ncc); err != nil {
+    return err
 }
-
-// Start watching
-nodeHandler, err := ncc.retryNodes.WatchResource()
 ```
 
-**Pod Informer** (Layer2 only):
+**Pod Informer** (Layer2 / Localnet with IPAM):
 ```go
-// Pod events trigger IP/MAC allocation (Layer2 networks only)
-ncc.retryPods = ncc.newRetryFramework(factory.PodType, true)
-podHandler, err := ncc.retryPods.WatchResource()
+// Pod events trigger IP/MAC allocation
+ncc.retryPods = ncc.newRetryFramework(factory.PodType, true) // in init()
+podHandler, err := ncc.retryPods.WatchResource()             // in Start()
 ```
 
 **IPAMClaim Informer** (persistent IPs only):
 ```go
-// IPAMClaim events trigger persistent IP reservation
-ncc.retryIPAMClaims = ncc.newRetryFramework(factory.IPAMClaimsType, true)
-ipamClaimHandler, err := ncc.retryIPAMClaims.WatchResource()
+// IPAMClaim events trigger persistent IP release
+ncc.retryIPAMClaims = ncc.newRetryFramework(factory.IPAMClaimsType, true) // in init()
+ipamClaimHandler, err := ncc.retryIPAMClaims.WatchResource()             // in Start()
 ```
 
 ---
@@ -1123,64 +1108,38 @@ ipamClaimHandler, err := ncc.retryIPAMClaims.WatchResource()
 **Event Handler**:
 ```go
 // AddResource is called when a resource is added
-func (h *networkClusterControllerEventHandler) AddResource(obj interface{}, _ bool) error {
+func (h *networkClusterControllerEventHandler) AddResource(ctx context.Context, obj interface{}, _ bool) error {
     switch h.objType {
-    case factory.NodeType:
-        node := obj.(*corev1.Node)
-        err := h.ncc.nodeAllocator.HandleAddUpdateNodeEvent(node)
+    case factory.PodType:
+        pod, ok := obj.(*corev1.Pod)
+        // ...
+        err := h.ncc.podAllocator.Reconcile(ctx, nil, pod)
         if err != nil {
-            h.nodeSyncFailed.Store(node.Name, true)
             return err // Triggers retry
         }
-        h.nodeSyncFailed.Delete(node.Name)
-        return nil
-
-    case factory.PodType:
-        pod := obj.(*corev1.Pod)
-        return h.ncc.podAllocator.Reconcile(nil, pod)
-
     case factory.IPAMClaimsType:
         return nil // Processed in sync
+    default:
+        return fmt.Errorf("no add function for object type %s", h.objType)
     }
     return nil
 }
 
 // UpdateResource is called when a resource is updated
-func (h *networkClusterControllerEventHandler) UpdateResource(oldObj, newObj interface{}, _ bool) error {
-    // Similar logic, but checks if allocation is still needed
+func (h *networkClusterControllerEventHandler) UpdateResource(ctx context.Context, oldObj, newObj interface{}, _ bool) error {
+    // Pods: h.ncc.podAllocator.Reconcile(ctx, old, new); IPAMClaims: no-op
 }
 
 // DeleteResource is called when a resource is deleted
-func (h *networkClusterControllerEventHandler) DeleteResource(obj, _ interface{}) error {
-    // Releases allocations (subnet, IP, tunnel ID)
+func (h *networkClusterControllerEventHandler) DeleteResource(ctx context.Context, obj, _ interface{}) error {
+    // Pods: h.ncc.podAllocator.Reconcile(ctx, pod, nil)
+    // IPAMClaims: h.ncc.ipamClaimReconciler.Reconcile(ctx, ipamClaim, nil, h.ncc.subnetAllocator) releases the IPs
 }
 ```
 
-**Retry Framework**:
-```go
-// Retry framework handles exponential backoff
-type RetryFramework struct {
-    queue workqueue.TypedRateLimitingInterface[string]
-}
+Node events are not handled here; they arrive through `ReconcileNode`.
 
-// ProcessNextWorkItem processes from queue
-func (r *RetryFramework) processNextWorkItem() bool {
-    key, quit := r.queue.Get()
-    if quit {
-        return false
-    }
-    defer r.queue.Done(key)
-
-    err := r.syncResource(key.(string))
-    if err != nil {
-        r.queue.AddRateLimited(key) // Exponential backoff
-        return true
-    }
-
-    r.queue.Forget(key) // Reset backoff on success
-    return true
-}
-```
+**Retry Framework**: pods and IPAMClaims use `RetryFramework` from `go-controller/pkg/retry/obj_retry.go`. It is not a workqueue: failed objects are kept in a retry cache (`retryEntries`) with a per-object backoff starting at 1 second and capped at 60 seconds, the cache is re-examined every 30 seconds (`RetryObjInterval`) by `periodicallyRetryResources`, and an object is dropped after `MaxFailedAttempts` (15) failed attempts.
 
 ---
 
@@ -1222,3 +1181,5 @@ func (r *RetryFramework) processNextWorkItem() bool {
 ---
 
 **Feedback**: [Open an issue](https://github.com/ovn-org/ovn-kubernetes/issues/new?labels=documentation&template=documentation-feedback.md) for documentation feedback
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

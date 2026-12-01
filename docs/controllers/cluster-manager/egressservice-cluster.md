@@ -222,14 +222,14 @@ stateDiagram-v2
 **Locking Pattern**:
 ```go
 // All sync operations lock the controller
-func (c *Controller) syncEgressService(key string) error {
+func (c *Controller) syncEgressService(ctx context.Context, key string) error {
     c.Lock()
     defer c.Unlock()
 
     // ... access/modify caches safely
 }
 
-func (c *Controller) syncNode(key string) error {
+func (c *Controller) syncNode(ctx context.Context, key string) error {
     c.Lock()
     defer c.Unlock()
 
@@ -384,23 +384,23 @@ kubectl exec -n ovn-kubernetes $(kubectl get pods -n ovn-kubernetes -l name=ovnk
 **Key Test Scenarios**:
 
 1. **Service Assignment to Eligible Node**
-   - File: `egressservice_cluster_test.go:TestEgressServiceAssignment`
+   - File: `egressservice_cluster_test.go` (Context "on services changes")
    - Description: Tests assignment when node matches selector and service has LB IP
 
 2. **ExternalTrafficPolicy=Local Enforcement**
-   - File: `egressservice_cluster_test.go:TestEgressServiceETPLocal`
+   - File: `egressservice_cluster_test.go` (Context "on endpointslices changes")
    - Description: Tests only nodes with local endpoints are selected
 
 3. **Node Failure and Reassignment**
-   - File: `egressservice_cluster_test.go:TestEgressServiceNodeFailure`
+   - File: `egressservice_cluster_test.go` (Context "on nodes changes")
    - Description: Tests service reassignment when node becomes unreachable
 
 4. **Load Balancing**
-   - File: `egressservice_cluster_test.go:TestEgressServiceLoadBalancing`
+   - File: `egressservice_cluster_test.go` (Context "on nodes changes")
    - Description: Tests preference for free nodes over loaded nodes
 
 5. **SourceIPBy=Network Mode**
-   - File: `egressservice_cluster_test.go:TestEgressServiceSourceIPNetwork`
+   - File: `egressservice_cluster_test.go` (Context "on services changes")
    - Description: Tests status.host="ALL" for Network mode
 
 **Example Test**:
@@ -451,7 +451,7 @@ Describe("EgressService Cluster Controller", func() {
 
 ### E2E Tests
 
-**Test Files**: `test/e2e/egressservice.go`
+**Test Files**: `test/e2e/egress_services.go`
 
 **Scenarios Covered**:
 - EgressService assignment to node
@@ -494,28 +494,39 @@ func (c *Controller) onEgressServiceAdd(obj interface{}) {
     c.egressServiceQueue.Add(key)
 }
 
-// 2. Sync EgressService
-func (c *Controller) syncEgressService(key string) error {
+// 2. Sync EgressService (abbreviated: deletion, sourceIPBy=Network and
+//    stale-state branches are omitted)
+func (c *Controller) syncEgressService(ctx context.Context, key string) error {
     c.Lock()
     defer c.Unlock()
 
-    namespace, name, _ := cache.SplitMetaNamespaceKey(key)
+    namespace, name, err := cache.SplitMetaNamespaceKey(key)
+    // ...
 
     // Get EgressService and Service
-    es, _ := c.egressServiceLister.EgressServices(namespace).Get(name)
-    svc, _ := c.watchFactory.GetService(namespace, name)
+    es, err := c.egressServiceLister.EgressServices(namespace).Get(name)
+    // ...
+    svc, err := c.watchFactory.GetService(namespace, name)
+    // ...
+    state := c.services[key]
+    // ...
 
     // Validate: Service must have LB IP
-    if len(svc.Status.LoadBalancer.Ingress) == 0 {
-        return c.setEgressServiceHost(namespace, name, "")
+    if state == nil && len(svc.Status.LoadBalancer.Ingress) == 0 {
+        delete(c.unallocatedServices, key)
+        return c.setEgressServiceHost(ctx, namespace, name, "")
     }
+    // ...
 
     // Build node selector
     nodeSelector := es.Spec.NodeSelector
+    epsNodes, err := c.backendNodesFor(svc)
+    if err != nil {
+        return err
+    }
 
     // If ETP=Local, add constraint: only nodes with local endpoints
-    if svc.Spec.ExternalTrafficPolicy == corev1.ServiceExternalTrafficPolicyTypeLocal {
-        epsNodes, _ := c.backendNodesFor(svc)
+    if len(epsNodes) != 0 && svc.Spec.ExternalTrafficPolicy == corev1.ServiceExternalTrafficPolicyTypeLocal {
         matchEpsNodes := metav1.LabelSelectorRequirement{
             Key:      "kubernetes.io/hostname",
             Operator: metav1.LabelSelectorOpIn,
@@ -523,29 +534,47 @@ func (c *Controller) syncEgressService(key string) error {
         }
         nodeSelector.MatchExpressions = append(nodeSelector.MatchExpressions, matchEpsNodes)
     }
+    selector, err := metav1.LabelSelectorAsSelector(&nodeSelector)
+    // ...
 
-    selector, _ := metav1.LabelSelectorAsSelector(&nodeSelector)
+    // A service without endpoints is not allocated (kept in unallocatedServices)
+    // ...
 
-    // 3. Select node
-    node, err := c.selectNodeFor(selector)
-    if err != nil {
-        return err  // No eligible nodes
+    if state == nil {
+        c.unallocatedServices[key] = selector
+
+        // 3. Select node
+        node, err := c.selectNodeFor(selector)
+        if err != nil {
+            return err  // No eligible nodes
+        }
+
+        // 4. Update caches
+        delete(c.unallocatedServices, key)
+        newState := &svcState{node: node.name, selector: selector, stale: false}
+        c.services[key] = newState
+        node.allocations[key] = newState
+        c.nodes[node.name] = node
+        state = newState
     }
 
-    // 4. Update caches
-    newState := &svcState{node: node.name, selector: selector}
-    c.services[key] = newState
-    node.allocations[key] = newState
+    state.selector = selector
+    node := c.nodes[state.node]
+    // ... clear and requeue if the node no longer matches the selector ...
 
     // 5. Update status and label node
-    c.setEgressServiceHost(namespace, name, node.name)
+    err = c.setEgressServiceHost(ctx, namespace, name, state.node)
+    if err != nil {
+        return err
+    }
     return c.labelNodeForService(namespace, name, node.name)
 }
 
 // 3. Node selection algorithm
 func (c *Controller) selectNodeFor(selector labels.Selector) (*nodeState, error) {
     // Get all Ready nodes matching selector
-    nodes, _ := c.watchFactory.GetNodesBySelector(selector)
+    nodes, err := c.watchFactory.GetNodesBySelector(selector)
+    // ...
     allReadyNodes := sets.New[string]()
     for _, n := range nodes {
         if nodeIsReady(n) {
@@ -574,7 +603,7 @@ func (c *Controller) selectNodeFor(selector labels.Selector) (*nodeState, error)
         }
     }
 
-    return nil, fmt.Errorf("no suitable node for selector")
+    return nil, fmt.Errorf("no suitable node for selector: %s", selector.String())
 }
 ```
 
@@ -615,6 +644,7 @@ metadata:
 // Health checker goroutine (runs every 5 seconds)
 func (c *Controller) checkNodesReachability() {
     timer := time.NewTicker(5 * time.Second)
+    defer timer.Stop()
     for {
         select {
         case <-timer.C:
@@ -629,6 +659,7 @@ func (c *Controller) CheckNodesReachabilityIterate() {
     c.Lock()
     defer c.Unlock()
 
+    nodesToFree := []*nodeState{}
     for _, node := range c.nodes {
         wasReachable := node.reachable
         isReachable := c.IsReachable(node.name, node.mgmtIPs, node.healthClient)
@@ -637,27 +668,44 @@ func (c *Controller) CheckNodesReachabilityIterate() {
         if wasReachable && !isReachable {
             // Node became unreachable - queue for draining
             c.nodesQueue.Add(node.name)
+            continue
         }
+
+        // A drained node becomes usable again only once it is reachable
+        if node.draining && len(node.allocations) == 0 && isReachable {
+            nodesToFree = append(nodesToFree, node)
+        }
+    }
+
+    for _, node := range nodesToFree {
+        delete(c.nodes, node.name)
+        node.healthClient.Disconnect()
+        c.nodesQueue.Add(node.name)
     }
 }
 
-// Node sync triggered by health check failure
-func (c *Controller) syncNode(nodeName string) error {
+// Node sync triggered by health check failure (abbreviated: node deleted,
+// node not ready and label reconciliation branches are omitted)
+func (c *Controller) syncNode(ctx context.Context, key string) error {
     c.Lock()
     defer c.Unlock()
+    // ...
+    state := c.nodes[nodeName]
+    // ...
 
-    node := c.nodes[nodeName]
-
-    if !node.reachable || node.draining {
+    if !state.reachable || state.draining {
         // Mark as draining
-        node.draining = true
+        state.draining = true
 
-        // Reassign all services
-        for svcKey, svcState := range node.allocations {
-            // Clear resources and requeue service
-            c.clearServiceResourcesAndRequeue(svcKey, svcState, noHost)
+        // Reassign all services: clear resources and requeue each service
+        for svcKey, svcState := range state.allocations {
+            if err := c.clearServiceResourcesAndRequeue(ctx, svcKey, svcState, noHost); err != nil {
+                return err
+            }
         }
+        return nil
     }
+    // ...
 }
 ```
 
@@ -1090,8 +1138,13 @@ type Controller struct {
     watchFactory *factory.WatchFactory
 
     // Informers and queues
-    egressServiceQueue  workqueue.TypedRateLimitingInterface[string]
-    nodesQueue          workqueue.TypedRateLimitingInterface[string]
+    egressServiceLister  egressservicelisters.EgressServiceLister
+    egressServiceSynced  cache.InformerSynced
+    egressServiceQueue   workqueue.TypedRateLimitingInterface[string]
+    servicesSynced       cache.InformerSynced
+    endpointSlicesSynced cache.InformerSynced
+    nodesQueue           workqueue.TypedRateLimitingInterface[string]
+    nodesSynced          cache.InformerSynced
 
     // Health check function (shared with EgressIP)
     IsReachable func(nodeName string, mgmtIPs []net.IP, healthClient healthcheck.EgressIPHealthClient) bool
@@ -1162,7 +1215,7 @@ func (c *Controller) Start(threadiness int) error
 
 #### `syncEgressService(key string)`
 ```go
-func (c *Controller) syncEgressService(key string) error
+func (c *Controller) syncEgressService(ctx context.Context, key string) error
 ```
 **Purpose**: Main reconciliation logic for EgressService
 
@@ -1200,7 +1253,7 @@ func (c *Controller) checkNodesReachability()
 
 **Algorithm**:
 1. For each cached node:
-   - Check reachability via `IsReachable()` (shared with EgressIP)
+   - Check reachability via the `c.IsReachable` function field (injected through `NewController`, shared with EgressIP)
    - If became unreachable: Queue for draining
    - If draining + fully drained + reachable: Remove from cache (ready for new allocations)
 
@@ -1242,3 +1295,5 @@ func (c *Controller) checkNodesReachability()
 ---
 
 **Feedback**: [Open an issue](https://github.com/ovn-org/ovn-kubernetes/issues/new?labels=documentation&template=documentation-feedback.md) for documentation feedback
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

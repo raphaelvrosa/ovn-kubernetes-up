@@ -21,9 +21,9 @@
 **Key Characteristics**:
 - **Service-level**: Targets service backends, not individual pods
 - **LoadBalancer integration**: Uses Service LoadBalancer IP as egress IP
-- **Higher priority**: Priority 125 (overrides EgressIP priority 120)
+- **Higher priority**: Its reroute logical router policy has priority 101 (EgressIP reroute policies use 100)
 - **Node assignment**: Selects one node to handle service egress traffic
-- **Network selection**: Optional VRF/network routing for egress path
+- **Network selection**: Optional VRF/network routing for egress path (local gateway mode only)
 
 ---
 
@@ -37,7 +37,7 @@ type EgressService struct {
     metav1.ObjectMeta `json:"metadata,omitempty"`
 
     // Specification of the desired behavior
-    Spec EgressServiceSpec `json:"spec"`
+    Spec EgressServiceSpec `json:"spec,omitempty"`
 
     // Observed status (read-only)
     Status EgressServiceStatus `json:"status,omitempty"`
@@ -52,9 +52,9 @@ Defines the egress source IP behavior.
 
 ```go
 type EgressServiceSpec struct {
-    // Source IP mode: "LoadBalancerIP" or "Network"
-    // Required: yes
-    SourceIPBy SourceIPMode `json:"sourceIPBy"`
+    // Source IP mode: "LoadBalancerIP" or "Network" (enum)
+    // Not required by the schema, no default
+    SourceIPBy SourceIPMode `json:"sourceIPBy,omitempty"`
 
     // Node selector (optional, for LoadBalancerIP mode)
     NodeSelector metav1.LabelSelector `json:"nodeSelector,omitempty"`
@@ -68,9 +68,9 @@ type EgressServiceSpec struct {
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `sourceIPBy` | `string` | Yes | `"LoadBalancerIP"`: Use Service LoadBalancer IP as source. `"Network"`: Use outgoing interface IP (typically node IP). |
-| `nodeSelector` | `metav1.LabelSelector` | No | Selects eligible nodes for LoadBalancerIP mode. If omitted, any node can be chosen. Ignored for Network mode. |
-| `network` | `string` | No | VRF name or routing table ID for egress path. Advanced use only. Typically omitted (uses default routing). |
+| `sourceIPBy` | `SourceIPMode` (string) | No | Enum `LoadBalancerIP` \| `Network`; the schema defines no default, so set it explicitly. `"LoadBalancerIP"`: Use Service LoadBalancer ingress IP as source. `"Network"`: Use outgoing interface IP (typically node IP); not supported in shared gateway mode. |
+| `nodeSelector` | `metav1.LabelSelector` | No | Selects eligible nodes for LoadBalancerIP mode. If omitted, any node can be chosen. Not used in Network mode. |
+| `network` | `string` | No | Network the service sends egress traffic (and ingress replies) through, typically a VRF: a routing table numeric id or name. If omitted, the default host routing is used. Implemented with host ip rules, so it only works in local gateway mode. |
 
 ### SourceIPMode
 
@@ -91,7 +91,7 @@ const (
 | Mode | Source IP | Use Case |
 |------|-----------|----------|
 | `LoadBalancerIP` | Service LoadBalancer ingress IP | Predictable, service-specific source IP. Requires LoadBalancer IP assignment. |
-| `Network` | Outgoing interface IP (typically node IP) | Uses existing node IP routing. No additional IP needed. |
+| `Network` | Outgoing interface IP (typically node IP) | Relies on the masquerade rules already in place; usually combined with `network`. Local gateway mode only. |
 
 ### EgressServiceStatus
 
@@ -100,6 +100,7 @@ Reports the observed state (read-only).
 ```go
 type EgressServiceStatus struct {
     // Assigned node name (or "ALL" for Network mode)
+    // Required
     Host string `json:"host"`
 }
 ```
@@ -194,7 +195,7 @@ spec:
 
 ### Example 3: Network Mode
 
-**Scenario**: Use node IP as source (no LoadBalancer IP needed).
+**Scenario**: Use the outgoing interface IP as source, routing through a specific network (local gateway mode only).
 
 ```yaml
 apiVersion: v1
@@ -203,7 +204,7 @@ metadata:
   name: monitoring-exporter
   namespace: monitoring
 spec:
-  type: ClusterIP  # Not LoadBalancer!
+  type: LoadBalancer  # EgressService only applies to LoadBalancer Services with an ingress IP
   selector:
     app: exporter
   ports:
@@ -216,12 +217,14 @@ metadata:
   namespace: monitoring
 spec:
   sourceIPBy: Network
+  network: "blue"  # VRF / routing table used for egress
 ```
 
 **Expected Behavior**:
-- Egress traffic from exporter pods uses node IP as source
-- No LoadBalancer IP required (works with ClusterIP Service)
+- Egress traffic from exporter pods leaves through the `blue` network with the IP of its outgoing interface as source
+- The Service must still be of type LoadBalancer with an assigned ingress IP
 - Status shows `host: "ALL"` (not tied to specific node)
+- In shared gateway mode `sourceIPBy: Network` is not supported and no host is set
 
 **Difference from Default**:
 - Without EgressService: Pods use node IP (default SNAT)
@@ -249,22 +252,24 @@ spec:
 - Source IP: LoadBalancer IP
 - Advanced use case for complex network topologies
 
-**Note**: Requires VRF configuration on nodes. Platform-specific feature.
+**Note**: Requires VRF configuration on nodes. Works only in local gateway mode (the host ip rules are bypassed in shared gateway mode).
 
 ---
 
 ## Priority Hierarchy
 
-EgressService has **higher priority** than EgressIP:
+EgressService has **higher priority** than EgressIP. Both features steer traffic with logical router policies on the cluster router:
 
 ```
-NAT Priority Hierarchy:
-  Priority 125: EgressService SNAT (highest)
+Logical Router Policy priorities (ovn_cluster_router):
+  Priority 102: No-reroute policies (pod-to-pod, pod-to-node traffic)
        ↓
-  Priority 120: EgressIP SNAT
+  Priority 101: EgressService reroute (to the selected node)
        ↓
-  Priority 100: Default node IP SNAT (lowest)
+  Priority 100: EgressIP reroute
 ```
+
+The SNAT to the LoadBalancer IP is done on the selected node's host (nftables), not by an OVN NAT entry.
 
 ### Example: EgressService Overrides EgressIP
 
@@ -295,7 +300,7 @@ spec:
 - **backend-api pods** (service backends): Use `203.0.113.20` (EgressService) ✅
 - **Other backend pods** (not service backends): Use `203.0.113.10` (EgressIP)
 
-**Why**: EgressService has priority 125, EgressIP has priority 120. Higher priority wins.
+**Why**: The EgressService reroute policy has priority 101, the EgressIP reroute policy has priority 100. Higher priority wins.
 
 ---
 
@@ -357,13 +362,13 @@ spec:
 Service type: LoadBalancer
 EgressService sourceIPBy: LoadBalancerIP
 
-# ⚠️  Warning: ClusterIP Service + LoadBalancerIP mode
+# ⚠️  Not rejected, but ignored: ClusterIP Service
 Service type: ClusterIP
 EgressService sourceIPBy: LoadBalancerIP
-# Error: Service has no LoadBalancer IP
+# The EgressService is not processed until the Service is a LoadBalancer with an ingress IP
 ```
 
-**Fix**: Change Service to `type: LoadBalancer` or use `sourceIPBy: Network`.
+**Fix**: Change Service to `type: LoadBalancer`. This applies to both `sourceIPBy` modes.
 
 ### Name Matching
 
@@ -401,19 +406,18 @@ kubectl get egressservice -n backend
 kubectl get svc -n backend backend-api
 # STATUS: LoadBalancer, EXTERNAL-IP: 203.0.113.20
 
-# Check NAT rules on gateway router
-ovn-nbctl lr-nat-list GR_node1 | grep 203.0.113.20
+# Check reroute policies on the cluster router (priority 101)
+ovn-nbctl lr-policy-list ovn_cluster_router | grep "^ *101"
 
-# Check NAT priority
-ovn-nbctl find NAT type=snat external_ip="203.0.113.20" | grep priority
-# Should show: priority=125
+# Check the node selected for the service carries the egress-service label
+kubectl get nodes -l egress-service.k8s.ovn.org/backend-backend-api=
 ```
 
 **Fix**:
 - Verify EgressService name matches Service name
 - Verify Service type is `LoadBalancer` with assigned external IP
 - Check EgressService status for assigned host
-- Restart ovnkube-node if NAT rules missing
+- Check the ovnkube-node logs on the assigned host if the SNAT is not applied
 
 ---
 
@@ -434,7 +438,7 @@ kubectl get egressservice -n backend backend-api
 kubectl get nodes -l <nodeSelector-label>
 
 # Check controller logs
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-node | grep EgressService
+kubectl logs -n ovn-kubernetes ovnkube-cluster-manager-<pod> | grep -i egressservice
 ```
 
 **Fix**:
@@ -465,7 +469,7 @@ kubectl get svc -A | grep LoadBalancer
 **Fix**:
 - Wait for cloud provider to assign IP
 - If using MetalLB, verify MetalLB configuration and IP pool
-- If IP unavailable, consider `sourceIPBy: Network` instead
+- EgressService is not applied until the Service has an ingress IP (in either mode)
 
 ---
 
@@ -476,14 +480,14 @@ kubectl get svc -A | grep LoadBalancer
 **Debug**:
 
 ```bash
-# Check NAT rules and priorities
-ovn-nbctl lr-nat-list GR_node1
+# Check reroute policies and priorities
+ovn-nbctl lr-policy-list ovn_cluster_router
 
-# EgressService NAT should have priority 125
-# EgressIP NAT should have priority 120
+# EgressService reroute policies have priority 101
+# EgressIP reroute policies have priority 100
 ```
 
-**Expected**: EgressService (priority 125) overrides EgressIP (priority 120) for service backend pods.
+**Expected**: EgressService (priority 101) overrides EgressIP (priority 100) for service backend pods.
 
 ---
 
@@ -523,7 +527,7 @@ spec:
   sourceIPBy: LoadBalancerIP
   nodeSelector:
     matchLabels:
-      failure-domain.beta.kubernetes.io/zone: us-east-1a
+      topology.kubernetes.io/zone: us-east-1a
 
 # Why: Compliance, network topology, reduced latency
 ```
@@ -567,8 +571,6 @@ kubectl get egressservice -A -o custom-columns=\
 | **EgressService creation** | ~1s | Node assignment + NAT programming |
 | **SNAT latency (same-node)** | ~100µs | Gateway router NAT processing |
 | **SNAT latency (cross-node)** | ~2ms | Redirect to assigned node + NAT |
-| **Node failover** | ~30s | Detection + reassignment |
-| **Max EgressServices per namespace** | ~50 | Practical limit |
 
 ---
 
@@ -578,7 +580,7 @@ kubectl get egressservice -A -o custom-columns=\
 |---------|---------------|----------|
 | **Scope** | Service-level (service backends) | Pod-level (label selector) |
 | **Source IP** | Service LoadBalancer IP or node IP | Dedicated egress IP |
-| **Priority** | 125 (higher) | 120 (lower) |
+| **Reroute policy priority** | 101 (higher) | 100 (lower) |
 | **Use Case** | Service identity, external allowlists | Multi-tenancy, pod-level control |
 | **Node assignment** | One node (LoadBalancerIP mode) | Distributed across nodes |
 | **Service integration** | Tight (requires Service) | Independent of Services |
@@ -597,6 +599,7 @@ kubectl get egressservice -A -o custom-columns=\
 
 ## Related Resources
 
+- **Feature Documentation**: [EgressService](../../features/cluster-egress-controls/egress-service.md)
 - **Traffic Flow Documentation**: [EgressService Flow](../../traffic-flows/egress-traffic/egressservice.md)
 - **Controller Documentation**: [EgressService Controller](../../controllers/ovn-controller/egressservice-zone-controller.md)
 - **EgressIP**: [EgressIP API](egressip.md) - Pod-level egress IP (lower priority)
@@ -619,3 +622,5 @@ kubectl get egressservice -A -o custom-columns=\
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial EgressService API reference (Phase 5, Week 21) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

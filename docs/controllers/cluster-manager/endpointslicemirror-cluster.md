@@ -334,13 +334,10 @@ func (c *Controller) syncDefaultEndpointSlice(ctx context.Context, key string) e
 The core logic that resolves pod IPs from the primary UDN network:
 
 ```go
-// Get pod IP from primary UDN network
-func (c *Controller) getPodIP(name, namespace, nadKey string, isIPv6 bool) (string, error) {
+// Get pod IP from primary UDN network. The caller looks the pod up first:
+//   pod, err := c.podLister.Pods(endpoint.TargetRef.Namespace).Get(endpoint.TargetRef.Name)
+func getPodIP(pod *corev1.Pod, nadKey string, isIPv6 bool) (string, error) {
     var podIP string
-    pod, err := c.podLister.Pods(namespace).Get(name)
-    if err != nil {
-        return "", err
-    }
 
     // Host-networked pods use default pod IP
     if pod.Spec.HostNetwork {
@@ -1362,3 +1359,5 @@ kubectl get endpointslice -n tenant-ns
 ---
 
 **Next**: [DNS Name Resolver Controller](dnsnameresolver-cluster.md) (Week 5-6)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

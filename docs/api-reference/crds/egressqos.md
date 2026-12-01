@@ -19,7 +19,7 @@
 - Integration with enterprise QoS infrastructure
 
 **Key Characteristics**:
-- **Namespace-scoped**: One EgressQoS per namespace
+- **Namespace-scoped**: One EgressQoS per namespace; the object must be named `default`
 - **Pod-level**: Uses label selectors to target specific pods
 - **DSCP marking**: Sets IP header DSCP field (0-63)
 - **Destination-aware**: Optional CIDR-based destination matching
@@ -34,10 +34,11 @@
 ```go
 type EgressQoS struct {
     metav1.TypeMeta   `json:",inline"`
+    // metadata.name must be "default"
     metav1.ObjectMeta `json:"metadata,omitempty"`
 
     // Specification of the desired QoS marking
-    Spec EgressQoSSpec `json:"spec"`
+    Spec EgressQoSSpec `json:"spec,omitempty"`
 
     // Observed status (read-only)
     Status EgressQoSStatus `json:"status,omitempty"`
@@ -51,7 +52,7 @@ Defines the QoS rules for the namespace.
 ```go
 type EgressQoSSpec struct {
     // List of egress QoS rules
-    // Required: yes (at least one rule)
+    // Required: yes (the controller accepts at most 1000 rules)
     Egress []EgressQoSRule `json:"egress"`
 }
 ```
@@ -66,7 +67,7 @@ type EgressQoSRule struct {
     // Required: yes
     DSCP int `json:"dscp"`
 
-    // Destination CIDR (optional)
+    // Destination CIDR (optional, format: cidr)
     DstCIDR *string `json:"dstCIDR,omitempty"`
 
     // Pod selector (optional)
@@ -102,12 +103,17 @@ type EgressQoSStatus struct {
 ```
 
 **Status Values**:
-- `"EgressQoS Rules applied"`: Rules successfully programmed
-- `"EgressQoS Rules failed"`: Rule programming failed
+- `"EgressQoS Rules applied"`: Rules successfully programmed in every zone
+- `"EgressQoS Rules not correctly applied"`: Rule programming failed in at least one zone
 
-**Condition Types**:
-- `QoSReady`: QoS rules successfully applied
-- `QoSFailed`: QoS rule application failed
+`status` is aggregated from the conditions by the cluster manager and stays empty until every zone has reported.
+
+**Condition Types**: each zone's ovnkube-controller reports one condition whose type is `Ready-In-Zone-<zone name>`.
+
+| Type | Status | Reason | Message |
+|------|--------|--------|---------|
+| `Ready-In-Zone-<zone>` | `True` | `SetupSucceeded` | `EgressQoS Rules applied` |
+| `Ready-In-Zone-<zone>` | `False` | `SetupFailed` | `EgressQoS Rules not correctly applied: <error>` |
 
 ---
 
@@ -152,7 +158,7 @@ tcpdump -nn -v | grep "tos 0xb8"
 apiVersion: k8s.ovn.org/v1
 kind: EgressQoS
 metadata:
-  name: voip-qos
+  name: default
   namespace: communications
 spec:
   egress:
@@ -184,7 +190,7 @@ tcpdump -i eth0 -nn -v -c 5 src <voip-pod-ip>
 apiVersion: k8s.ovn.org/v1
 kind: EgressQoS
 metadata:
-  name: multi-tier-qos
+  name: default
   namespace: backend
 spec:
   egress:
@@ -230,7 +236,7 @@ spec:
 apiVersion: k8s.ovn.org/v1
 kind: EgressQoS
 metadata:
-  name: destination-qos
+  name: default
   namespace: frontend
 spec:
   egress:
@@ -263,7 +269,7 @@ spec:
 apiVersion: k8s.ovn.org/v1
 kind: EgressQoS
 metadata:
-  name: combined-qos
+  name: default
   namespace: backend
 spec:
   egress:
@@ -303,7 +309,7 @@ spec:
 apiVersion: k8s.ovn.org/v1
 kind: EgressQoS
 metadata:
-  name: namespace-qos
+  name: default
   namespace: priority-apps
 spec:
   egress:
@@ -384,13 +390,15 @@ egress:
 
 ### One EgressQoS Per Namespace
 
+The CRD schema requires `metadata.name` to be `default`, which limits each namespace to a single EgressQoS.
+
 ```bash
-# ✅ Valid: One EgressQoS per namespace
+# ✅ Valid: EgressQoS named "default"
 kubectl apply -f egressqos.yaml -n backend
 
-# ❌ Invalid: Second EgressQoS in same namespace
+# ❌ Invalid: any other metadata.name
 kubectl apply -f egressqos2.yaml -n backend
-# Error: Only one EgressQoS allowed per namespace
+# Error: metadata.name in body should match '^default$'
 ```
 
 ### DstCIDR Format
@@ -433,17 +441,17 @@ kubectl get egressqos -n <namespace> <name> -o yaml
 kubectl get pod -n <namespace> <pod> --show-labels
 
 # Check QoS entries in NBDB
-ovn-nbctl find QoS external_ids:egressqos=<namespace>
+ovn-nbctl find QoS 'external_ids:"k8s.ovn.org/owner-type"=EgressQoS' 'external_ids:"k8s.ovn.org/name"=<namespace>'
 
-# Check port group
-ovn-nbctl find port_group external_ids:egressqos=<namespace>
+# Check the address sets holding the selected pod IPs (one per rule with a podSelector)
+ovn-nbctl find address_set 'external_ids:"k8s.ovn.org/owner-type"=EgressQoS' 'external_ids:"k8s.ovn.org/name"=<namespace>'
 ```
 
 **Fix**:
 - Verify pod labels match `podSelector`
 - Verify destination matches `dstCIDR` (if set)
 - Check QoS entry exists in NBDB
-- Restart ovnkube-node if QoS entry exists but not applied
+- Check the `Ready-In-Zone-<zone>` conditions for a `SetupFailed` reason
 
 ---
 
@@ -501,7 +509,7 @@ tcpdump -i eth0 -nn -v -c 5
 
 ```bash
 # Check controller logs
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-node | grep EgressQoS
+kubectl logs -n ovn-kubernetes ovnkube-node-<id> -c ovnkube-controller | grep EgressQoS
 
 # Check if namespace has pods
 kubectl get pods -n <namespace>
@@ -560,7 +568,7 @@ egress:
 apiVersion: k8s.ovn.org/v1
 kind: EgressQoS
 metadata:
-  name: communications-qos
+  name: default
   namespace: communications
   annotations:
     description: "QoS for VoIP and video conferencing traffic"
@@ -612,13 +620,14 @@ tcpdump -i eth0 -nn -v -c 5 src <pod-ip> | grep "tos"
 |--------|-------|-------|
 | **EgressQoS creation** | ~1s | QoS entry programming in NBDB |
 | **DSCP marking overhead** | ~10µs | QoS table processing per packet |
-| **Max rules per namespace** | ~50 | Practical limit (performance) |
+| **Max rules per namespace** | 1000 | Enforced by the controller; rule N gets OVN QoS priority 1000 - N |
 | **Rule evaluation** | ~5µs | Per rule, first match wins |
 
 ---
 
 ## Related Resources
 
+- **Feature Documentation**: [EgressQoS](../../features/cluster-egress-controls/egress-qos.md)
 - **Traffic Flow Documentation**: EgressQoS flow (documentation pending)
 - **Controller Documentation**: EgressQoS controller (documentation pending)
 - **EgressIP**: [EgressIP API](egressip.md) - Source IP assignment (preserves DSCP)
@@ -641,3 +650,5 @@ tcpdump -i eth0 -nn -v -c 5 src <pod-ip> | grep "tos"
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-20 | API Documentation Team | Initial EgressQoS API reference (Phase 5, Week 21) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

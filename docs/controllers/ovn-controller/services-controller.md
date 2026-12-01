@@ -33,12 +33,12 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 **API Version**: N/A (watches core Kubernetes Service and EndpointSlice resources)
 
 **Source Files**:
-- Primary: `go-controller/pkg/ovn/controller/services/services_controller.go:1-800`
-- Load Balancer Operations: `go-controller/pkg/ovn/controller/services/loadbalancer.go:1-600`
-- Configuration Building: `go-controller/pkg/ovn/controller/services/lb_config.go:1-800`
-- Node Tracking: `go-controller/pkg/ovn/controller/services/node_tracker.go:1-400`
-- Repair Controller: `go-controller/pkg/ovn/controller/services/repair.go:1-300`
-- Template Variables: `go-controller/pkg/ovn/controller/services/svc_template_var.go:1-200`
+- Primary: `go-controller/pkg/ovn/controller/services/services_controller.go`
+- Load Balancer Operations: `go-controller/pkg/ovn/controller/services/loadbalancer.go`
+- Configuration Building: `go-controller/pkg/ovn/controller/services/lb_config.go`
+- Node Tracking: `go-controller/pkg/ovn/controller/services/node_info.go` (`nodeInfo`, `nodeInfoForNetwork`) and the node event handlers in `services_controller.go` (`onNodeAdd`, `onNodeUpdate`, `onNodeDelete`)
+- Repair Controller: `go-controller/pkg/ovn/controller/services/repair.go`
+- Template Variables: `go-controller/pkg/ovn/controller/services/svc_template_var.go`
 - Tests: `go-controller/pkg/ovn/controller/services/*_test.go`
 
 **Metrics Endpoint**: :9108/metrics
@@ -54,7 +54,7 @@ graph TB
     subgraph Controller["Services Controller"]
         direction TB
         Main[Main Controller]
-        NodeTracker[Node Tracker]
+        NodeTracker[Node Event Handlers]
         ConfigBuilder[LB Config Builder]
         LBReconciler[LB Reconciler]
         Repair[Repair Controller]
@@ -101,10 +101,10 @@ Resources monitored by this controller:
     - Default network: Only EndpointSlices created by Kubernetes (not mirrored)
     - UDN: Only mirrored EndpointSlices for this network
 
-- **Nodes** (via Node Tracker)
+- **Nodes**
   - Purpose: Track node switches and gateway routers for Load_Balancer attachment
   - Events: Add, Update, Delete
-  - Handler: Node Tracker triggers full service reconciliation on topology changes
+  - Handler: `onNodeAdd` / `onNodeUpdate` / `onNodeDelete`. For every registered network they rebuild the per-network `nodeInfo` map and enqueue all services of that network when the node information changed
 
 ### Manages
 
@@ -125,7 +125,7 @@ Resources created/updated by this controller:
 
   - **Chassis_Template_Var** (if templates enabled):
     - Per-chassis template variables mapping to node IPs
-    - Variables: `^node_ipv4_<chassis-id>`, `^node_ipv6_<chassis-id>`
+    - Variables: `NODEIP_IPv4_<n>`, `NODEIP_IPv6_<n>` (one per host address, stored in the row of the local chassis)
     - Used for NodePort backends pointing to node IPs
 
 - **Kubernetes Resources**: None (read-only controller)
@@ -150,11 +150,11 @@ Resources created/updated by this controller:
 
 **Startup Sequence** (`Run`):
 
-1. **Node Tracker Start**:
+1. **Node Handler Start**:
    ```
-   - Register event handlers for Node changes
-   - Build initial node topology map (switches, gateway routers, chassis IDs)
-   - Wait for node tracker cache sync
+   - Register event handlers for Node changes (onNodeAdd/onNodeUpdate/onNodeDelete)
+   - Build initial per-network node info map (switches, gateway routers, chassis IDs)
+   - Wait for the node handler to sync
    ```
 
 2. **Service and EndpointSlice Handlers**:
@@ -164,7 +164,7 @@ Resources created/updated by this controller:
    - Wait for informer cache sync
    ```
 
-3. **Repair Controller** (runs once on startup):
+3. **Repair Controller** (`repair.runBeforeSync`, runs once on startup when `runRepair` is set):
    ```
    - List all existing Load_Balancers in NBDB
    - Find stale Load_Balancers (no corresponding Service in cache)
@@ -179,12 +179,20 @@ Resources created/updated by this controller:
    - Used for short-circuit if service config hasn't changed
    ```
 
-5. **Worker Start**:
+5. **Initial Enqueue**:
    ```
-   - Start N worker goroutines (default: 4)
+   - Mark startup as done
+   - Enqueue all services of every registered network
+   ```
+
+6. **Worker Start**:
+   ```
+   - Start N worker goroutines (the default network controller passes 5)
    - Each worker processes services from work queue
    - Workers run concurrently but serialize per-service
    ```
+
+**Additional networks**: `Run` only bootstraps the default network. Primary user-defined network controllers share the same `Controller` instance and add their network with `RegisterNetwork(netInfo, NetworkOptions{...})`, which creates a per-network `networkState` (node info, `alreadyApplied` cache, repair bookkeeping), optionally runs the repair for that network, and enqueues its services. Work queue keys are scoped as `<network>|<namespace>/<name>`. `DeregisterNetwork` removes the network state.
 
 ### Service Reconciliation Algorithm
 
@@ -243,18 +251,20 @@ Resources created/updated by this controller:
    - Convert abstract configs to concrete Load_Balancer objects:
 
      a. Cluster LBs:
-        - Name: "Service_<namespace>/<name>_cluster_<protocol>"
+        - Name: "Service_<namespace>/<name>_<protocol>_cluster"
         - VIPs: {"<clusterIP>:<port>": "<endpoints>"}
         - Attached to: cluster Load_Balancer_Group (all switches/routers)
 
      b. Template LBs (if Chassis_Template_Var supported):
-        - Name: "Service_<namespace>/<name>_template_<protocol>_<family>"
-        - VIPs: {"^node_ipv4_$^:30000": "<endpoints>"} (uses template vars)
+        - Name: "Service_<namespace>/<name>_<protocol>_node_switch_template_<family>"
+                and "Service_<namespace>/<name>_<protocol>_node_router_template_<family>"
+        - VIPs: {"^NODEIP_IPv4_0:30000": "<endpoints>"} (uses template vars)
         - Templates: Map chassis IDs to node IPs
-        - Attached to: cluster Load_Balancer_Group
+        - Attached to: cluster switch / cluster router Load_Balancer_Group
 
      c. Per-Node LBs:
-        - Name: "Service_<namespace>/<name>_node_<node>_<protocol>"
+        - Name: "Service_<namespace>/<name>_<protocol>_node_router_<node>" (also node_switch_<node>,
+                node_router+switch_<node>, node_local_router_<node>)
         - VIPs: {"<nodeIP>:<nodePort>": "<local-endpoints>"}
         - Attached to: specific node gateway router
    ```
@@ -287,68 +297,74 @@ Resources created/updated by this controller:
 
 ### Node Tracker Algorithm
 
-**Purpose**: Tracks node topology changes and triggers service reconciliation
+**Purpose**: Tracks node topology changes and triggers service reconciliation. There is no separate node tracker object: the services `Controller` registers its own node event handlers and keeps the result per network in `networkState.nodeInfosByName`.
 
-**Node Add/Update** (`RequestFullSync`):
+**Node Add/Update** (`onNodeAdd` / `onNodeUpdate` → `updateNodeForNetwork`, once per registered network):
 
-1. **Topology Discovery**:
+1. **Change Filtering** (updates only):
    ```
-   - Extract node information:
-     - Node switch name (e.g., "worker-1")
-     - Gateway router name (e.g., "GR_worker-1")
-     - Chassis ID (from SBDB)
-     - Node IPs (for NodePort backends)
-   ```
-
-2. **Template Variable Update**:
-   ```
-   - Update Chassis_Template_Var for this node:
-     - ^node_ipv4_<chassis>: <node-ipv4>
-     - ^node_ipv6_<chassis>: <node-ipv6>
-   - Used by template Load_Balancers for dynamic backends
+   - Ignore the update unless one of these changed:
+     - the node subnet annotation (for the network)
+     - the L3 gateway annotation
+     - the host CIDRs annotation
+     - the "no host subnet" state
    ```
 
-3. **Node Info Caching**:
+2. **Topology Discovery** (`nodeInfoForNetwork`):
    ```
-   - Update controller's nodeInfos array
+   - Extract node information from the Node object and its annotations:
+     - Node switch name (network scoped)
+     - Gateway router name (network scoped, empty if the gateway is disabled)
+     - Chassis ID (from the L3 gateway annotation)
+     - L3 gateway addresses, host addresses, pod subnets, management IPs
+   - A node without a valid host subnet for the network is removed instead
+   ```
+
+3. **Node Info Caching** (`syncNodeInfoMapForNetwork`):
+   ```
+   - If the node info is unchanged, stop here
+   - Replace the network's nodeInfosByName map
    - Cached for use in LB config building
    ```
 
-4. **Full Service Reconciliation**:
+4. **Template Variable Update** (only when templates are in use for the network):
    ```
-   - Enqueue ALL services for reconciliation
+   - Recompute the node IP templates for the local node's chassis
+     (NODEIP_IPv4_<n> / NODEIP_IPv6_<n>, one per host address)
+   - Create or update the Chassis_Template_Var rows in NBDB
+   - Used by template Load_Balancers for NodePort VIPs
+   ```
+
+5. **Full Service Reconciliation**:
+   ```
+   - Enqueue ALL services of the network for reconciliation
    - Necessary because:
      - New node may affect per-node LBs
-     - Template variables changed (NodePort targets)
-     - Load_Balancer_Group membership changed
+     - Template variables changed (NodePort VIPs)
    ```
 
-**Node Delete**:
+**Node Delete** (`onNodeDelete` → `removeNodeForNetwork`):
 
-1. **Template Variable Deletion**:
+1. **Node Info Removal**:
    ```
-   - Delete Chassis_Template_Var for this node
-   ```
-
-2. **Node Info Removal**:
-   ```
-   - Remove node from nodeInfos cache
+   - Remove node from the network's nodeInfosByName map
    ```
 
-3. **Full Service Reconciliation**:
+2. **Full Service Reconciliation**:
    ```
-   - Enqueue ALL services for reconciliation
-   - Per-node LBs attached to this node will be deleted
-   - Template LBs will no longer include this node's IPs
+   - Enqueue ALL services of the network for reconciliation
+   - Per-node LBs for this node are no longer part of the desired state
    ```
+
+`RequestFullSync` does the same resync for the default network on demand: it refreshes the local node info and node IP templates and enqueues all services.
 
 ### State Machine
 
 ```mermaid
 stateDiagram-v2
     [*] --> Uninitialized: Controller Start
-    Uninitialized --> WaitingForNodeTracker: Start Node Tracker
-    WaitingForNodeTracker --> WaitingForInformers: Node Tracker Synced
+    Uninitialized --> WaitingForNodeTracker: Register Node Handlers
+    WaitingForNodeTracker --> WaitingForInformers: Node Handler Synced
     WaitingForInformers --> RunningRepair: Informers Synced
     RunningRepair --> CachingExisting: Repair Complete
     CachingExisting --> Active: Cache Initialized
@@ -364,13 +380,13 @@ stateDiagram-v2
 
 ### Concurrency & Synchronization
 
-- **Locking Strategy**: Multiple locks for different data structures
-  - **nodeInfoRWLock**: Protects `nodeInfos`, `nodeIPv4Templates`, `nodeIPv6Templates`
+- **Locking Strategy**: Multiple locks for different data structures, held per network in `networkState`
+  - **nodeInfoRWLock**: Protects `nodeInfosByName`, `nodeInfo`, `nodeIPv4Templates`, `nodeIPv6Templates`
   - **alreadyAppliedRWLock**: Protects `alreadyApplied` cache
   - **Lock order**: If both needed, always take `nodeInfoRWLock` first, then `alreadyAppliedRWLock`
   - **Work queue**: Rate-limiting queue with deduplication (per-service serialization)
 
-- **Concurrency Level**: 4 worker goroutines (configurable)
+- **Concurrency Level**: 5 worker goroutines (the `workers` argument of `Run`)
   - Each worker processes services from shared queue
   - Workers do NOT process same service concurrently (queue guarantees)
   - Safe to modify `alreadyApplied[key]` without lock across workers (key uniquely hashed to one worker)
@@ -382,20 +398,19 @@ stateDiagram-v2
 
 **Example**:
 ```go
-// Lock order example
-c.nodeInfoRWLock.RLock()
-defer c.nodeInfoRWLock.RUnlock()
+// Lock order example (state is the *networkState of the service's network)
+state.nodeInfoRWLock.RLock()
+defer state.nodeInfoRWLock.RUnlock()
 
-// ... use nodeInfos ...
+// ... use state.nodeInfosByName ...
 
-c.alreadyAppliedRWLock.RLock()
-existingLBs := c.alreadyApplied[key]
-c.alreadyAppliedRWLock.RUnlock()
+state.alreadyAppliedRWLock.RLock()
+existingLBs := state.alreadyApplied[key]
+state.alreadyAppliedRWLock.RUnlock()
 
-// Safe to modify alreadyApplied[key] without lock (per-service worker)
-c.alreadyAppliedRWLock.Lock()
-c.alreadyApplied[key] = newLBs
-c.alreadyAppliedRWLock.Unlock()
+state.alreadyAppliedRWLock.Lock()
+state.alreadyApplied[key] = newLBs
+state.alreadyAppliedRWLock.Unlock()
 ```
 
 ### Error Handling
@@ -421,19 +436,26 @@ c.alreadyAppliedRWLock.Unlock()
 ```go
 // Retry handling
 func (c *Controller) handleErr(err error, key string) {
+    // key is "<network>|<namespace>/<name>"
+    networkName, serviceKey := parseScopedServiceQueueKey(key)
+    // ...
     if err == nil {
+        // ... (ends the config duration recording)
         c.queue.Forget(key)
         return
     }
 
+    metrics.MetricRequeueServiceCount.Inc()
+
     if c.queue.NumRequeues(key) < maxRetries {
-        klog.V(2).Infof("Error syncing service %s, retrying: %v", key, err)
+        klog.V(2).InfoS("Error syncing service, retrying", "service", klog.KRef(ns, name), "err", err)
         c.queue.AddRateLimited(key) // Exponential backoff
         return
     }
 
-    klog.Warningf("Dropping service %s out of queue: %v", key, err)
+    klog.Warningf("Dropping service %q out of the queue for network=%s: %v", serviceKey, networkName, err)
     c.queue.Forget(key)
+    utilruntime.HandleError(err)
 }
 ```
 
@@ -457,7 +479,7 @@ Service: default/nginx (ClusterIP: 10.96.100.10, Port: 80)
 Endpoints: 10.244.0.5:8080 (node1), 10.244.1.10:8080 (node2)
 
 Load_Balancer:
-  Name: Service_default/nginx_cluster_tcp
+  Name: Service_default/nginx_TCP_cluster
   VIPs: {"10.96.100.10:80": "10.244.0.5:8080,10.244.1.10:8080"}
   Protocol: TCP
   External_IDs: {"k8s.ovn.org/owner": "default/nginx", "k8s.ovn.org/kind": "Service"}
@@ -470,7 +492,7 @@ Load_Balancer:
 
 **Characteristics**:
 - Uses Chassis_Template_Var for dynamic VIP resolution
-- VIP: Template variable referencing node IP (e.g., `^node_ipv4_$^:30000`)
+- VIP: Template variable referencing node IP (e.g., `^NODEIP_IPv4_0:30000`)
 - Backends: All ready pod endpoints
 - Created for: NodePort services when templates supported
 
@@ -478,16 +500,16 @@ Load_Balancer:
 ```
 Service: default/nginx (NodePort: 30000)
 Chassis_Template_Var:
-  - ^node_ipv4_chassis1: 192.168.1.10
-  - ^node_ipv4_chassis2: 192.168.1.20
+  - chassis1: {NODEIP_IPv4_0: 192.168.1.10}
+  - chassis2: {NODEIP_IPv4_0: 192.168.1.20}
 
 Load_Balancer:
-  Name: Service_default/nginx_template_tcp_ipv4
-  VIPs: {"^node_ipv4_$^:30000": "10.244.0.5:8080,10.244.1.10:8080"}
+  Name: Service_default/nginx_TCP_node_router_template_IPv4
+  VIPs: {"^NODEIP_IPv4_0:30000": "10.244.0.5:8080,10.244.1.10:8080"}
   Protocol: TCP
   Options: {"template": "true", "address_family": "ipv4"}
   External_IDs: {"k8s.ovn.org/owner": "default/nginx"}
-  Attached to: cluster_lb_group
+  Attached to: cluster router Load_Balancer_Group
 
 Effective VIPs per chassis:
   - On chassis1: 192.168.1.10:30000 → 10.244.0.5:8080,10.244.1.10:8080
@@ -513,7 +535,7 @@ Node: worker-1 (IP: 192.168.1.10)
 Local Endpoints: 10.244.0.5:8080, 10.244.0.6:8080
 
 Load_Balancer:
-  Name: Service_default/nginx_node_worker-1_tcp
+  Name: Service_default/nginx_TCP_node_router_worker-1
   VIPs: {"192.168.1.10:30000": "10.244.0.5:8080,10.244.0.6:8080"}
   Protocol: TCP
   Options: {"skip_snat": "true"} // Preserve source IP
@@ -609,55 +631,30 @@ Load_Balancer Options: {"event": "true"}
 **Key Test Scenarios**:
 
 1. **Service Creation with ClusterIP**
-   - File: `services_controller_test.go:100-250`
+   - File: `services_controller_test.go` (`TestSyncServices`)
    - Description: Validates cluster-wide Load_Balancer creation for ClusterIP service
 
 2. **Service with NodePort**
-   - File: `services_controller_test.go:300-450`
+   - File: `services_controller_test.go` (`TestSyncServices`), `lb_config_test.go` (`Test_buildPerNodeLBs`, `Test_buildTemplateLBs_multipleTargetPorts`)
    - Description: Tests template or per-node Load_Balancer creation for NodePort
 
-3. **EndpointSlice Update**
-   - File: `services_controller_test.go:500-650`
-   - Description: Validates Load_Balancer VIP update when endpoints change
+3. **Endpoint Selection**
+   - File: `lb_config_test.go` (`Test_getEndpointsForService`)
+   - Description: Validates which endpoints become Load_Balancer backends
 
-4. **Service Deletion**
-   - File: `services_controller_test.go:700-850`
-   - Description: Tests Load_Balancer deletion and cleanup
+4. **Load_Balancer Reconciliation and Session Affinity**
+   - File: `loadbalancer_test.go` (`TestEnsureStaleLBs`, `TestEnsureLBs`)
+   - Description: Tests Load_Balancer creation and stale cleanup, including session affinity options
 
-5. **Session Affinity**
-   - File: `lb_config_test.go:100-200`
-   - Description: Validates session affinity option setting
+5. **LB Config Building**
+   - File: `lb_config_test.go` (`Test_buildServiceLBConfigs`, `Test_buildClusterLBs`)
+   - Description: Validates the per-service configuration
 
-**Example Test**:
-```go
-Describe("Services Controller", func() {
-    Context("when service with ClusterIP is created", func() {
-        It("should create cluster-wide Load_Balancer", func() {
-            svc := &corev1.Service{
-                ObjectMeta: metav1.ObjectMeta{
-                    Name: "nginx",
-                    Namespace: "default",
-                },
-                Spec: corev1.ServiceSpec{
-                    ClusterIP: "10.96.100.10",
-                    Ports: []corev1.ServicePort{{Port: 80, Protocol: corev1.ProtocolTCP}},
-                },
-            }
+6. **Multi-Network Registration**
+   - File: `services_controller_test.go` (`TestSharedServiceControllerNetworkRegistration`, `TestNodeChangedPredicates`)
+   - Description: Validates registering networks with the shared controller and the node change filters
 
-            err := controller.syncService("default/nginx")
-            Expect(err).NotTo(HaveOccurred())
-
-            // Verify Load_Balancer created
-            lbs, err := libovsdbops.FindLoadBalancersWithPredicate(nbClient, func(lb *nbdb.LoadBalancer) bool {
-                return lb.ExternalIDs[types.LoadBalancerOwnerExternalID] == "default/nginx"
-            })
-            Expect(err).NotTo(HaveOccurred())
-            Expect(lbs).To(HaveLen(1))
-            Expect(lbs[0].Vips).To(HaveKey("10.96.100.10:80"))
-        })
-    })
-})
-```
+**Test Structure**: The controller tests are table-driven Go tests rather than Ginkgo specs. `TestSyncServices` in `services_controller_test.go` defines cases such as "create service from Single Stack Service without endpoints", "transition to endpoints, create nodeport" and "deleting a node should not leave stale load balancers". Each case seeds a libovsdb test harness with initial NBDB data, creates the Service and EndpointSlice objects, calls `syncService` and compares the resulting NBDB contents (Load_Balancers, switches, routers, groups and template variables) with the expected state.
 
 ### Integration Tests
 
@@ -719,7 +716,7 @@ spec:
 **Expected Behavior**:
 - Controller creates cluster-wide Load_Balancer:
   ```
-  Name: Service_default/nginx_cluster_tcp
+  Name: Service_default/nginx_TCP_cluster
   VIPs: {"10.96.100.10:80": "<pod-endpoints>"}
   Attached to: cluster_lb_group
   ```
@@ -752,7 +749,7 @@ spec:
   1. Cluster-wide LB for ClusterIP
   2. Per-node LBs (one per node with nginx pods):
      ```
-     Name: Service_default/nginx_node_worker-1_tcp
+     Name: Service_default/nginx_TCP_node_router_worker-1
      VIPs: {"192.168.1.10:30000": "<local-pod-endpoints>"}
      Options: {"skip_snat": "true"}
      Attached to: GR_worker-1
@@ -1108,7 +1105,7 @@ level=info msg="Built service default/nginx LB cluster-wide configs: [{ClusterIP
 level=info msg="Finished syncing service nginx on namespace default for network=default: 150ms"
 
 # Load_Balancer creation
-level=debug msg="Creating Load_Balancer Service_default/nginx_cluster_tcp"
+level=debug msg="Creating Load_Balancer Service_default/nginx_TCP_cluster"
 level=debug msg="Attaching Load_Balancer to cluster_lb_group"
 
 # EndpointSlice update
@@ -1211,7 +1208,7 @@ kubectl get events --field-selector involvedObject.kind=Service,involvedObject.n
 ```go
 // Create cluster-wide Load_Balancer for service
 lb := &nbdb.LoadBalancer{
-    Name: "Service_default/nginx_cluster_tcp",
+    Name: "Service_default/nginx_TCP_cluster",
     Protocol: &nbdb.LoadBalancerProtocolTCP,
     Vips: map[string]string{
         "10.96.100.10:80": "10.244.0.5:8080,10.244.1.10:8080",
@@ -1276,3 +1273,5 @@ _, err = libovsdbops.TransactAndCheck(nbClient, ops)
 ---
 
 **Feedback**: [ovn-kubernetes/issues](https://github.com/ovn-org/ovn-kubernetes/issues)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

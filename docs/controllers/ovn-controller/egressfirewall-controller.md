@@ -43,20 +43,18 @@ The **Egress Firewall Controller** implements egress traffic filtering for **ent
 - Allow/Deny rules with priority ordering (first match wins)
 - DNS-based rules with automatic IP resolution
 - Port/protocol filtering (TCP, UDP, SCTP)
-- Cluster subnet exclusion (internal traffic always allowed)
+- Cluster subnet exclusion (pod-network destinations are never matched)
 - ACL logging via namespace annotations
 - Singleton policy per namespace (named `default`)
 
 **Relationship to Other Policy Types**:
-```
-Egress Traffic Evaluation Order:
-1. AdminNetworkPolicy Egress Rules (priority 30000-20100)
-2. NetworkPolicy Egress Rules (priority 1001)
-3. Egress Firewall Rules (priority 10000-2000)  ← This controller
-4. BaselineAdminNetworkPolicy Egress Rules (priority 20000)
-```
 
-Egress Firewall rules have **lower priority** than ANP/NetworkPolicy egress rules.
+Egress firewall ACLs are created with direction `to-lport` in the default ACL tier
+(`types.DefaultACLTier`, tier 2), with priorities 10000 down to 2000. NetworkPolicy,
+AdminNetworkPolicy and BaselineAdminNetworkPolicy *egress* rules are `from-lport` ACLs,
+so they are evaluated in a different stage of the logical switch pipeline than the
+egress firewall. The egress firewall therefore does not override, and is not overridden
+by, those policies: a packet leaving a pod has to be allowed by both.
 
 **Key Differences from NetworkPolicy**:
 - **Scope**: Entire namespace (not pod-specific)
@@ -70,8 +68,11 @@ Egress Firewall rules have **lower priority** than ANP/NetworkPolicy egress rule
 **Pod**: `ovnkube-node` (DaemonSet)
 **Container**: `ovnkube-controller` (shared with other zone controllers)
 **Replicas**: 1 per node (zone-scoped)
-**Metrics Port**: 9108
+**Started by**: the default network controller, only when `--enable-egress-firewall` is set
 **Leader Election**: No (zone-local reconciliation)
+
+A single `EFController` instance serves the cluster default network and all primary
+user-defined networks of the zone.
 
 ### API Versions
 
@@ -84,20 +85,23 @@ Egress Firewall rules have **lower priority** than ANP/NetworkPolicy egress rule
 **Primary Files**:
 ```
 go-controller/pkg/ovn/controller/egressfirewall/
-├── egressfirewall.go                  # Main controller logic, reconciliation
-└── egressfirewall_sync_test.go        # Integration tests
+├── egressfirewall.go                  # Controller, reconciliation, ACL generation
+├── egress_firewall_test.go            # Match generation and destination validation tests
+└── egressfirewall_sync_test.go        # sync() tests against a fake NBDB
 
 go-controller/pkg/crd/egressfirewall/v1/
 └── types.go                           # CRD types
 
 go-controller/pkg/ovn/dns_name_resolver/
-└── dns_name_resolver.go               # DNS resolution for DNS-based rules
+├── dns_name_resolver.go               # DNSNameResolver interface
+├── dns.go                             # EgressDNS: in-process DNS lookups
+├── external_dns.go                    # ExternalEgressDNS: driven by DNSNameResolver objects
+└── external_dns_tracker.go            # DNS name -> address set bookkeeping for ExternalEgressDNS
 
 go-controller/pkg/util/
-└── egressfirewall.go                  # Validation utilities
+├── egressfirewall.go                  # DNS destination validation utilities
+└── dns.go                             # DNS lookup and TTL tracking used by EgressDNS
 ```
-
-**Lines of Code**: ~1500 lines across 4 files
 
 ---
 
@@ -115,12 +119,14 @@ graph TB
     end
 
     subgraph "ovnkube-controller (per-node)"
+        NSH[Default network controller<br/>namespace handler]
+        NADCTRL[NAD controller<br/>network manager]
         subgraph "Egress Firewall Controller"
             EFC[EF Controller]
             NODEC[Node Controller]
             NADC[NAD Reconciler]
-            CACHE[Namespace Cache<br/>hasNodeSelector, pgName, subnetsKey]
-            DNS[DNSNameResolver]
+            CACHE[Namespace Cache<br/>pgName, hasNodeSelector, subnets,<br/>efResourceVersion, logHash]
+            DNS[DNSNameResolver<br/>EgressDNS or ExternalEgressDNS]
         end
     end
 
@@ -132,11 +138,14 @@ graph TB
 
     EF -->|Watch| EFC
     NODE -->|Watch| NODEC
-    NAD -->|Trigger Reconcile| NADC
-    NS -->|ACL Logging Annotation| EFC
+    NAD --> NADCTRL
+    NADCTRL -->|Queue NAD key| NADC
+    NS --> NSH
+    NSH -->|ACL logging annotation changed<br/>→ Reconcile| EFC
+    NADC -->|Primary network change<br/>→ Reconcile namespace/default| EFC
 
     EFC -->|Update| CACHE
-    EFC -->|Resolve DNS| DNS
+    EFC -->|Add / Delete DNS name| DNS
     DNS -->|Create/Update| AS
 
     NODEC -->|Node label/IP change<br/>→ Reconcile EFs with node selectors| EFC
@@ -148,26 +157,23 @@ graph TB
 
 ### Watches
 
-The controller uses **three watch types**:
-
-#### Static Watches
+The controller is built from two informer-backed controllers and one reconciler that
+has no informer of its own:
 
 | Resource | Trigger Event | Action Taken |
 |----------|---------------|--------------|
-| `EgressFirewall` | Add/Update/Delete | Create/update/delete egress firewall ACLs |
-| `Namespace` | Update (annotations) | Update ACL logging levels for egress firewall |
+| `EgressFirewall` | Add/Update/Delete | `sync`: create/update/delete egress firewall ACLs |
+| `Node` | Add/Update/Delete | `updateEgressFirewallForNode`: requeue every cached EgressFirewall that has a node selector rule |
+| `NetworkAttachmentDefinition` | Keys queued by the NAD controller (`RegisterNADReconciler`) | `syncNAD`: requeue `<namespace>/default`, unless the NAD is known to be a non-primary network |
 
-#### Dynamic Watches
-
-| Resource | Trigger Event | Action Taken | Lifecycle |
-|----------|---------------|--------------|-----------|
-| `Node` | Update (labels, host CIDRs) | Re-evaluate rules with node selectors | Persistent |
-| `NetworkAttachmentDefinition` | Add/Update/Delete | Reconcile EgressFirewall for namespace | Via NAD reconciler |
+The controller does not watch `Namespace` objects. It reads the namespace through a
+lister, and the default network controller's namespace update handler calls
+`EFController.Reconcile` for the namespace's EgressFirewalls when the
+`k8s.ovn.org/acl-logging` annotation changes.
 
 **Update Filters**:
-- **EgressFirewall**: Only `spec` changes trigger reconciliation (not metadata changes)
+- **EgressFirewall**: Only `spec` changes trigger reconciliation (not metadata or status changes)
 - **Node**: Only label changes or `k8s.ovn.org/host-cidrs` annotation changes
-- **Namespace**: ACL logging annotation changes (`k8s.ovn.org/acl-logging`)
 
 ### Manages
 
@@ -175,27 +181,46 @@ The controller uses **three watch types**:
 
 | NBDB Object | Purpose | Naming | Lifecycle |
 |-------------|---------|--------|-----------|
-| `ACL` | Egress filtering rules | `<namespace>_<rule-index>` | Per EgressFirewall rule |
-| `Address_Set` (for DNS rules) | IP addresses resolved from DNS names | `egress-firewall.<namespace>.<dns-fqdn>.<hash>` | Per DNS-based rule |
-| `Port_Group` (namespace) | Groups all LSPs in namespace | `<network>_<namespace>` | Per namespace (created by namespace controller) |
+| `ACL` | Egress filtering rules | `name` = `EF:<namespace>:<rule-index>` (truncated to 63 characters) | Created per EgressFirewall rule by this controller |
+| `Address_Set` (for DNS rules) | IP addresses resolved from a DNS name | Hashed name (`a<number>`); one per DNS name and IP family, shared by all namespaces using that name | Created by the DNS name resolver, removed when no ACL references it |
+| `Port_Group` (namespace) | Groups all LSPs in namespace | Hashed name (`a<number>`) derived from `<network>-network-controller:Namespace:<namespace>` | Not managed here: created by the namespace handling of the network controller, the EF controller only adds/removes ACL references |
+
+ACL `external_ids`:
+
+| Key | Value |
+|-----|-------|
+| `k8s.ovn.org/owner-controller` | `default-network-controller` (also for namespaces served by a UDN, for legacy reasons) |
+| `k8s.ovn.org/owner-type` | `EgressFirewall` |
+| `k8s.ovn.org/name` | namespace name |
+| `rule-index` | index of the rule in `spec.egress` |
+| `k8s.ovn.org/id` | `default-network-controller:EgressFirewall:<namespace>:<rule-index>` |
+
+DNS address sets use owner type `EgressFirewallDNS`, `k8s.ovn.org/name` set to the DNS
+name and an `ip-family` key.
 
 **Kubernetes Status Updates**:
-- `EgressFirewall.status.status`: `"EgressFirewall Rules applied"` or error message
-- `EgressFirewall.status.messages`: List of error/warning messages
+- `EgressFirewall.status.messages`: the controller server-side-applies one message per zone,
+  `<zone>: EgressFirewall Rules applied` or `<zone>: EgressFirewall Rules not correctly applied: <error>`,
+  using the zone name as field manager.
+- `EgressFirewall.status.status`: not written by this controller. The cluster manager's
+  status manager aggregates the per-zone messages into this field.
 
 ### Dependencies
 
 **Upstream Dependencies**:
-1. **Default Network Controller** (Tier 2): Creates namespace Port_Groups that ACLs attach to
-2. **DNSNameResolver** (Tier 2): Resolves DNS names to IP addresses for DNS-based rules
-3. **Cluster Manager** (Tier 1): DNSNameResolver Controller creates DNSNameResolver CRDs
+1. **Network controllers** (default and primary UDN): create the namespace Port_Groups that ACLs attach to
+2. **Network manager**: resolves the active (primary) network of a namespace and feeds NAD events
+3. **DNS name resolver** (`dnsnameresolver.DNSNameResolver`): owns the address sets for DNS-based rules
+4. **Cluster Manager** (only with `--enable-dns-name-resolver`): its DNSNameResolver controller creates
+   `DNSNameResolver` objects for the DNS names used in EgressFirewalls
 
 **Downstream Dependencies**:
 - None (terminal controller for egress filtering)
 
 **External Dependencies**:
 - **OVN Northbound Database**: Local zone NBDB for ACL/Address_Set operations
-- **DNS Server**: For resolving DNS names in rules
+- **DNS Server**: the nameservers in `/etc/resolv.conf` of the ovnkube-controller container, when
+  `--enable-dns-name-resolver` is not set
 
 ---
 
@@ -204,120 +229,112 @@ The controller uses **three watch types**:
 ### Main Reconciliation Algorithm
 
 The controller uses a **singleton pattern**: only one EgressFirewall named `default` can exist per namespace.
+The work queue key is `<namespace>/<name>` and all work is serialized per namespace through the cache lock.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> EFSync: EgressFirewall event
+    [*] --> EFSync: EgressFirewall / NAD / node / namespace-logging trigger
 
-    EFSync --> LoadFromAPI: Get EgressFirewall "default"
-    LoadFromAPI --> CheckNetwork: EF exists
-    LoadFromAPI --> Delete: EF not found
+    EFSync --> LoadFromLister: Get EgressFirewall
+    LoadFromLister --> GetActiveNetwork: EF exists
+    LoadFromLister --> CompareCache: EF not found (desired entry = nil)
 
-    CheckNetwork --> GetActiveNetwork: Determine primary network
-    GetActiveNetwork --> ValidateRules: Network ready
-    GetActiveNetwork --> SkipSync: Network not ready (UDN processing)
-    GetActiveNetwork --> ErrorStatus: Invalid network config
+    GetActiveNetwork --> BuildEntry: Active network resolved
+    GetActiveNetwork --> CompareCache: No active network (desired entry = nil, no status update)
+    GetActiveNetwork --> CompareCache: Error (desired entry = nil, error reported in status)
 
-    ValidateRules --> BuildRules: Parse egress rules
-    BuildRules --> ResolveDestinations: For each rule
+    BuildEntry --> CompareCache: pgName, subnets, resourceVersion, logHash
 
-    ResolveDestinations --> ResolveCIDR: Destination = CIDR
-    ResolveDestinations --> ResolveDNS: Destination = DNS name
-    ResolveDestinations --> ResolveNodeSelector: Destination = Node selector
+    CompareCache --> Done: Entries equal and no node selector rules
+    CompareCache --> Delete: Desired entry is nil
+    CompareCache --> BuildRules: Otherwise
 
-    ResolveCIDR --> CheckClusterSubnet: Parse CIDR, check for cluster subnet intersection
-    CheckClusterSubnet --> CreateMatchTarget: Store CIDR + intersection info
+    BuildRules --> ResolveDestinations: For each rule (validate, max rule count)
+    ResolveDestinations --> BuildACL: CIDR + cluster subnet intersection
+    ResolveDestinations --> BuildACL: DNS name → address set from DNSNameResolver.Add()
+    ResolveDestinations --> BuildACL: Node selector → host addresses of matching nodes
 
-    ResolveDNS --> DNSResolver: Call DNSNameResolver.Add()
-    DNSResolver --> CreateAddressSet: Create/update Address_Set with resolved IPs
-    CreateAddressSet --> CreateMatchTarget
-
-    ResolveNodeSelector --> ListNodes: List nodes matching selector
-    ListNodes --> GetNodeIPs: Extract host addresses
-    GetNodeIPs --> CreateMatchTarget: One match target per node IP
-
-    CreateMatchTarget --> BuildACL: Generate ACL match
-    BuildACL --> SetPriority: Priority = 10000 - rule_index
-    SetPriority --> AttachToPG: Attach ACL to namespace Port_Group
-
-    AttachToPG --> CheckCacheChange: Compare with cached entry
-    CheckCacheChange --> SkipUpdate: No changes (same resourceVersion, pgName, subnetsKey, logHash)
-    CheckCacheChange --> ApplyACLs: Changes detected
-
-    ApplyACLs --> TransactNBDB: Create/Update ACLs in transaction
+    BuildACL --> TransactNBDB: priority = 10000 - rule index, ACL added to namespace Port_Group
     TransactNBDB --> UpdateCache: Store new cache entry
-    UpdateCache --> DeleteStaleACLs: Remove ACLs for deleted rules
-    DeleteStaleACLs --> UpdateStatus: Set status.status = "Rules applied"
-    UpdateStatus --> [*]
+    UpdateCache --> DeleteStaleACLs: Remove ACLs for rules no longer in spec
+    DeleteStaleACLs --> DetachOldPG: Port group changed → remove ACLs from previous Port_Group
+    DetachOldPG --> DeleteStaleAddrSets: Remove DNS address sets no ACL references
+    DeleteStaleAddrSets --> Done
 
-    Delete --> FindACLs: Get all ACLs for namespace
-    FindACLs --> DeleteACLs: Remove from namespace Port_Group
-    DeleteACLs --> DeleteAddressSets: Remove DNS-based address sets
-    DeleteAddressSets --> DeleteCache: Remove cache entry
-    DeleteCache --> [*]
+    Delete --> DeleteACLs: Remove namespace's EF ACLs from cached Port_Group
+    DeleteACLs --> DeleteCache: Remove cache entry
+    DeleteCache --> DeleteDNS: DNSNameResolver.Delete(namespace)
+    DeleteDNS --> Done: Decrement metrics
 
-    SkipSync --> [*]
-    ErrorStatus --> UpdateStatus
+    Done --> [*]: Deferred status update (if EF exists)
 ```
 
 ### EgressFirewall Reconciliation Logic
 
-**Entry Point**: `sync(key string)` triggered by EgressFirewall watch
+**Entry Point**: `sync(key string)`, the reconcile function of the EgressFirewall controller
 
 ```go
-// Simplified reconciliation flow
-func (oc *EFController) sync(key string) error {
+// Abbreviated reconciliation flow
+func (oc *EFController) sync(key string) (updateErr error) {
     namespace, efName, err := cache.SplitMetaNamespaceKey(key)
-
+    // ...
     oc.cache.LockKey(namespace)
     defer oc.cache.UnlockKey(namespace)
 
     existingEntry, _ := oc.cache.Load(namespace)
+    var newEntry *cacheEntry
 
-    // Get EgressFirewall from API
     ef, err := oc.efLister.EgressFirewalls(namespace).Get(efName)
     if err != nil {
-        // Deletion: Remove all ACLs and clean up
-        if existingEntry != nil {
-            err = oc.deleteEgressFirewall(namespace, existingEntry.pgName)
-            oc.cache.Delete(namespace)
+        // NotFound leaves newEntry nil; any other error is returned
+    } else {
+        // deferred: oc.setEgressFirewallStatus(ef, updateErr), unless skipStatusUpdate
+
+        activeNetwork, netErr := oc.networkManager.GetActiveNetworkForNamespace(namespace)
+        switch {
+        case netErr != nil && !util.IsInvalidPrimaryNetworkError(netErr):
+            updateErr = netErr
+        case activeNetwork == nil:
+            // nothing to program; clean up stale state without retrying or status update
+            skipStatusUpdate = true
+        default:
+            aclLoggingLevels, logErr := oc.getNamespaceACLLogging(namespace)
+            // ...
+            ownerController := activeNetwork.GetNetworkName() + "-network-controller"
+            newEntry = &cacheEntry{
+                pgName:            libovsdbutil.GetPortGroupName(getNamespacePortGroupDbIDs(namespace, ownerController)),
+                subnets:           subnetsForNetInfo(activeNetwork),
+                efResourceVersion: ef.ResourceVersion,
+                logHash:           aclLogHash(aclLoggingLevels),
+            }
         }
-        return nil
     }
 
-    // Get active network for namespace (default or UDN)
-    activeNetwork, err := oc.networkManager.GetActiveNetworkForNamespace(namespace)
-    if err != nil {
-        return err
+    // If nothing relevant changed since last apply, skip update.
+    if existingEntry != nil && existingEntry.hasNodeSelector {
+        // Node selector rules depend on node state; always recalculate.
+    } else if entriesEqual(existingEntry, newEntry) {
+        return updateErr
     }
 
-    // Get ACL logging configuration
-    aclLoggingLevels, err := oc.getNamespaceACLLogging(namespace)
-
-    // Build new cache entry
-    newEntry := &cacheEntry{
-        pgName:            getNamespacePortGroupName(namespace, activeNetwork),
-        subnetsKey:        subnetsKeyForNetInfo(activeNetwork),
-        efResourceVersion: ef.ResourceVersion,
-        logHash:           aclLogHash(aclLoggingLevels),
+    // Delete existing state if there is no desired state.
+    if newEntry == nil {
+        // remove the namespace's EF ACLs from existingEntry.pgName,
+        // oc.cache.Delete(namespace), oc.dnsNameResolver.Delete(namespace), update metrics
+        return updateErr
     }
 
-    // Skip update if nothing relevant changed
-    if entriesEqual(existingEntry, newEntry) && !existingEntry.hasNodeSelector {
-        return nil
+    // Apply desired state.
+    if err := oc.addEgressFirewall(ef, newEntry); err != nil {
+        updateErr = err
+        return updateErr
     }
-
-    // Apply EgressFirewall
-    err = oc.addEgressFirewall(ef, newEntry)
     oc.cache.Store(namespace, newEntry)
 
-    // Delete stale ACLs (rules removed from spec)
-    err = oc.deleteStaleACLs(namespace, ef, newEntry.pgName)
-
-    // Update status
-    oc.setEgressFirewallStatus(ef, err)
-
-    return err
+    // remove stale ACLs from newEntry.pgName
+    // if the port group changed, remove the ACLs from existingEntry.pgName
+    // oc.dnsNameResolver.DeleteStaleAddrSets(oc.nbClient)
+    return
 }
 ```
 
@@ -325,29 +342,31 @@ func (oc *EFController) sync(key string) error {
 
 ```go
 func (oc *EFController) buildEgressFirewallConstruct(egressFirewall *egressfirewallapi.EgressFirewall, entry *cacheEntry) (*egressFirewall, error) {
-    ef := &egressFirewall{
-        name:        egressFirewall.Name,
-        namespace:   egressFirewall.Namespace,
-        egressRules: []*egressFirewallRule{},
-    }
-
-    for i, rawRule := range egressFirewall.Spec.Egress {
-        // Max rules check (10000 - 2000 = 8000 max rules)
-        if i > types.EgressFirewallStartPriority - types.MinimumReservedEgressFirewallPriority {
-            return nil, fmt.Errorf("too many rules, max allowed: %d", 8000)
+    ef := cloneEgressFirewall(egressFirewall)
+    var errorList []error
+    for i, egressFirewallRule := range egressFirewall.Spec.Egress {
+        // EgressFirewallStartPriority (10000) - MinimumReservedEgressFirewallPriority (2000) = 8000
+        if i > types.EgressFirewallStartPriority-types.MinimumReservedEgressFirewallPriority {
+            errorList = append(errorList, fmt.Errorf("egressFirewall for namespace %s has too many rules, max allowed number is %v",
+                egressFirewall.Namespace, types.EgressFirewallStartPriority-types.MinimumReservedEgressFirewallPriority))
+            break
         }
-
-        efr, err := oc.newEgressFirewallRule(egressFirewall.Namespace, rawRule, i, entry)
+        efr, err := oc.newEgressFirewallRule(egressFirewall.Namespace, egressFirewallRule, i, entry)
         if err != nil {
-            return nil, err
+            errorList = append(errorList, /* wrapped err */)
+            continue
         }
-
         ef.egressRules = append(ef.egressRules, efr)
     }
-
+    if len(errorList) > 0 {
+        return nil, utilerrors.Join(errorList...)
+    }
     return ef, nil
 }
 ```
+
+Any invalid rule fails the whole EgressFirewall: no ACL is written and the error is
+reported in the zone's status message.
 
 **Step 2: Resolve Destinations**
 
@@ -355,81 +374,89 @@ Egress Firewall supports three destination types:
 
 **A. CIDR Destination**:
 ```go
-func (oc *EFController) validateAndGetEgressFirewallDestination(...) (...) {
-    if len(egressFirewallDestination.CIDRSelector) > 0 {
+func (oc *EFController) validateAndGetEgressFirewallDestination(namespace string,
+    egressFirewallDestination egressfirewallapi.EgressFirewallDestination, entry *cacheEntry) (
+    cidrSelector string,
+    dnsName string,
+    clusterSubnetIntersection []*net.IPNet,
+    nodeSelector *metav1.LabelSelector,
+    err error) {
+    if egressFirewallDestination.DNSName != "" {
+        // util.ValidateAndGetEgressFirewallDNSDestination(...)
+    } else if len(egressFirewallDestination.CIDRSelector) > 0 {
         _, ipNet, err := net.ParseCIDR(egressFirewallDestination.CIDRSelector)
+        // ...
         cidrSelector = egressFirewallDestination.CIDRSelector
-
-        // Check if CIDR intersects with cluster subnets
-        netInfo, err := oc.networkManager.GetActiveNetworkForNamespace(namespace)
-        subnets := netInfo.Subnets()
-        for _, clusterSubnet := range subnets {
-            if clusterSubnet.CIDR.Contains(ipNet.IP) || ipNet.Contains(clusterSubnet.CIDR.IP) {
-                clusterSubnetIntersection = append(clusterSubnetIntersection, clusterSubnet.CIDR)
+        // entry.subnets holds the subnets of the namespace's active network
+        for _, clusterSubnet := range entry.subnets {
+            if clusterSubnet.Contains(ipNet.IP) || ipNet.Contains(clusterSubnet.IP) {
+                clusterSubnetIntersection = append(clusterSubnetIntersection, clusterSubnet)
             }
         }
-        return cidrSelector, "", clusterSubnetIntersection, nil, nil
+    } else {
+        // validate and return the node selector
     }
+    return
 }
 ```
 
 **Why Cluster Subnet Intersection?**
 - If EgressFirewall rule targets `10.0.0.0/8` and cluster subnet is `10.244.0.0/16`, they intersect
-- Internal cluster traffic should **always be allowed** (EgressFirewall only filters external traffic)
+- Traffic to the pod network must not be affected (EgressFirewall only filters traffic leaving the pod network)
 - ACL match will exclude cluster subnets: `ip4.dst == 10.0.0.0/8 && ip4.dst != 10.244.0.0/16`
 
-**B. DNS Name Destination**:
+**B. DNS Name Destination** (inside `addEgressFirewallRules`):
 ```go
-func (oc *EFController) addEgressFirewallRules(ef *egressFirewall, pgName string, aclLogging *libovsdbutil.ACLLoggingLevels) error {
-    for _, rule := range ef.egressRules {
-        if len(rule.to.dnsName) > 0 {
-            // Convert DNS name to FQDN (e.g., "example.com" → "example.com.")
-            dnsName := util.LowerCaseFQDN(rule.to.dnsName)
-
-            // Register with DNSNameResolver
-            dnsNameAddressSets, err := oc.dnsNameResolver.Add(ef.namespace, dnsName)
-
-            // Get Address_Set names for IPv4 and IPv6
-            dnsNameIPv4ASHashName, dnsNameIPv6ASHashName := dnsNameAddressSets.GetASHashNames()
-
-            // Create match targets referencing Address_Sets
-            if dnsNameIPv4ASHashName != "" {
-                matchTargets = append(matchTargets, matchTarget{
-                    kind: matchKindV4AddressSet,
-                    value: dnsNameIPv4ASHashName,
-                    clusterSubnetIntersection: rule.to.clusterSubnetIntersection,
-                })
-            }
-            // Similar for IPv6...
-        }
+} else if len(rule.to.dnsName) > 0 {
+    hasDNS = true
+    dnsName := rule.to.dnsName
+    if config.OVNKubernetesFeature.EnableDNSNameResolver {
+        // Convert the DNS name to lower case fully qualified domain name.
+        dnsName = util.LowerCaseFQDN(rule.to.dnsName)
+    }
+    dnsNameAddressSets, err := oc.dnsNameResolver.Add(ef.namespace, dnsName)
+    if err != nil {
+        return fmt.Errorf("error with DNSNameResolver - %v", err)
+    }
+    dnsNameIPv4ASHashName, dnsNameIPv6ASHashName := dnsNameAddressSets.GetASHashNames()
+    if dnsNameIPv4ASHashName != "" {
+        matchTargets = append(matchTargets, matchTarget{matchKindV4AddressSet, dnsNameIPv4ASHashName, rule.to.clusterSubnetIntersection})
+    }
+    if dnsNameIPv6ASHashName != "" {
+        matchTargets = append(matchTargets, matchTarget{matchKindV6AddressSet, dnsNameIPv6ASHashName, rule.to.clusterSubnetIntersection})
     }
 }
 ```
 
 **DNS Resolution Flow**:
 1. EgressFirewall rule specifies `dnsName: "www.example.com"`
-2. Controller calls `dnsNameResolver.Add(namespace, "www.example.com.")`
-3. DNSNameResolver creates DNSNameResolver CRD (if EnableDNSNameResolver feature enabled)
-4. DNSNameResolver Controller resolves DNS name to IPs: `[93.184.216.34, 2606:2800:220:1:248:1893:25c8:1946]`
-5. DNSNameResolver creates Address_Sets: `egress-firewall.prod.www.example.com.v4`, `egress-firewall.prod.www.example.com.v6`
-6. EgressFirewall ACL matches on: `ip4.dst == $egress-firewall.prod.www.example.com.v4`
+2. Controller calls `dnsNameResolver.Add(namespace, dnsName)` and gets back the address set for that name
+3. The resolver implementation keeps the address set up to date (see [DNS Name Resolution](#dns-name-resolution))
+4. The ACL matches on the hashed address set names, e.g. `ip4.dst == $a10481622940199974102`
 
 **C. Node Selector Destination**:
 ```go
-func (oc *EFController) newEgressFirewallRule(...) (*egressFirewallRule, error) {
+func (oc *EFController) newEgressFirewallRule(namespace string, rawEgressFirewallRule egressfirewallapi.EgressFirewallRule,
+    id int, entry *cacheEntry) (*egressFirewallRule, error) {
+    // ...
     if efr.to.nodeSelector != nil {
-        entry.hasNodeSelector = true  // Mark in cache for node watch handling
+        if entry != nil {
+            entry.hasNodeSelector = true // node events must requeue this EgressFirewall
+        }
         efr.to.nodeAddrs = map[string][]string{}
-
         selector, err := metav1.LabelSelectorAsSelector(rawEgressFirewallRule.To.NodeSelector)
+        // ...
         nodes, err := oc.nodeLister.List(selector)
-
+        // ...
         for _, node := range nodes {
             hostAddresses, err := util.GetNodeHostAddrs(node)
+            // ...
             efr.to.nodeAddrs[node.Name] = hostAddresses
             // e.g., {"worker-1": ["192.168.1.10", "fd00::10"], "worker-2": ["192.168.1.11"]}
         }
     }
+    efr.ports = rawEgressFirewallRule.Ports
+    return efr, nil
 }
 ```
 
@@ -446,165 +473,170 @@ func (oc *EFController) newEgressFirewallRule(...) (*egressFirewallRule, error) 
 **Step 3: Build ACL Matches**
 
 ```go
-func generateMatch(pgName string, matchTargets []matchTarget, ports []egressfirewallapi.EgressFirewallPort) string {
-    // Base match: traffic from namespace Port_Group
-    match := fmt.Sprintf("inport == @%s", pgName)
+func generateMatch(pgName string, destinations []matchTarget, dstPorts []egressfirewallapi.EgressFirewallPort) string {
+    var dst string
+    src := "inport == @" + pgName
 
-    // Build destination matches
-    var l3Matches []string
-    for _, target := range matchTargets {
-        switch target.kind {
-        case matchKindV4CIDR:
-            l3Match := fmt.Sprintf("ip4.dst == %s", target.value)
-            // Exclude cluster subnets
-            for _, clusterSubnet := range target.clusterSubnetIntersection {
-                l3Match += fmt.Sprintf(" && ip4.dst != %s", clusterSubnet.String())
-            }
-            l3Matches = append(l3Matches, l3Match)
-
-        case matchKindV4AddressSet:
-            l3Match := fmt.Sprintf("ip4.dst == $%s", target.value)
-            // Note: DNSNameResolver won't add cluster subnet IPs to address set
-            l3Matches = append(l3Matches, l3Match)
-
-        case matchKindV6CIDR:
-            l3Match := fmt.Sprintf("ip6.dst == %s", target.value)
-            for _, clusterSubnet := range target.clusterSubnetIntersection {
-                l3Match += fmt.Sprintf(" && ip6.dst != %s", clusterSubnet.String())
-            }
-            l3Matches = append(l3Matches, l3Match)
-
-        case matchKindV6AddressSet:
-            l3Match := fmt.Sprintf("ip6.dst == $%s", target.value)
-            l3Matches = append(l3Matches, l3Match)
+    for _, entry := range destinations {
+        // ...
+        ipDst, err := entry.toExpr()
+        // ...
+        if dst == "" {
+            dst = ipDst
+        } else {
+            dst = strings.Join([]string{dst, ipDst}, " || ")
         }
     }
-
-    // Combine L3 matches with OR
-    l3MatchStr := strings.Join(l3Matches, " || ")
-    match = fmt.Sprintf("%s && (%s)", match, l3MatchStr)
-
-    // Add port/protocol matches if specified
-    if len(ports) > 0 {
-        var l4Matches []string
-        for _, port := range ports {
-            protocol := strings.ToLower(port.Protocol)
-            l4Matches = append(l4Matches, fmt.Sprintf("(%s && %s.dst == %d)", protocol, protocol, port.Port))
-        }
-        l4MatchStr := strings.Join(l4Matches, " || ")
-        match = fmt.Sprintf("%s && (%s)", match, l4MatchStr)
+    match := fmt.Sprintf("(%s) && %s", dst, src)
+    if len(dstPorts) > 0 {
+        match = fmt.Sprintf("%s && %s", match, egressGetL4Match(dstPorts))
     }
-
     return match
 }
 ```
 
-**Example ACL Matches**:
+`matchTarget.toExpr()` renders one destination: `ip4.dst == <cidr>` / `ip6.dst == <cidr>`
+(followed by `&& ip4.dst != <subnet>` for every intersecting cluster subnet of the same
+family) or `ip4.dst == $<address set>` / `ip6.dst == $<address set>`. No cluster subnet
+exclusion is added for address sets; the DNS resolver keeps cluster subnet IPs out of
+them instead. `egressGetL4Match` groups the ports per protocol; a port value of `0`
+matches the whole protocol.
+
+**Example ACL Matches** (`a4743249366342378346` stands for the hashed namespace port group name):
 ```
 // CIDR rule: Deny to 192.0.2.0/24, cluster subnet is 10.244.0.0/16
-inport == @prod && (ip4.dst == 192.0.2.0/24)
+(ip4.dst == 192.0.2.0/24) && inport == @a4743249366342378346
 
 // CIDR rule with cluster subnet intersection: Deny to 10.0.0.0/8
-inport == @prod && (ip4.dst == 10.0.0.0/8 && ip4.dst != 10.244.0.0/16)
+(ip4.dst == 10.0.0.0/8 && ip4.dst != 10.244.0.0/16) && inport == @a4743249366342378346
 
-// DNS rule: Allow to www.example.com (resolved IPs in address set)
-inport == @prod && (ip4.dst == $egress-firewall.prod.www.example.com.v4)
+// DNS rule: Allow to www.example.com (resolved IPs in a hashed address set)
+(ip4.dst == $a10481622940199974102) && inport == @a4743249366342378346
 
 // Node selector rule: Allow to worker nodes
-inport == @prod && (ip4.dst == 192.168.1.10 || ip4.dst == 192.168.1.11 || ip6.dst == fd00::10)
+(ip4.dst == 192.168.1.10 || ip4.dst == 192.168.1.11 || ip6.dst == fd00::10) && inport == @a4743249366342378346
 
 // Port filtering: Allow TCP/443 to 0.0.0.0/0
-inport == @prod && (ip4.dst == 0.0.0.0/0) && (tcp && tcp.dst == 443)
+(ip4.dst == 0.0.0.0/0 && ip4.dst != 10.244.0.0/16) && inport == @a4743249366342378346 && ((tcp && ( tcp.dst == 443 )))
 ```
 
 **Step 4: Create ACLs**
 
 ```go
-func (oc *EFController) addEgressFirewallRules(ef *egressFirewall, pgName string, aclLogging *libovsdbutil.ACLLoggingLevels) error {
+func (oc *EFController) addEgressFirewallRules(ef *egressFirewall, pgName string,
+    aclLogging *libovsdbutil.ACLLoggingLevels, ruleIDs ...int) error {
     var ops []ovsdb.Operation
-
+    var err error
+    var hasDNS bool
     for _, rule := range ef.egressRules {
-        // Determine action
+        // ...
         var action string
+        var matchTargets []matchTarget
         if rule.access == egressfirewallapi.EgressFirewallRuleAllow {
             action = nbdb.ACLActionAllow
         } else {
             action = nbdb.ACLActionDrop
         }
+        // build matchTargets from node addresses, the CIDR selector or the DNS address sets
 
-        // Generate match
-        match := generateMatch(pgName, matchTargets, rule.ports)
-
-        // Calculate priority (first rule = highest priority)
-        priority := types.EgressFirewallStartPriority - rule.id
-        // Rule 0: priority 10000
-        // Rule 1: priority 9999
-        // ...
-        // Rule 7999: priority 2001
-
-        // Build ACL
-        aclIDs := oc.GetEgressFirewallACLDbIDs(ef.namespace, rule.id)
-        egressFirewallACL := &nbdb.ACL{
-            Priority: priority,
-            Match: match,
-            Action: action,
-            Direction: libovsdbutil.LportIngress,  // Egress from pod = ingress to OVN logical port
-            Severity: aclLogging.Deny,  // or Allow depending on action
-            ExternalIDs: aclIDs.GetExternalIDs(),
+        if len(matchTargets) == 0 {
+            // e.g. a node selector that matches no node: make sure no ACL exists for the rule
+            if err := oc.deleteEgressFirewallRule(ef.namespace, pgName, rule.id); err != nil {
+                return err
+            }
+            continue
         }
 
-        // Add to transaction
-        ops, err = libovsdbops.CreateOrUpdateACLsOps(oc.nbClient, ops, oc.GetSamplingConfig(), egressFirewallACL)
-        ops, err = libovsdbops.AddACLsToPortGroupOps(oc.nbClient, ops, pgName, egressFirewallACL)
+        match := generateMatch(pgName, matchTargets, rule.ports)
+        aclIDs := oc.GetEgressFirewallACLDbIDs(ef.namespace, rule.id)
+        // Rule 0: priority 10000, rule 1: priority 9999, ...
+        priority := types.EgressFirewallStartPriority - rule.id
+        egressFirewallACL := libovsdbutil.BuildACLWithDefaultTier(
+            aclIDs,
+            priority,
+            match,
+            action,
+            aclLogging,
+            // since egressFirewall has direction to-lport, set type to ingress
+            libovsdbutil.LportIngress,
+        )
+
+        ops, err = oc.createEgressFirewallACLOps(ops, egressFirewallACL, pgName)
+        if err != nil {
+            return err
+        }
+    }
+
+    if !hasDNS {
+        if err := oc.dnsNameResolver.Delete(ef.namespace); err != nil {
+            return err
+        }
     }
 
     _, err = libovsdbops.TransactAndCheck(oc.nbClient, ops)
-    return err
+    // ...
+    return nil
 }
 ```
+
+`createEgressFirewallACLOps` appends `CreateOrUpdateACLsOps` and `AddACLsToPortGroupOps`
+for the ACL, so all rules of one EgressFirewall are written in a single transaction.
+The action is `allow` (not `allow-related`) or `drop`.
 
 **Step 5: Delete Stale ACLs**
 
 When rules are removed from the EgressFirewall spec:
 
 ```go
-// After applying new ACLs, find and delete stale ACLs
+// remove stale ACLs
 p := libovsdbops.GetPredicate[*nbdb.ACL](oc.GetEgressFirewallACLDbIDsNoRule(namespace),
     func(acl *nbdb.ACL) bool {
         ruleIdxStr := acl.ExternalIDs[libovsdbops.RuleIndex.String()]
+        if len(ruleIdxStr) == 0 {
+            return true // invalid ACL without a rule index, remove it
+        }
         ruleIdx, err := strconv.Atoi(ruleIdxStr)
         if err != nil {
-            return true  // Invalid ACL, remove it
+            return true // invalid ACL with bad index, remove it
         }
-        // Remove ACLs with rule index > current number of rules
-        if ruleIdx >= len(ef.Spec.Egress) {
-            return true
+        if ruleIdx > len(ef.Spec.Egress) {
+            return true // all ACLs have been updated with indices respective to current EF. Higher indices are stale.
         }
         return false
     })
-
-invalidACLs, err := libovsdbops.FindACLsWithPredicate(oc.nbClient, p)
-err = libovsdbops.DeleteACLsFromPortGroups(oc.nbClient, []string{pgName}, invalidACLs...)
+invalidACLs, findErr := libovsdbops.FindACLsWithPredicate(oc.nbClient, p)
+// ...
+removalErr := libovsdbops.DeleteACLsFromPortGroups(oc.nbClient, []string{newEntry.pgName}, invalidACLs...)
 ```
+
+Note that the comparison is `ruleIdx > len(ef.Spec.Egress)`, so an ACL whose index equals
+the new rule count is not selected by this predicate.
+
+At startup, `initialSync` removes the ACLs of EgressFirewalls that no longer exist from
+their port groups (in batches), seeds the cache with the port group of each existing
+EgressFirewall's ACLs, and calls `dnsNameResolver.DeleteStaleAddrSets`.
 
 ### Node Event Handling
 
-When a node's labels or host CIDRs change:
+When a node is added or deleted, or its labels or host CIDRs change:
 
 ```go
 func (oc *EFController) updateEgressFirewallForNode(nodeName string) error {
-    // Find all namespaces with EgressFirewalls that have node selectors
     efNamespaces := oc.cache.GetKeys()
-
     for _, namespace := range efNamespaces {
-        entry, ok := oc.cache.Load(namespace)
-        if ok && entry.hasNodeSelector {
-            // Reconcile EgressFirewall to update node IPs
-            ef, err := oc.efLister.EgressFirewalls(namespace).Get("default")
-            oc.controller.Reconcile(namespace + "/default")
+        if err := oc.cache.DoWithLock(namespace, func(key string) error {
+            if entry, ok := oc.cache.Load(key); ok && entry.hasNodeSelector {
+                ef, err := oc.efLister.EgressFirewalls(namespace).Get(egressFirewallName)
+                // ... NotFound is ignored
+                efKey, err := cache.MetaNamespaceKeyFunc(ef)
+                // ...
+                oc.controller.Reconcile(efKey)
+            }
+            return nil
+        }); err != nil {
+            return err
         }
     }
-
     return nil
 }
 ```
@@ -625,20 +657,17 @@ EgressFirewall rules are evaluated in order (first match wins):
 | 1 | 9999 | Deny to 10.1.0.0/16 |
 | 2 | 9998 | Allow to www.example.com |
 | ... | ... | ... |
-| 7999 (max) | 2001 | Deny to 0.0.0.0/0 |
+| 8000 (last accepted index) | 2000 | Deny to 0.0.0.0/0 |
 
-**Maximum Rules**: 8000 rules per EgressFirewall (10000 - 2000 = 8000)
-
-**Comparison with Other Policies**:
-- **ANP Egress** (30000-20100): Higher priority than EgressFirewall
-- **NetworkPolicy Egress** (1001): Higher priority than EgressFirewall
-- **EgressFirewall** (10000-2001): Mid-range priority
-- **BANP Egress** (20000): Actually higher priority than EgressFirewall (confusing naming)
+**Maximum Rules**: the controller rejects an EgressFirewall once a rule index exceeds
+`EgressFirewallStartPriority - MinimumReservedEgressFirewallPriority` (10000 - 2000 = 8000).
 
 **Why This Matters**:
-- ANP/NetworkPolicy egress rules can override EgressFirewall
 - EgressFirewall provides namespace-wide default egress policy
 - First matching EgressFirewall rule wins (no rule aggregation)
+- If no rule matches, the traffic is allowed
+- The priorities only order egress firewall rules among themselves; see
+  [Relationship to Other Policy Types](#purpose) for how they relate to NetworkPolicy and ANP
 
 ---
 
@@ -646,9 +675,11 @@ EgressFirewall rules are evaluated in order (first match wins):
 
 ### Cluster Subnet Exclusion
 
-**Problem**: EgressFirewall should only filter external traffic, not internal cluster traffic.
+**Problem**: EgressFirewall should only filter traffic leaving the pod network, not traffic to other pods.
 
-**Solution**: Automatically exclude cluster subnets from CIDR-based rules.
+**Solution**: Automatically exclude the subnets of the namespace's active network from CIDR-based rules.
+For a namespace on the default network these are the cluster subnets; for a namespace with a
+primary user-defined network they are that network's subnets.
 
 **Example**:
 ```yaml
@@ -661,30 +692,29 @@ EgressFirewall rules are evaluated in order (first match wins):
 
 **Generated ACL Match**:
 ```
-inport == @prod && (ip4.dst == 10.0.0.0/8 && ip4.dst != 10.244.0.0/16)
+(ip4.dst == 10.0.0.0/8 && ip4.dst != 10.244.0.0/16) && inport == @a4743249366342378346
 ```
 
 **Without exclusion**: Traffic to cluster pods (10.244.x.x) would be denied, breaking internal communication.
 
-**Implementation**:
-```go
-// Check if CIDR intersects with cluster subnets
-for _, clusterSubnet := range subnets {
-    if clusterSubnet.CIDR.Contains(ipNet.IP) || ipNet.Contains(clusterSubnet.CIDR.IP) {
-        clusterSubnetIntersection = append(clusterSubnetIntersection, clusterSubnet.CIDR)
-    }
-}
+**Implementation**: the intersection is computed in `validateAndGetEgressFirewallDestination`
+(see Step 2) and rendered by `matchTarget.toExpr()`:
 
-// Add exclusion to ACL match
-for _, clusterSubnet := range target.clusterSubnetIntersection {
-    l3Match += fmt.Sprintf(" && ip4.dst != %s", clusterSubnet.String())
-}
+```go
+case matchKindV4CIDR:
+    match = fmt.Sprintf("ip4.dst == %s", m.value)
+    if m.clusterSubnetIntersection != nil {
+        match = fmt.Sprintf("%s && %s", match, getV4ClusterSubnetsExclusion(m.clusterSubnetIntersection))
+    }
 ```
 
 **Edge Cases**:
 - Rule with `cidrSelector: 10.244.0.0/16` (exact cluster subnet) → Fully excluded, rule becomes no-op
 - Rule with `cidrSelector: 10.244.1.0/24` (subset of cluster subnet) → Fully excluded
 - Rule with `cidrSelector: 10.240.0.0/12` (superset of cluster subnet) → Partial exclusion
+- Only pod subnets are excluded. Node IPs are not, so a `Deny` to `0.0.0.0/0` also drops traffic
+  to node addresses unless an earlier `Allow` rule (for example with a `nodeSelector`) matches it
+- When the subnets of the active network change, the cache entry differs and the ACLs are regenerated
 
 ### DNS Name Resolution
 
@@ -692,24 +722,38 @@ for _, clusterSubnet := range target.clusterSubnetIntersection {
 
 **Use Cases**:
 - Allow egress to `api.github.com` (without knowing GitHub's IP ranges)
-- Allow egress to `*.amazonaws.com` (wildcard DNS)
+- Allow egress to `*.example.com` (wildcard DNS, only with `--enable-dns-name-resolver`)
 - Deny egress to `malicious-site.com`
 
 **Architecture**:
 
+The controller only talks to the `DNSNameResolver` interface (`Add`, `Delete`, `Run`,
+`Shutdown`, `DeleteStaleAddrSets`). The default network controller picks one of two
+implementations at startup:
+
 ```
-EgressFirewall rule with dnsName
-    ↓
-EgressFirewall Controller calls dnsNameResolver.Add(namespace, dnsName)
-    ↓
-DNSNameResolver creates DNSNameResolver CRD (if feature enabled)
-    ↓
-DNSNameResolver Controller (Cluster Manager) periodically resolves DNS
-    ↓
-DNSNameResolver Controller creates/updates Address_Sets with resolved IPs
-    ↓
-EgressFirewall ACL matches on Address_Set: ip4.dst == $egress-firewall.ns.fqdn.v4
+--enable-dns-name-resolver not set: EgressDNS (dns.go)
+    Add(namespace, dnsName) creates the address set and starts tracking the name
+        ↓
+    ovnkube-controller queries the nameservers from /etc/resolv.conf itself
+        ↓
+    Run() re-resolves the name whose TTL expires next; the wait between
+    lookups is capped at 30 minutes (egressFirewallDNSDefaultDuration)
+        ↓
+    Address set is overwritten with the resolved IPs, minus IPs inside
+    config.Default.ClusterSubnets
+
+--enable-dns-name-resolver set: ExternalEgressDNS (external_dns.go)
+    Cluster manager creates a DNSNameResolver object per DNS name
+        ↓
+    An external DNS component fills in the object's status with resolved addresses
+        ↓
+    ExternalEgressDNS watches DNSNameResolver objects ("dns-controller")
+    and updates the address set from their status
 ```
+
+In both cases the EgressFirewall ACL references the address set by its hashed name:
+`ip4.dst == $<v4 address set>` and/or `ip6.dst == $<v6 address set>`.
 
 **Example**:
 ```yaml
@@ -728,34 +772,45 @@ spec:
       cidrSelector: 0.0.0.0/0
 ```
 
-**Resolved Address_Set** (created by DNSNameResolver):
+**Resolved Address_Set**:
 ```
-$ ovn-nbctl list Address_Set | grep api.github.com
-name: egress-firewall.prod.api.github.com.v4
-addresses: ["140.82.121.5", "140.82.121.6"]
+$ ovn-nbctl find Address_Set 'external_ids:"k8s.ovn.org/owner-type"=EgressFirewallDNS' 'external_ids:"k8s.ovn.org/name"="api.github.com"'
+name        : a10481622940199974102
+addresses   : ["140.82.121.5", "140.82.121.6"]
 ```
 
-**ACL Match**:
+**ACL**:
 ```
-inport == @prod && (ip4.dst == $egress-firewall.prod.api.github.com.v4)
-action: allow
+match:    (ip4.dst == $a10481622940199974102) && inport == @a4743249366342378346
+action:   allow
 priority: 10000
 ```
 
-**DNS Resolution Frequency**: Configurable via DNSNameResolver, default 30s.
+**DNS Resolution Frequency** (`EgressDNS`): per name, driven by the TTL of the DNS answer. A TTL
+of zero or an unparsable TTL falls back to 5 seconds; after a failed lookup the previous TTL is
+doubled up to 2 minutes (`pkg/util/dns.go`). There is no fixed global refresh interval other than
+the 30 minute upper bound on the timer.
 
-**Wildcard Support**: DNSNameResolver supports wildcard DNS (e.g., `*.example.com`).
+**Wildcard Support**: wildcard names (`*.example.com`) are rejected by
+`ValidateAndGetEgressFirewallDNSDestination` unless `--enable-dns-name-resolver` is set.
 
-**Stale Address Set Cleanup**: When EgressFirewall is deleted, controller calls `dnsNameResolver.DeleteStaleAddrSets()` to remove unreferenced Address_Sets.
+**Shared Address Sets**: the address set is keyed by DNS name, not by namespace. Two namespaces
+using the same name share it; `dnsNameResolver.Delete(namespace)` only drops that namespace's use.
+
+**Stale Address Set Cleanup**: after every successful apply and during the initial sync, the
+controller calls `dnsNameResolver.DeleteStaleAddrSets()` to remove `EgressFirewallDNS` address
+sets that no ACL references.
 
 ### ACL Direction Confusion
 
-**Important**: Egress Firewall ACLs have `direction: from-lport` (ingress to OVN), not `to-lport` (egress from OVN).
+**Important**: Egress Firewall ACLs have `direction: to-lport`, even though they filter traffic
+*leaving* pods.
 
 **Why?**
-- From pod perspective: Traffic leaving pod = egress
-- From OVN logical port perspective: Traffic entering logical port = ingress
-- OVN ACL `from-lport` = traffic from pod to OVN = pod egress
+- The ACL identifies the source pods with `inport == @<namespace port group>` rather than by ACL direction
+- `to-lport` ACLs run in the egress pipeline of the logical switch, i.e. after load balancing
+  has rewritten a service VIP to a backend address, so the rule sees the real destination
+- NetworkPolicy egress rules use `from-lport` ACLs instead, which is why the two do not share a priority space
 
 **ACL Pipeline**:
 ```go
@@ -765,14 +820,15 @@ egressFirewallACL := libovsdbutil.BuildACLWithDefaultTier(
     match,
     action,
     aclLogging,
-    libovsdbutil.LportIngress,  // from-lport pipeline
+    // since egressFirewall has direction to-lport, set type to ingress
+    libovsdbutil.LportIngress,
 )
 ```
 
 **Verification**:
 ```bash
-ovn-nbctl find ACL external_ids:owner-type=EgressFirewall
-# Expected: direction="from-lport"
+ovn-nbctl --columns=name,direction,priority,action,match find ACL 'external_ids:"k8s.ovn.org/owner-type"=EgressFirewall'
+# Expected: direction : to-lport
 ```
 
 ### ACL Logging
@@ -791,15 +847,16 @@ metadata:
 **Log Levels**: `alert`, `warning`, `notice`, `info`, `debug`
 
 **Application**:
-- EgressFirewall controller reads namespace annotation
-- Applies log level to ACL `severity` field based on rule action
+- `getNamespaceACLLogging` reads the namespace annotation through the namespace lister;
+  `parseACLLogging` disables logging for missing, unparsable or invalid values
+- `BuildACL` sets the ACL `log` and `severity` columns from the rule action and uses the
+  `acl-logging` meter
 - Allow rules → `aclLogging.Allow` severity
 - Deny rules → `aclLogging.Deny` severity
+- A change of the annotation changes `logHash` in the cache entry, so the next reconcile
+  (triggered by the namespace handler) rewrites the ACLs
 
-**Log Output** (OVN controller):
-```
-ovn-controller: ACL Action=drop Priority=9999 Match="inport == @prod && (ip4.dst == 192.0.2.0/24)" Severity=alert
-```
+The log lines themselves are written by `ovn-controller` on the node.
 
 ### Cache Optimization
 
@@ -807,25 +864,27 @@ The controller caches EgressFirewall state per namespace to avoid redundant reco
 
 ```go
 type cacheEntry struct {
-    pgName            string  // Namespace Port_Group name
-    hasNodeSelector   bool    // True if any rule has node selector
-    subnetsKey        string  // Hash of cluster subnets (comma-separated CIDR list)
-    efResourceVersion string  // EgressFirewall resourceVersion
-    logHash           string  // Hash of ACL logging levels ("allow|deny")
+    pgName            string
+    hasNodeSelector   bool
+    subnets           []*net.IPNet
+    efResourceVersion string
+    logHash           string
 }
 
-// Skip reconciliation if nothing relevant changed
-if entriesEqual(existingEntry, newEntry) && !existingEntry.hasNodeSelector {
-    return nil
+// If nothing relevant changed since last apply, skip update.
+if existingEntry != nil && existingEntry.hasNodeSelector {
+    // Node selector rules depend on node state; always recalculate.
+} else if entriesEqual(existingEntry, newEntry) {
+    return updateErr
 }
 ```
 
 **Cache Invalidation Triggers**:
-- EgressFirewall spec change (`efResourceVersion` differs)
+- EgressFirewall changed (`efResourceVersion` differs)
 - Namespace switched networks (`pgName` differs)
-- Cluster subnets changed (`subnetsKey` differs)
-- ACL logging annotation changed (`logHash` differs)
-- Node event if rule has node selector (`hasNodeSelector=true`)
+- Subnets of the active network changed (`subnets` differs)
+- ACL logging annotation changed (`logHash` differs, `"<allow>|<deny>"`)
+- Any reconcile while the cached entry has `hasNodeSelector=true`
 
 **Why `hasNodeSelector` Bypass?**
 - Node events don't change EgressFirewall resourceVersion
@@ -838,65 +897,81 @@ if entriesEqual(existingEntry, newEntry) && !existingEntry.hasNodeSelector {
 
 ### Controller Configuration
 
-**Initialization** (in `default_network_controller.go`):
+**Initialization** (in `go-controller/pkg/ovn/default_network_controller.go`, when
+`config.OVNKubernetesFeature.EnableEgressFirewall` is true):
 ```go
-efController, err := egressfirewall.NewEFController(
-    "egress-firewall",
-    oc.zone,
-    oc.kube,
-    oc.nbClient,
-    oc.watchFactory.NamespaceInformer().Lister(),
-    oc.watchFactory.NodeInformer(),
-    oc.watchFactory.EgressFirewallInformer(),
-    oc.networkManager,
-    oc.dnsNameResolver,
-    oc.observabilityManager,
-)
-
-err = efController.Start()
+if config.OVNKubernetesFeature.EnableDNSNameResolver {
+    oc.dnsNameResolver, err = dnsnameresolver.NewExternalEgressDNS(oc.addressSetFactory, oc.controllerName, true,
+        oc.watchFactory.DNSNameResolverInformer().Informer(), oc.watchFactory.EgressFirewallInformer().Lister())
+} else {
+    oc.dnsNameResolver, err = dnsnameresolver.NewEgressDNS(oc.addressSetFactory, oc.controllerName, oc.stopChan, egressFirewallDNSDefaultDuration)
+}
+// ...
+err = oc.dnsNameResolver.Run()
+// ...
+oc.efController, err = efcontroller.NewEFController("egress-firewall-controller", oc.nodeName, oc.kube, oc.nbClient,
+    oc.watchFactory.NamespaceInformer().Lister(), oc.watchFactory.NodeCoreInformer(), oc.watchFactory.EgressFirewallInformer(),
+    oc.networkManager, oc.dnsNameResolver, oc.observManager)
+// ...
+err = oc.efController.Start()
 ```
 
-**Worker Threads**: 1 worker per queue (EgressFirewall, Node, NAD queues).
+The second argument is used as the controller's zone: it prefixes the status message and
+is the field manager of the status apply.
+
+**Worker Threads**: 1 worker per queue (`egress-firewall-controller`,
+`egress-firewall-controller-node`, `egress-firewall-controller-NAD`). The EgressFirewall
+and NAD queues retry indefinitely.
 
 ### CLI Flags & Environment Variables
 
-**Feature Flags**:
-- `--enable-dns-name-resolver`: Enable DNSNameResolver integration (default: enabled)
+**Feature Flags** (`go-controller/pkg/config/config.go`, `[ovnkubernetesfeature]` section):
+- `--enable-egress-firewall` (`enable-egress-firewall`): start the controller
+- `--enable-dns-name-resolver` (`enable-dns-name-resolver`): use `DNSNameResolver` objects instead of
+  in-process DNS lookups, and allow wildcard DNS names
 
-**Global Flags** (inherited):
-- `--metrics-bind-address=:9108`: Metrics port
-- `--nbdb-address=unix:/var/run/ovn/ovnnb_db.sock`: NBDB socket
-
-**Environment Variables**:
-- `OVNKUBE_LOGLEVEL`: Log verbosity
+**Related**:
+- `--acl-logging-rate-limit` (default 20): rate limit of the `acl-logging` meter used by logged ACLs
 
 ### Admission Control
 
-**Webhook Validation** (if enabled):
-- Only one EgressFirewall named `default` per namespace
-- At least one egress rule required
-- Valid CIDR format for `cidrSelector`
-- Valid DNS name format for `dnsName`
-- Valid node selector syntax
+**CRD schema validation** (`go-controller/pkg/crd/egressfirewall/v1/types.go`):
+- `metadata.name` must be `default` (the generated CRD pins it with the pattern `^default$`)
+- `type` must be `Allow` or `Deny`
+- `to` must have exactly one property (`cidrSelector`, `dnsName` or `nodeSelector`)
+- `dnsName` must match `^(\*\.)?([A-Za-z0-9-]+\.)*[A-Za-z0-9-]+\.?$`
+- `ports[].protocol` must be `TCP`, `UDP` or `SCTP`; `ports[].port` must be 1-65535
 
-**Manual Validation** (controller-side):
+**Controller-side validation**:
+- `cidrSelector` must parse as a CIDR
+- `nodeSelector` must be a valid label selector
+- DNS names:
+
 ```go
-func ValidateAndGetEgressFirewallDNSDestination(destination egressfirewallapi.EgressFirewallDestination) (string, error) {
-    dnsName := destination.DNSName
-
-    // Must end with dot (FQDN)
-    if !strings.HasSuffix(dnsName, ".") {
-        return "", fmt.Errorf("invalid DNS name %q: must end with '.'", dnsName)
+func ValidateAndGetEgressFirewallDNSDestination(egressFirewallDestination egressfirewallv1.EgressFirewallDestination) (
+    dnsName string,
+    err error) {
+    if egressFirewallDestination.DNSName != "" {
+        // Validate that DNS name is not wildcard when DNSNameResolver is not enabled.
+        if !config.OVNKubernetesFeature.EnableDNSNameResolver && IsWildcard(egressFirewallDestination.DNSName) {
+            return "", fmt.Errorf("wildcard dns name is not supported as rule destination, %s", egressFirewallDestination.DNSName)
+        }
+        // Validate that DNS name if DNSNameResolver is enabled.
+        if config.OVNKubernetesFeature.EnableDNSNameResolver {
+            exp := regexp.MustCompile(dnsRegex)
+            if !exp.MatchString(egressFirewallDestination.DNSName) {
+                return "", fmt.Errorf("invalid dns name used as rule destination, %s", egressFirewallDestination.DNSName)
+            }
+        }
+        dnsName = egressFirewallDestination.DNSName
     }
 
-    // Length check
-    if len(dnsName) > 255 {
-        return "", fmt.Errorf("DNS name too long: %d chars", len(dnsName))
-    }
-
-    return dnsName, nil
+    return
 }
 ```
+
+A trailing dot is not required. With the DNS name resolver enabled the controller
+normalizes the name with `util.LowerCaseFQDN` before looking up its address set.
 
 ---
 
@@ -904,76 +979,44 @@ func ValidateAndGetEgressFirewallDNSDestination(destination egressfirewallapi.Eg
 
 ### Unit Tests
 
-**Location**: `go-controller/pkg/ovn/controller/egressfirewall/egress_firewall_test.go`
+**Locations**:
+- `go-controller/pkg/ovn/controller/egressfirewall/egress_firewall_test.go`: match generation
+  (`generateMatch`, L4 matches) and `TestValidateAndGetEgressFirewallDestination`
+- `go-controller/pkg/ovn/controller/egressfirewall/egressfirewall_sync_test.go`: `sync` behaviour
+  when the primary network's subnets change or stay the same
+- `go-controller/pkg/ovn/egressfirewall_test.go`: Ginkgo suite "OVN EgressFirewall Operations"
+  that runs the controller inside the default network controller against a fake NBDB
+- `go-controller/pkg/ovn/dns_name_resolver/dns_test.go`, `external_dns_test.go`: DNS resolvers
 
-**Test Coverage**:
-- EgressFirewall reconciliation with CIDR destinations
-- DNS-based rules with Address_Set creation
-- Node selector rules with node IP resolution
-- Priority ordering (first match wins)
-- Cluster subnet exclusion
-- ACL logging configuration
-- Stale ACL cleanup
-- Cache invalidation
+**Test Coverage** (`pkg/ovn/egressfirewall_test.go`):
+- Startup reconciliation of stale ACLs and DNS address sets
+- CIDR rules for IPv4/IPv6, port matches, subnet exclusion
+- Create, update, delete and retry paths, including namespaces on a primary UDN
+- Node selector rules on node update and delete
+- ACL logging updates
+- Both DNS resolution methods, DNS name types and IP families
 
 **Run Unit Tests**:
 ```bash
-make test GINKGO_FOCUS="EgressFirewall"
-```
-
-**Example Test**:
-```go
-var _ = Describe("Egress Firewall", func() {
-    It("should create ACL with cluster subnet exclusion for CIDR rule", func() {
-        // Cluster subnet: 10.244.0.0/16
-        // EgressFirewall rule: Deny to 10.0.0.0/8
-
-        ef := &egressfirewallapi.EgressFirewall{
-            ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "prod"},
-            Spec: egressfirewallapi.EgressFirewallSpec{
-                Egress: []egressfirewallapi.EgressFirewallRule{{
-                    Type: egressfirewallapi.EgressFirewallRuleDeny,
-                    To: egressfirewallapi.EgressFirewallDestination{
-                        CIDRSelector: "10.0.0.0/8",
-                    },
-                }},
-            },
-        }
-
-        err := fakeOvn.controller.WatchEgressFirewall()
-        Eventually(fakeOvn.nbClient).Should(libovsdbtest.HaveData(
-            &nbdb.ACL{
-                Priority: 10000,
-                Match: "inport == @prod && (ip4.dst == 10.0.0.0/8 && ip4.dst != 10.244.0.0/16)",
-                Action: nbdb.ACLActionDrop,
-                Direction: "from-lport",
-            },
-        ))
-    })
-})
+cd go-controller
+go test ./pkg/ovn/controller/egressfirewall/...
+make check GINKGO_FOCUS="OVN EgressFirewall Operations"
 ```
 
 ### Integration Tests
 
-**E2E Test File**: `test/e2e/egress_firewall.go`
+**E2E Test File**: `test/e2e/egress_firewall.go` (label `feature.EgressFirewall`)
 
 **Test Scenarios**:
-- Allow egress to specific CIDR
-- Deny egress to internet (0.0.0.0/0)
-- Allow egress to DNS name (e.g., www.example.com)
-- Allow egress to nodes with specific labels
-- Priority ordering (first deny then allow = denied)
-- Port filtering (allow TCP/443, deny all other ports)
-- Update EgressFirewall (add/remove rules)
-- Delete EgressFirewall (all traffic allowed again)
+- Policy functionality for an allowed IP
+- Allowed CIDR and port
+- Inbound connections are still allowed
+- Internal (pod network) connections are not affected
+- Cluster nodes selected with a node selector
 
-**Run E2E Tests**:
+**Run E2E Tests** (from `test/`, against a KinD cluster created with `contrib/kind.sh`):
 ```bash
-# Local Kind cluster
-make test-e2e GINKGO_FOCUS="egress firewall"
-
-# OpenShift cluster
-make test-e2e-openshift GINKGO_FOCUS="EgressFirewall"
+make control-plane WHAT="e2e egress firewall policy validation"
 ```
 
 ### Manual Testing
@@ -994,7 +1037,7 @@ spec:
   # Allow egress to specific external API
   - type: Allow
     to:
-      dnsName: api.github.com.
+      dnsName: api.github.com
     ports:
     - protocol: TCP
       port: 443
@@ -1004,32 +1047,32 @@ spec:
       cidrSelector: 0.0.0.0/0
 ```
 
+The `ovn-nbctl` commands below run against the zone's local NBDB, for example with
+`kubectl exec -n ovn-kubernetes <ovnkube-node pod> -c nb-ovsdb -- ovn-nbctl ...`.
+
 **Verify ACLs**:
 ```bash
 # List ACLs for namespace
-ovn-nbctl find ACL external_ids:owner-type=EgressFirewall external_ids:name=prod
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=EgressFirewall' 'external_ids:"k8s.ovn.org/name"=prod'
 
-# Example output:
-# _uuid               : abcd-1234-5678
+# Example output (abbreviated):
 # action              : allow
-# direction           : from-lport
-# match               : "inport == @prod && (ip4.dst == 10.0.0.0/8 && ip4.dst != 10.244.0.0/16)"
+# direction           : to-lport
+# match               : "(ip4.dst == 10.0.0.0/8 && ip4.dst != 10.244.0.0/16) && inport == @a4743249366342378346"
+# name                : "EF:prod:0"
 # priority            : 10000
-# external_ids        : {name=prod, owner-controller=default-network-controller, owner-type=EgressFirewall, rule-idx="0"}
+# tier                : 2
+# external_ids        : {"k8s.ovn.org/id"="default-network-controller:EgressFirewall:prod:0", "k8s.ovn.org/name"=prod, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressFirewall, rule-index="0"}
 
-# Check namespace Port_Group
-ovn-nbctl get Port_Group prod acls
-# Expected: List of ACL UUIDs for egress firewall rules
+# Check namespace Port_Group (its name is a hash, look it up by external_ids)
+ovn-nbctl --columns=name,acls find Port_Group 'external_ids:"k8s.ovn.org/owner-type"=Namespace' 'external_ids:"k8s.ovn.org/name"=prod'
+# Expected: acls contains the UUIDs of the egress firewall ACLs
 ```
 
 **Verify Address Sets** (for DNS rules):
 ```bash
-# List address sets for DNS rule
-ovn-nbctl find Address_Set external_ids:dns-name=api.github.com.
-
-# Check addresses
-ovn-nbctl get Address_Set "egress-firewall.prod.api.github.com.v4" addresses
-# Output: ["140.82.121.5", "140.82.121.6"]
+ovn-nbctl find Address_Set 'external_ids:"k8s.ovn.org/owner-type"=EgressFirewallDNS'
+# Expected: one address set per DNS name and IP family, k8s.ovn.org/name holds the DNS name
 ```
 
 **Check Status**:
@@ -1038,6 +1081,8 @@ kubectl get egressfirewall -n prod default -o yaml
 
 # Expected status:
 # status:
+#   messages:
+#   - '<zone>: EgressFirewall Rules applied'     (one entry per zone)
 #   status: EgressFirewall Rules applied
 ```
 
@@ -1068,41 +1113,38 @@ kubectl exec -n prod test-pod -- curl https://www.google.com
 
 **Diagnosis**:
 ```bash
-# 1. Check EgressFirewall exists
-kubectl get egressfirewall -n prod default
+# 1. Check EgressFirewall exists and is named "default"
+kubectl get egressfirewall -n prod
 
 # 2. Check status
-kubectl get egressfirewall -n prod default -o jsonpath='{.status.status}'
-# Expected: "EgressFirewall Rules applied"
-# If error: Check .status.messages for details
+kubectl get egressfirewall -n prod default -o jsonpath='{.status}'
+# Expected: status "EgressFirewall Rules applied" and one "<zone>: EgressFirewall Rules applied" message per zone
+# On error: "<zone>: EgressFirewall Rules not correctly applied: <error>"
 
 # 3. Check namespace Port_Group exists
-ovn-nbctl find Port_Group external_ids:owner-type=Namespace external_ids:name=prod
-# Expected: Port_Group with name like "prod"
+ovn-nbctl find Port_Group 'external_ids:"k8s.ovn.org/owner-type"=Namespace' 'external_ids:"k8s.ovn.org/name"=prod'
+# Expected: a Port_Group with a hashed name (a<number>) and the pods' ports
 
-# 4. Check ACLs attached to Port_Group
-ovn-nbctl get Port_Group prod acls
-# Expected: List of ACL UUIDs
+# 4. Check ACLs for EgressFirewall
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=EgressFirewall' 'external_ids:"k8s.ovn.org/name"=prod'
+# Expected: ACLs with priorities 10000, 9999, etc., whose UUIDs are listed in the Port_Group's acls column
 
-# 5. Check ACLs for EgressFirewall
-ovn-nbctl find ACL external_ids:owner-type=EgressFirewall external_ids:name=prod
-# Expected: ACLs with priorities 10000, 9999, etc.
-
-# 6. Check controller logs
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep -i "egress.*firewall"
+# 5. Check controller logs
+kubectl logs -n ovn-kubernetes <ovnkube-node pod> -c ovnkube-controller | grep -i "egress.*firewall"
 ```
 
 **Common Causes**:
-1. **EgressFirewall name is not "default"**: Only name `default` is recognized per namespace
-2. **Namespace network not ready**: UDN processing, primary network not assigned
-3. **Port_Group doesn't exist**: Namespace controller failed to create Port_Group
-4. **ACL creation failed**: Check controller logs for NBDB transaction errors
-5. **Pods not in Port_Group**: Pod LSPs not added to namespace Port_Group
+1. **Feature not enabled**: `--enable-egress-firewall` is not set, so the controller is not started
+2. **Invalid rule**: one rule failing validation (bad CIDR, wildcard DNS name without the DNS name
+   resolver, too many rules) prevents all ACLs from being written; the error is in `status.messages`
+3. **No active network for the namespace**: for example a primary UDN whose NAD is not there yet.
+   The controller removes existing state and waits for the NAD reconciler to requeue the EgressFirewall
+4. **ACL creation failed**: Check controller logs for NBDB transaction errors (`failed configure egress firewall`)
+5. **Destination not covered**: pod subnets are always excluded; a node selector that matches no node produces no ACL
 
 **Resolution**:
 ```bash
-# Fix EgressFirewall name
-kubectl delete egressfirewall -n prod <wrong-name>
+# Fix the reported rule, then re-apply
 kubectl apply -f - <<EOF
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
@@ -1116,21 +1158,14 @@ spec:
       cidrSelector: 0.0.0.0/0
 EOF
 
-# Check namespace network status
-kubectl get namespace prod -o jsonpath='{.metadata.annotations}'
-
-# Restart controller
-kubectl delete pod -n ovn-kubernetes ovnkube-node-<node>
-
-# Verify pod LSPs are in Port_Group
-POD_LSP=$(ovn-nbctl find Logical_Switch_Port external_ids:pod="true" external_ids:namespace=prod external_ids:pod_name=test-pod | grep name | awk '{print $3}')
-ovn-nbctl get Port_Group prod ports | grep $POD_LSP
+# For a namespace with a primary UDN, check that its NetworkAttachmentDefinition exists
+kubectl get net-attach-def -n prod
 ```
 
 **Prevention**:
 - Always name EgressFirewall `default`
-- Verify namespace has primary network assigned before creating EgressFirewall
-- Monitor `egressfirewall_count` metric
+- Check `status.messages` after creating or changing an EgressFirewall
+- Monitor `ovnkube_controller_num_egress_firewalls`
 
 ---
 
@@ -1138,115 +1173,86 @@ ovn-nbctl get Port_Group prod ports | grep $POD_LSP
 
 **Symptoms**:
 - EgressFirewall rule with `dnsName` doesn't match traffic
-- Address_Set for DNS name not created
-- Status shows error: "error with DNSNameResolver"
+- Address_Set for the DNS name is empty
+- Status shows error: "error with DNSNameResolver" or "wildcard dns name is not supported as rule destination"
 
 **Diagnosis**:
 ```bash
-# 1. Check if DNSNameResolver feature is enabled
-kubectl get crd dnsnameResolvers.k8s.ovn.org
-# Expected: CRD exists
+# 1. Check the address set in NBDB
+ovn-nbctl find Address_Set 'external_ids:"k8s.ovn.org/owner-type"=EgressFirewallDNS'
+# Expected: address set(s) whose k8s.ovn.org/name is the DNS name, with resolved IPs
 
-# 2. Check DNSNameResolver object for namespace
-kubectl get dnsnameresolver -n prod
-# Expected: DNSNameResolver with name matching DNS name
+# 2. Check controller logs
+kubectl logs -n ovn-kubernetes <ovnkube-node pod> -c ovnkube-controller | grep -i "dns"
 
-# 3. Check DNSNameResolver status
-kubectl get dnsnameresolver -n prod <dns-name-hash> -o yaml
-# Expected: status.resolvedNames with IP addresses
+# Without --enable-dns-name-resolver:
+# 3. Check that the name resolves with the nameservers the container uses
+kubectl exec -n ovn-kubernetes <ovnkube-node pod> -c ovnkube-controller -- cat /etc/resolv.conf
 
-# 4. Check Address_Set in NBDB
-ovn-nbctl find Address_Set external_ids:dns-name=www.example.com.
-# Expected: Address_Set with resolved IPs
-
-# 5. Check controller logs
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "DNSNameResolver"
+# With --enable-dns-name-resolver:
+# 4. Check the DNSNameResolver objects (created in the OVN-Kubernetes namespace) and their status
+kubectl get dnsnameresolvers -n ovn-kubernetes -o yaml
+# 5. Check the cluster manager, which creates them
+kubectl logs -n ovn-kubernetes <ovnkube-control-plane pod> -c ovnkube-cluster-manager | grep -i dnsnameresolver
 ```
 
 **Common Causes**:
-1. **DNSNameResolver feature disabled**: `--enable-dns-name-resolver=false`
-2. **Invalid DNS name format**: Must end with `.` (FQDN)
-3. **DNS resolution failure**: DNS server unreachable or name doesn't exist
-4. **Address_Set creation failed**: NBDB transaction error
-
-**Resolution**:
-```bash
-# Fix DNS name format (must end with dot)
-kubectl edit egressfirewall -n prod default
-# Change: dnsName: "www.example.com"
-# To:     dnsName: "www.example.com."
-
-# Enable DNSNameResolver feature (if disabled)
-# Edit ovnkube-node DaemonSet, add flag: --enable-dns-name-resolver=true
-
-# Test DNS resolution manually
-kubectl run -n prod test-dns --image=busybox --rm -it -- nslookup www.example.com
-
-# Check DNSNameResolver Controller logs (on cluster-manager)
-kubectl logs -n ovn-kubernetes ovnkube-control-plane-<pod> -c ovnkube-cluster-manager | grep DNSNameResolver
-
-# Manually create Address_Set (temporary workaround)
-ovn-nbctl create Address_Set name=egress-firewall.prod.www.example.com.v4 addresses='["93.184.216.34"]'
-```
+1. **Wildcard name without the DNS name resolver**: wildcards need `--enable-dns-name-resolver`
+2. **DNS resolution failure**: nameserver unreachable from the ovnkube-controller container, or the name doesn't exist
+3. **All resolved IPs are inside the cluster subnets**: such IPs are never added to the address set
+4. **`DNSNameResolver` status not populated**: with `--enable-dns-name-resolver`, the addresses come from
+   the object's status, which is filled in by an external DNS component (see
+   [DNS name resolution](../../features/network-security-controls/dns-name-resolution.md))
+5. **Pod and controller see different answers**: with in-process lookups, the pod may resolve the name to
+   an IP the controller has not seen yet (short TTLs, round-robin DNS)
 
 **Prevention**:
-- Always use FQDN format with trailing dot for DNS names
 - Test DNS resolution before creating EgressFirewall
-- Monitor DNSNameResolver CRD status
+- Prefer CIDR rules for destinations with stable address ranges
 
 ---
 
 ### Scenario 3: Cluster Subnet Traffic Blocked
 
 **Symptoms**:
-- Created EgressFirewall rule with CIDR that includes cluster subnet
-- Internal pod-to-pod communication broken
-- Services unreachable
+- Created EgressFirewall rule with CIDR that includes cluster addresses
+- Some in-cluster destinations become unreachable
 
 **Diagnosis**:
 ```bash
 # 1. Check EgressFirewall rules
 kubectl get egressfirewall -n prod default -o yaml
 
-# 2. Check if rule CIDR includes cluster subnet
-# Example: Rule CIDR is 10.0.0.0/8, cluster subnet is 10.244.0.0/16
-
-# 3. Verify ACL match includes cluster subnet exclusion
-ovn-nbctl find ACL external_ids:name=prod external_ids:rule-idx="0"
+# 2. Verify the ACL match includes the exclusion of the namespace network's subnets
+ovn-nbctl --columns=priority,action,match find ACL 'external_ids:"k8s.ovn.org/owner-type"=EgressFirewall' 'external_ids:"k8s.ovn.org/name"=prod' 'external_ids:rule-index="0"'
 # Expected: Match includes "&& ip4.dst != 10.244.0.0/16"
 
-# 4. If exclusion missing, check controller logs for subnet detection
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "clusterSubnetIntersection"
-
-# 5. Get cluster subnets for namespace's network
-kubectl get network <primary-network> -o jsonpath='{.spec.subnets}'
+# 3. Check whether the blocked destination is a pod IP or a node IP
+kubectl get pods -A -o wide | grep <destination-ip>
+kubectl get nodes -o wide | grep <destination-ip>
 ```
 
 **Common Causes**:
-1. **Controller failed to detect cluster subnet intersection**: Bug in intersection logic
-2. **ACL created without exclusion**: NBDB transaction applied partial match
-3. **Multiple cluster subnets, only some excluded**: Controller missed some subnets
+1. **Destination is a node IP or a host-network pod**: only the pod subnets of the namespace's active
+   network are excluded. Node addresses match CIDR rules such as `0.0.0.0/0`
+2. **Namespace is on a primary UDN**: the excluded subnets are the UDN's subnets, not the default
+   cluster subnets
 
 **Resolution**:
-```bash
-# Delete and re-create EgressFirewall to trigger re-calculation
-kubectl delete egressfirewall -n prod default
-kubectl apply -f egressfirewall.yaml
-
-# Manually fix ACL match (temporary workaround)
-# Get ACL UUID
-ACL_UUID=$(ovn-nbctl find ACL external_ids:name=prod external_ids:rule-idx="0" | grep _uuid | awk '{print $3}')
-
-# Update match to include exclusion
-ovn-nbctl set ACL $ACL_UUID match="inport == @prod && (ip4.dst == 10.0.0.0/8 && ip4.dst != 10.244.0.0/16)"
-
-# Restart controller
-kubectl delete pod -n ovn-kubernetes ovnkube-node-<node>
+```yaml
+# Add an Allow rule for the nodes before the Deny rule
+- type: Allow
+  to:
+    nodeSelector:
+      matchLabels:
+        node-role.kubernetes.io/control-plane: ""
+- type: Deny
+  to:
+    cidrSelector: 0.0.0.0/0
 ```
 
 **Prevention**:
-- Avoid CIDR rules that overlap with cluster subnets
-- Use more specific CIDR ranges
+- Order rules so that required in-cluster, non-pod destinations are allowed before broad Deny rules
 - Test internal communication after creating EgressFirewall
 
 ---
@@ -1267,41 +1273,30 @@ kubectl get egressfirewall -n prod default -o jsonpath='{.spec.egress[0].to.node
 kubectl get nodes -l <node-selector>
 
 # 3. Check ACL match for node IPs
-ovn-nbctl find ACL external_ids:name=prod external_ids:rule-idx="0"
-# Expected: Match includes all node IPs
+ovn-nbctl --columns=match find ACL 'external_ids:"k8s.ovn.org/name"=prod' 'external_ids:rule-index="0"'
+# Expected: Match includes all host addresses of the matching nodes
 
-# 4. Check cache entry for hasNodeSelector flag
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "hasNodeSelector"
+# 4. Check if a node event triggered reconciliation
+kubectl logs -n ovn-kubernetes <ovnkube-node pod> -c ovnkube-controller | grep "Syncing egress firewall.*due to node.*change"
 
-# 5. Check if node watch triggered reconciliation
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "Syncing egress firewall.*due to node.*change"
+# 5. Check node host CIDRs annotation
+kubectl get node worker-1 -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/host-cidrs}'
 ```
 
 **Common Causes**:
-1. **Node controller not running**: Node watch not started
-2. **Cache `hasNodeSelector` not set**: Bug in rule parsing
-3. **Node IP annotation missing**: `k8s.ovn.org/host-cidrs` not present
-4. **Node reconciliation failed**: Check controller logs for errors
+1. **Node host CIDRs annotation missing or invalid**: `k8s.ovn.org/host-cidrs` is the source of the
+   node addresses; an error reading it fails the EgressFirewall and is reported in `status.messages`
+2. **Selector matches no node**: no ACL is created for that rule
+3. **Node reconciliation failed**: Check controller logs for errors
 
 **Resolution**:
 ```bash
-# Trigger manual reconciliation by updating EgressFirewall
-kubectl annotate egressfirewall -n prod default dummy=trigger --overwrite
-
-# Check node host CIDRs annotation
-kubectl get node worker-1 -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/host-cidrs}'
-# Expected: JSON array of IP addresses
-
-# Restart controller
-kubectl delete pod -n ovn-kubernetes ovnkube-node-<node>
-
-# Verify node watch is active
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "Starting.*node.*controller"
+# Any spec change requeues the EgressFirewall; metadata-only changes (labels, annotations) do not
+kubectl edit egressfirewall -n prod default
 ```
 
 **Prevention**:
 - Ensure nodes have `k8s.ovn.org/host-cidrs` annotation
-- Monitor node controller health
 - Test node selector rules after adding new nodes
 
 ---
@@ -1319,44 +1314,28 @@ kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep 
 kubectl get egressfirewall -n prod default -o jsonpath='{.spec.egress}' | jq length
 # Example: 3 rules
 
-# 2. Count ACLs in NBDB for namespace
-ovn-nbctl find ACL external_ids:owner-type=EgressFirewall external_ids:name=prod | grep -c "^_uuid"
-# Expected: Same count as .spec.egress
+# 2. List rule indices of the ACLs in NBDB for the namespace
+ovn-nbctl --columns=name,priority,external_ids find ACL 'external_ids:"k8s.ovn.org/owner-type"=EgressFirewall' 'external_ids:"k8s.ovn.org/name"=prod'
+# Expected: rule-index "0", "1", "2" if there are 3 rules
 
-# If counts don't match, find stale ACLs:
-# 3. List all rule indices
-ovn-nbctl find ACL external_ids:name=prod | grep rule-idx
-# Expected: rule-idx="0", "1", "2" (no "3", "4", etc. if only 3 rules)
-
-# 4. Check controller logs for stale ACL cleanup
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "deleting stale ACLs"
+# 3. Check controller logs for cleanup errors
+kubectl logs -n ovn-kubernetes <ovnkube-node pod> -c ovnkube-controller | grep "error deleting stale ACLs"
 ```
 
 **Common Causes**:
-1. **Stale ACL cleanup failed**: NBDB transaction error
-2. **Controller didn't reconcile after rule deletion**: Cache prevented update
-3. **Rule index not stored in ACL external IDs**: Old ACLs from previous version
+1. **Stale ACL cleanup failed**: NBDB transaction error, reported in the status message
+2. **Off-by-one in the stale predicate**: `sync` only selects ACLs with `rule-index > len(spec.egress)`,
+   so the ACL whose index equals the new rule count is not selected by that predicate
+3. **EgressFirewall deleted while the controller was down**: handled by `initialSync` at the next start
 
 **Resolution**:
 ```bash
-# Delete stale ACLs manually
-# Get ACL UUIDs with rule index >= current rule count
-for uuid in $(ovn-nbctl find ACL external_ids:name=prod | grep -A1 'rule-idx="3"' | grep _uuid | awk '{print $3}'); do
-    ovn-nbctl --if-exists remove Port_Group prod acls $uuid
-    ovn-nbctl destroy ACL $uuid
-done
-
-# Trigger reconciliation
-kubectl annotate egressfirewall -n prod default dummy=force --overwrite
-
-# Restart controller to trigger full sync
-kubectl delete pod -n ovn-kubernetes ovnkube-node-<node>
+# Restart the controller to run the initial sync
+kubectl delete pod -n ovn-kubernetes <ovnkube-node pod>
 ```
 
 **Prevention**:
-- Monitor ACL count per namespace
-- Verify stale ACL cleanup in controller logs after rule deletion
-- Run periodic NBDB cleanup
+- Verify the ACL list after removing rules
 
 ---
 
@@ -1368,44 +1347,58 @@ The controller exposes egress firewall-specific metrics:
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `ovnkube_controller_egressfirewall_count` | Gauge | - | Number of EgressFirewalls in cluster |
-| `ovnkube_controller_egressfirewall_rule_count` | Gauge | - | Total number of egress firewall rules across all namespaces |
+| `ovnkube_controller_num_egress_firewalls` | Gauge | - | The number of egress firewall policies |
+| `ovnkube_controller_num_egress_firewall_rules` | Gauge | - | The number of egress firewall rules defined |
 
 **Example Queries**:
 ```promql
 # Total EgressFirewalls
-ovnkube_controller_egressfirewall_count
+ovnkube_controller_num_egress_firewalls
 
 # Total egress firewall rules
-ovnkube_controller_egressfirewall_rule_count
+ovnkube_controller_num_egress_firewall_rules
 
 # Average rules per EgressFirewall
-ovnkube_controller_egressfirewall_rule_count / ovnkube_controller_egressfirewall_count
+ovnkube_controller_num_egress_firewall_rules / ovnkube_controller_num_egress_firewalls
 ```
+
+Each ovnkube-controller counts the EgressFirewalls it has applied, so every zone reports
+its own value.
 
 **Metrics Updates**:
 ```go
-// On EgressFirewall creation
-metrics.IncrementEgressFirewallCount()
-numRules := uint32(len(ef.Spec.Egress))
-metrics.UpdateEgressFirewallRuleCount(float64(numRules))
+// In setEgressFirewallStatus, after a successful apply
+newCount := uint32(len(egressFirewall.Spec.Egress))
+if prev, ok := oc.ruleCounter.Load(key); ok {
+    // update: adjust rule count by delta
+    // metrics.UpdateEgressFirewallRuleCount(float64(delta))
+} else {
+    // create: increment EF count and add all rules
+    metrics.IncrementEgressFirewallCount()
+    metrics.UpdateEgressFirewallRuleCount(float64(newCount))
+}
+oc.ruleCounter.Store(key, newCount)
 
-// On EgressFirewall deletion
-numRules, _ := oc.ruleCounter.Load(key)
-metrics.UpdateEgressFirewallRuleCount(float64(-numRules.(uint32)))
+// In sync, on deletion
+numRules, ok := oc.ruleCounter.Load(key)
+if ok {
+    metrics.UpdateEgressFirewallRuleCount(float64(-numRules.(uint32)))
+    oc.ruleCounter.Delete(key)
+}
 metrics.DecrementEgressFirewallCount()
 ```
 
 ### Common Metrics
 
-**Work Queue Metrics** (inherited from controller framework):
+**Work Queue Metrics** (registered by `go-controller/pkg/metrics/workqueue.go` with the
+`ovnkube_controller_workqueue_` prefix and a `name` label):
 
 | Metric | Labels | Description |
 |--------|--------|-------------|
-| `workqueue_depth` | `name="egress-firewall"` | Current number of EgressFirewalls queued |
-| `workqueue_depth` | `name="egress-firewall-node"` | Current number of node events queued |
-| `workqueue_adds_total` | `name` | Total number of events added to queue |
-| `workqueue_retries_total` | `name` | Total number of reconciliation retries |
+| `ovnkube_controller_workqueue_depth` | `name="egress-firewall-controller"` | Current number of EgressFirewalls queued |
+| `ovnkube_controller_workqueue_depth` | `name="egress-firewall-controller-node"` | Current number of node events queued |
+| `ovnkube_controller_workqueue_adds_total` | `name` | Total number of events added to queue |
+| `ovnkube_controller_workqueue_retries_total` | `name` | Total number of reconciliation retries |
 
 ### Logs
 
@@ -1414,65 +1407,53 @@ metrics.DecrementEgressFirewallCount()
 | Log Level | Message Pattern | Meaning |
 |-----------|-----------------|---------|
 | `V(3)` | `Syncing node %q for egress firewall` | Node event triggered reconciliation check |
-| `V(4)` | `Unable to decrement egress firewall rule count, cache miss for key: %s` | Metrics cache inconsistency (non-critical) |
+| `V(4)` | `Unable to decrement egress firewall rule count, cache miss for key: %s` | No rule count recorded for a deleted EgressFirewall (non-critical) |
 | `V(5)` | `Syncing EgressFirewall %s` | Starting reconciliation |
-| `V(5)` | `Skipping egress firewall %s/%s: primary network not ready` | Namespace network not assigned yet |
-| `Info` | `Adding egressFirewall %s in namespace %s` | EgressFirewall created |
-| `Info` | `Removing egress firewall %s` | EgressFirewall deleted |
+| `Info` | `Starting EgressFirewall controller` | Controller start |
+| `Info` | `Adding egressFirewall %s in namespace %s` | EgressFirewall being applied |
+| `Info` | `Removing egress firewall %s` | EgressFirewall state being removed |
 | `Info` | `Syncing egress firewall %s due to node %q change` | Node event triggered specific EgressFirewall reconciliation |
-| `Warning` | `Egress Firewall rule: %#v has no destination...ignoring` | Invalid rule (no CIDR, DNS, or node selector) |
-| `Warning` | `Found multiple port groups associated with the same ACL %q` | Unexpected state during cleanup |
-| `Error` | `cannot create EgressFirewall Rule to destination %s for namespace %s` | Rule validation failed |
-| `Error` | `error with DNSNameResolver` | DNS resolution failed |
+| `Warning` | `Egress Firewall rule: %#v has no destination...ignoring` | Rule resolved to no destination (e.g. node selector matching no node) |
+| `Warning` | `Found multiple port groups associated with the same ACL %q` | Unexpected state during startup cleanup |
+
+Rule validation and DNS errors (`cannot create EgressFirewall Rule to destination ...`,
+`error with DNSNameResolver - ...`) are returned from `sync`; they show up in the
+controller framework's retry logging and in the EgressFirewall status message.
 
 **Log Query Examples**:
 ```bash
 # Check for reconciliation errors
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep -i "error.*egress.*firewall"
-
-# Check for DNS resolution issues
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "DNSNameResolver"
+kubectl logs -n ovn-kubernetes <ovnkube-node pod> -c ovnkube-controller | grep -i "error.*egress.*firewall"
 
 # Check for node-triggered reconciliations
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "due to node.*change"
-
-# Check for stale ACL cleanup
-kubectl logs -n ovn-kubernetes ovnkube-node-<node> -c ovnkube-controller | grep "deleting stale ACLs"
+kubectl logs -n ovn-kubernetes <ovnkube-node pod> -c ovnkube-controller | grep "due to node.*change"
 ```
 
 ### Events
 
-The controller does **not** emit Kubernetes events directly. However, EgressFirewall **status** is updated:
+The controller does **not** emit Kubernetes events. EgressFirewall **status** is updated instead:
 
 ```bash
 kubectl get egressfirewall -n prod default -o yaml
 
 # Example status:
 # status:
-#   status: "EgressFirewall Rules applied"
-#   messages: []
-
-# Error example:
-# status:
-#   status: ""
 #   messages:
-#   - "cannot create EgressFirewall Rule to destination 10.0.0.0/33: invalid CIDR"
+#   - 'node-1: EgressFirewall Rules applied'
+#   - 'node-2: EgressFirewall Rules applied'
+#   status: EgressFirewall Rules applied
+
+# Error example (message written by the zone that failed):
+# status:
+#   messages:
+#   - 'node-1: EgressFirewall Rules not correctly applied: cannot create EgressFirewall Rule to destination 10.0.0.0/33 for namespace prod: invalid CIDR address: 10.0.0.0/33'
 ```
 
 ### Health Checks
 
-**Readiness**:
-- Controller has no explicit readiness probe
-- Considered ready when EgressFirewall informer cache is synced
-- Check via controller startup logs:
-  ```
-  I0417 10:00:00.123456 1 egressfirewall.go:374] Starting EgressFirewall controller
-  I0417 10:00:01.234567 1 egressfirewall.go:380] EgressFirewall controller started
-  ```
-
-**Liveness**:
-- No explicit liveness probe
-- If controller crashes, ovnkube-controller container restarts
+The controller has no readiness or liveness probe of its own. It is started with
+`controller.StartWithInitialSync`, which runs `initialSync` before the workers start; a
+failure there fails the start of the default network controller.
 
 **Manual Health Check**:
 ```bash
@@ -1491,7 +1472,7 @@ spec:
 EOF
 
 # Check if ACLs created
-ovn-nbctl find ACL external_ids:owner-type=EgressFirewall external_ids:name=default
+ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/owner-type"=EgressFirewall' 'external_ids:"k8s.ovn.org/name"=default'
 # Expected: At least one ACL
 
 # Clean up
@@ -1504,57 +1485,15 @@ kubectl delete egressfirewall -n default default
 
 ### Resource Requirements
 
-**CPU Usage**:
-- **Idle**: 1-5 mCPU (no EgressFirewall churn)
-- **Steady State**: 5-10 mCPU (occasional rule updates)
-- **Peak**: 50-200 mCPU (EgressFirewall creation with many rules, DNS resolution)
-
-**Memory Usage**:
-- **Baseline**: 20-50 MB (controller overhead)
-- **Per EgressFirewall**: 500KB-2MB (cache entry, rule parsing)
-- **Per DNS Rule**: 1-5 MB (Address_Set, DNSNameResolver integration)
-- **Typical Cluster** (20 namespaces with EgressFirewalls, 100 total rules): 100-150 MB
-
 **NBDB Impact**:
-- **Per EgressFirewall**: N ACLs (N = number of rules)
-- **Per DNS Rule**: 2 Address_Sets (IPv4 + IPv6)
-- **Example**: Namespace with 10 rules (5 CIDR, 3 DNS, 2 node selector) → 10 ACLs + 6 Address_Sets
+- **Per EgressFirewall**: up to N ACLs (N = number of rules), in every zone
+- **Per DNS name**: one address set per enabled IP family, shared by all namespaces using the name
+- **Example**: Namespace with 10 rules (5 CIDR, 3 DNS, 2 node selector) on a dual-stack cluster → 10 ACLs + 6 Address_Sets
 
-### Latency
-
-**Reconciliation Times**:
-
-| Operation | Typical Latency | Worst Case |
-|-----------|-----------------|------------|
-| EgressFirewall Create (5 CIDR rules) | 50-200ms | 1s |
-| EgressFirewall Create (5 DNS rules) | 200-1000ms | 5s (DNS resolution time) |
-| EgressFirewall Update (add 1 rule) | 50-200ms | 1s |
-| EgressFirewall Delete | 100-500ms | 2s (cleanup ACLs + Address_Sets) |
-| Node Event (with node selector rules) | 100-500ms per affected EgressFirewall | 2s |
-
-**Factors Affecting Latency**:
-- Number of rules (more rules = more ACLs to create)
-- DNS resolution time (depends on DNS server latency)
-- Number of nodes matching node selector
-- NBDB transaction time (network latency, NBDB load)
-
-### Throughput
-
-**Event Processing Rate**:
-
-| Event Type | Max Rate (events/sec) | Bottleneck |
-|------------|----------------------|------------|
-| EgressFirewall Create/Update | 10-20/s | NBDB transactions, DNS resolution |
-| Node Update | 50-100/s | EgressFirewall reconciliation for node selector rules |
-
-**Scalability Limits**:
-
-| Metric | Limit | Reason |
-|--------|-------|--------|
-| EgressFirewalls per cluster | 1000-2000 | One per namespace, NBDB ACL count |
-| Rules per EgressFirewall | 8000 (hard limit) | Priority range (10000-2000) |
-| DNS rules per cluster | 500-1000 | DNSNameResolver overhead, Address_Set count |
-| Node selector rules per cluster | 100-200 | Node watch event amplification |
+**Hard Limits**:
+- Rule indices above 8000 are rejected (priority range 10000-2000)
+- Stale ACL removal at startup is batched in groups of 80000 ACLs (`aclChangePGBatchSize`) to stay
+  within the NBDB transaction timeout
 
 ### Optimization Strategies
 
@@ -1563,52 +1502,36 @@ kubectl delete egressfirewall -n default default
 Skip reconciliation if nothing relevant changed:
 
 ```go
-// Compare cache entries to detect changes
-if entriesEqual(existingEntry, newEntry) && !existingEntry.hasNodeSelector {
-    return nil  // No changes, skip NBDB operations
+if existingEntry != nil && existingEntry.hasNodeSelector {
+    // Node selector rules depend on node state; always recalculate.
+} else if entriesEqual(existingEntry, newEntry) {
+    return updateErr
 }
 ```
 
 **2. Batch ACL Operations**
 
-All ACL operations are batched into a single NBDB transaction:
+All ACL operations of one EgressFirewall are batched into a single NBDB transaction:
 
 ```go
 var ops []ovsdb.Operation
 for _, rule := range ef.egressRules {
-    ops, err = libovsdbops.CreateOrUpdateACLsOps(oc.nbClient, ops, acl)
-    ops, err = libovsdbops.AddACLsToPortGroupOps(oc.nbClient, ops, pgName, acl)
+    // ...
+    ops, err = oc.createEgressFirewallACLOps(ops, egressFirewallACL, pgName)
 }
 _, err = libovsdbops.TransactAndCheck(oc.nbClient, ops)
 ```
 
 **3. Cluster Subnet Intersection Pre-Calculation**
 
-Cluster subnet exclusion is calculated once during rule parsing:
-
-```go
-// Store intersection info in matchTarget
-clusterSubnetIntersection []*net.IPNet
-
-// ACL match generation uses pre-calculated intersection
-for _, clusterSubnet := range target.clusterSubnetIntersection {
-    l3Match += fmt.Sprintf(" && ip4.dst != %s", clusterSubnet.String())
-}
-```
+The intersection with the network's subnets is calculated once per rule during rule
+parsing and carried in `matchTarget.clusterSubnetIntersection`; match generation only
+renders it.
 
 **4. Node Selector Optimization**
 
-Only reconcile EgressFirewalls that have node selector rules on node events:
-
-```go
-for _, namespace := range efNamespaces {
-    entry, ok := oc.cache.Load(namespace)
-    if ok && entry.hasNodeSelector {
-        // Only reconcile EgressFirewalls with hasNodeSelector=true
-        oc.controller.Reconcile(namespace + "/default")
-    }
-}
-```
+On node events only EgressFirewalls whose cache entry has `hasNodeSelector` set are
+requeued (see [Node Event Handling](#node-event-handling)).
 
 ---
 
@@ -1624,30 +1547,36 @@ Each zone controller creates/updates ACLs in its **local NBDB**. ACLs are attach
 ```
 Zone A (Node 1):
   - Pod web-1 (10.244.0.5) in namespace "prod"
-  - Namespace Port_Group "prod" contains web-1's LSP (zone-local)
-  - EgressFirewall ACL attached to "prod" Port_Group
-  - ACL match: inport == @prod && (ip4.dst == 0.0.0.0/0)
+  - Namespace Port_Group for "prod" contains web-1's LSP (zone-local)
+  - EgressFirewall ACLs attached to that Port_Group
+  - ACL match: (ip4.dst == 0.0.0.0/0 && ip4.dst != 10.244.0.0/16) && inport == @<port group>
 
 Zone B (Node 2):
   - Pod web-2 (10.244.1.10) in namespace "prod"
-  - Namespace Port_Group "prod" contains web-2's LSP (zone-local)
-  - EgressFirewall ACL attached to "prod" Port_Group (same ACLs as Zone A)
-  - ACL match: inport == @prod && (ip4.dst == 0.0.0.0/0)
+  - Namespace Port_Group for "prod" contains web-2's LSP (zone-local)
+  - EgressFirewall ACLs attached to that Port_Group (same ACLs as Zone A)
+  - ACL match: (ip4.dst == 0.0.0.0/0 && ip4.dst != 10.244.0.0/16) && inport == @<port group>
 ```
 
-**Address_Sets** (for DNS rules): Created in **local NBDB** but synchronized by DNSNameResolver controller across all zones.
+**Address_Sets** (for DNS rules): created and updated by each zone's own DNS name resolver in
+its **local NBDB**. Without `--enable-dns-name-resolver` every zone resolves the names
+independently, so the contents can differ briefly between zones. With it, all zones read the
+same `DNSNameResolver` objects.
+
+**Status**: every zone writes its own entry in `status.messages`; the cluster manager derives
+`status.status` from them.
 
 ### Cross-Zone Communication
 
-EgressFirewall ACLs apply to **egress traffic only** (pod → external destination), not cross-zone pod-to-pod traffic.
+EgressFirewall ACLs apply to traffic leaving the pod network, not cross-zone pod-to-pod traffic.
 
-**Intra-Zone Egress** (Pod in Zone A → External):
+**Egress** (Pod in Zone A → External):
 ```
 1. Packet originates from web-1 (10.244.0.5) in Zone A
-2. OVN evaluates ACLs on web-1's LSP (Zone A NBDB)
-3. EgressFirewall ACL matches: inport == @prod && ip4.dst == <external-ip>
+2. OVN evaluates the to-lport ACLs of web-1's logical switch (Zone A NBDB)
+3. EgressFirewall ACL matches: inport == @<port group> && ip4.dst == <external-ip>
 4. Action: allow or drop
-5. If allowed, packet forwarded to gateway router → external
+5. If allowed, packet continues towards the cluster router and the gateway
 ```
 
 **Inter-Zone Pod Traffic** (Pod in Zone A → Pod in Zone B):
@@ -1659,7 +1588,7 @@ EgressFirewall ACLs apply to **egress traffic only** (pod → external destinati
 5. Traffic proceeds without EgressFirewall filtering
 ```
 
-**Key Point**: Cluster subnet exclusion ensures EgressFirewall never filters internal cluster traffic, regardless of zone boundaries.
+**Key Point**: Cluster subnet exclusion keeps pod-to-pod traffic out of CIDR rules, regardless of zone boundaries.
 
 ### NBDB Operations
 
@@ -1673,14 +1602,14 @@ ops, err = libovsdbops.AddACLsToPortGroupOps(oc.nbClient, ops, pgName, egressFir
 
 // Execute transaction
 _, err = libovsdbops.TransactAndCheck(oc.nbClient, ops)
+
+// Removal: drop the references from the port group
+err = libovsdbops.DeleteACLsFromPortGroups(oc.nbClient, []string{pgName}, egressFirewallACLs...)
 ```
 
-**Address_Set Operations** (for DNS rules):
-```go
-// DNSNameResolver creates Address_Sets via DNSNameResolver Controller (cluster-manager)
-// EgressFirewall controller just references them by name in ACL match
-match = fmt.Sprintf("inport == @%s && (ip4.dst == $%s)", pgName, addressSetName)
-```
+**Address_Set Operations** (for DNS rules): performed by the DNS name resolver through the
+address set factory (`NewAddressSet`, `SetAddresses`). The EgressFirewall controller only
+references the address sets by hashed name in the ACL match.
 
 ---
 
@@ -1721,11 +1650,11 @@ type destination struct {
 **cacheEntry Struct**:
 ```go
 type cacheEntry struct {
-    pgName            string  // Namespace Port_Group name
-    hasNodeSelector   bool    // True if any rule has node selector
-    subnetsKey        string  // Cluster subnets hash
-    efResourceVersion string  // EgressFirewall resourceVersion
-    logHash           string  // ACL logging levels hash
+    pgName            string        // Namespace Port_Group name
+    hasNodeSelector   bool          // True if any rule has node selector
+    subnets           []*net.IPNet  // Subnets of the namespace's active network
+    efResourceVersion string        // EgressFirewall resourceVersion
+    logHash           string        // ACL logging levels, "<allow>|<deny>"
 }
 ```
 
@@ -1749,49 +1678,23 @@ const (
 
 ### Key Methods
 
-**sync** (Main Reconciliation Entry Point):
+**sync** (Main Reconciliation Entry Point): see
+[EgressFirewall Reconciliation Logic](#egressfirewall-reconciliation-logic).
+
+**syncNAD** (NAD Reconciler):
 ```go
-func (oc *EFController) sync(key string) error {
-    namespace, efName, err := cache.SplitMetaNamespaceKey(key)
-    oc.cache.LockKey(namespace)
-    defer oc.cache.UnlockKey(namespace)
-
-    existingEntry, _ := oc.cache.Load(namespace)
-    var newEntry *cacheEntry
-
-    ef, err := oc.efLister.EgressFirewalls(namespace).Get(efName)
-    if err != nil {
-        // Deletion path
-        if existingEntry != nil {
-            err = oc.deleteEgressFirewall(namespace, existingEntry.pgName)
-            oc.cache.Delete(namespace)
-        }
+func (oc *EFController) syncNAD(key string) error {
+    // ...
+    namespace, _, err := cache.SplitMetaNamespaceKey(key)
+    // ...
+    // Only reconcile namespace EF for primary network changes. Secondary NADs are irrelevant for EF.
+    if ni := oc.networkManager.GetNetInfoForNADKey(key); ni != nil && !ni.IsPrimaryNetwork() {
         return nil
     }
-
-    // Build new cache entry
-    activeNetwork, err := oc.networkManager.GetActiveNetworkForNamespace(namespace)
-    aclLoggingLevels, err := oc.getNamespaceACLLogging(namespace)
-    newEntry = &cacheEntry{
-        pgName:            getNamespacePortGroupName(namespace, activeNetwork),
-        subnetsKey:        subnetsKeyForNetInfo(activeNetwork),
-        efResourceVersion: ef.ResourceVersion,
-        logHash:           aclLogHash(aclLoggingLevels),
-    }
-
-    // Skip if nothing changed
-    if entriesEqual(existingEntry, newEntry) && !existingEntry.hasNodeSelector {
-        return nil
-    }
-
-    // Apply EgressFirewall
-    err = oc.addEgressFirewall(ef, newEntry)
-    oc.cache.Store(namespace, newEntry)
-
-    // Cleanup stale ACLs
-    err = oc.deleteStaleACLs(namespace, ef, newEntry.pgName)
-
-    return err
+    // On delete, NAD controller has already removed the NAD from its cache, so we can't tell if it was
+    // primary or secondary. Reconcile anyway as a safe fallback.
+    oc.controller.Reconcile(namespace + "/" + egressFirewallName)
+    return nil
 }
 ```
 
@@ -1800,33 +1703,20 @@ func (oc *EFController) sync(key string) error {
 func (oc *EFController) addEgressFirewall(egressFirewall *egressfirewallapi.EgressFirewall, c *cacheEntry) error {
     // Parse and validate rules
     ef, err := oc.buildEgressFirewallConstruct(egressFirewall, c)
-
+    // ...
     // Get ACL logging configuration
     aclLoggingLevels, err := oc.getNamespaceACLLogging(ef.namespace)
-
+    // ...
     // Create ACLs
-    err = oc.addEgressFirewallRules(ef, c.pgName, aclLoggingLevels)
-
-    return err
-}
-```
-
-**updateEgressFirewallForNode** (Node Event Handler):
-```go
-func (oc *EFController) updateEgressFirewallForNode(nodeName string) error {
-    efNamespaces := oc.cache.GetKeys()
-
-    for _, namespace := range efNamespaces {
-        entry, ok := oc.cache.Load(namespace)
-        if ok && entry.hasNodeSelector {
-            // Reconcile EgressFirewall
-            oc.controller.Reconcile(namespace + "/default")
-        }
+    if err := oc.addEgressFirewallRules(ef, c.pgName, aclLoggingLevels); err != nil {
+        return err
     }
-
     return nil
 }
 ```
+
+**updateEgressFirewallForNode** (Node Event Handler): see
+[Node Event Handling](#node-event-handling).
 
 ### Update Filters
 
@@ -1877,7 +1767,7 @@ func efNodeNeedsUpdate(oldNode, newNode *corev1.Node) bool {
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `cidrSelector` | `string` | No | CIDR notation (e.g., `192.0.2.0/24`, `2001:db8::/32`). |
-| `dnsName` | `string` | No | Fully qualified domain name (must end with `.`). |
+| `dnsName` | `string` | No | Domain name; a trailing dot is optional. A leading `*.` wildcard matches exactly one label and requires the DNS name resolver feature. |
 | `nodeSelector` | `metav1.LabelSelector` | No | Node label selector (matches node host addresses). |
 
 **EgressFirewallPort**:
@@ -1891,8 +1781,8 @@ func efNodeNeedsUpdate(oldNode, newNode *corev1.Node) bool {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `status` | `string` | `"EgressFirewall Rules applied"` or error message. |
-| `messages` | `[]string` | List of error/warning messages. |
+| `status` | `string` | Aggregated status written by the cluster manager, e.g. `"EgressFirewall Rules applied"`. |
+| `messages` | `[]string` | One message per zone, `<zone>: EgressFirewall Rules applied` or `<zone>: EgressFirewall Rules not correctly applied: <error>`. |
 
 **Example YAML**:
 ```yaml
@@ -1903,7 +1793,7 @@ metadata:
   namespace: prod
 spec:
   egress:
-  # Allow internal cluster traffic
+  # Allow traffic to internal, non-pod addresses
   - type: Allow
     to:
       cidrSelector: 10.0.0.0/8
@@ -1911,7 +1801,7 @@ spec:
   # Allow HTTPS to GitHub API
   - type: Allow
     to:
-      dnsName: api.github.com.
+      dnsName: api.github.com
     ports:
     - protocol: TCP
       port: 443
@@ -1942,12 +1832,14 @@ spec:
 ### Related Controllers
 
 **Upstream Dependencies**:
-- **Default Network Controller** (Tier 2): Creates namespace Port_Groups
-- **DNSNameResolver Controller** (Tier 1): Resolves DNS names, creates Address_Sets
+- **Default Network Controller / primary UDN controllers**: create namespace Port_Groups; the default
+  network controller starts this controller and forwards ACL logging annotation changes
+- **DNSNameResolver Controller** (cluster manager, only with `--enable-dns-name-resolver`): creates
+  `DNSNameResolver` objects for the DNS names used in EgressFirewalls
 
 **Peer Controllers** (Zone-Level):
-- **Network Policy Controller**: Namespace-scoped pod egress filtering (higher priority than EgressFirewall)
-- **Admin Network Policy Controller**: Cluster-scoped egress filtering (higher priority than EgressFirewall)
+- **Network Policy Controller**: pod-scoped egress filtering with `from-lport` ACLs, evaluated independently of the egress firewall
+- **Admin Network Policy Controller**: cluster-scoped egress filtering in separate ACL tiers
 
 **Downstream Dependencies**:
 - None (terminal controller)
@@ -1961,17 +1853,13 @@ spec:
 ### External Documentation
 
 **OVN-Kubernetes Documentation**:
-- [Egress Firewall](https://github.com/ovn-org/ovn-kubernetes/../features/egress-firewall.md)
-- [DNS Name Resolver](https://github.com/ovn-org/ovn-kubernetes/../design/egress-firewall-dns.md)
+- [Egress Firewall](../../features/network-security-controls/egress-firewall.md)
+- [DNS Name Resolution](../../features/network-security-controls/dns-name-resolution.md)
 
 **OVN Documentation**:
 - [OVN ACL](https://man7.org/linux/man-pages/man5/ovn-nb.5.html#ACL_TABLE)
 - [OVN Port_Group](https://man7.org/linux/man-pages/man5/ovn-nb.5.html#Port_Group_TABLE)
 - [OVN Address_Set](https://man7.org/linux/man-pages/man5/ovn-nb.5.html#Address_Set_TABLE)
-
-**Related Resources**:
-- [OVN-Kubernetes Egress Firewall Examples](https://github.com/ovn-org/ovn-kubernetes/tree/master/docs/features)
-- [Kubernetes Network Policy SIG](https://github.com/kubernetes/community/tree/master/sig-network)
 
 ---
 
@@ -1984,3 +1872,5 @@ spec:
 ---
 
 **Next Controller**: Network QoS Controller (DSCP marking and bandwidth shaping)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

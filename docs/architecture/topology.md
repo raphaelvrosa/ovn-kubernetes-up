@@ -910,3 +910,5 @@ ovn-nbctl lr-nat-list GR_<hostname> | grep <egressip>
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-05-25 | Documentation Team | Initial OVN logical topology documentation (Interconnect Mode) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

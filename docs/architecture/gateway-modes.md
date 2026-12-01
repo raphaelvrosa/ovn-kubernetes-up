@@ -864,3 +864,5 @@ chain ovn-kube-egress-ip {
 |---------|------|--------|---------|
 | 1.0 | 2026-05-25 | Documentation Team | Initial gateway modes documentation |
 | 2.0 | 2026-07-20 | Documentation Team | Major rewrite: validated against running KIND cluster. Fixed local gateway topology (same breth0 bridge, not br-local), corrected SNAT mechanism (nftables masquerade via mp0, not iptables or OVN ct_snat), added OVN logical topology, nftables chains, masquerade IP addressing, management port role, verified commands and outputs |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

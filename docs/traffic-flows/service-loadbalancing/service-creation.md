@@ -169,40 +169,42 @@ ports:
 
 **Step 3.1**: Services controller receives Service event
 
-Each zone controller watches for Services (all controllers process all Services in Interconnect Mode).
+Each zone controller watches for Services (all controllers process all Services in Interconnect Mode). The services controller (`go-controller/pkg/ovn/controller/services/services_controller.go`) registers its informer handlers in `Controller.Run`; the handlers only enqueue the service key, and workers reconcile it in `syncService` → `syncServiceForNetwork`.
 
 ```go
 // go-controller/pkg/ovn/controller/services/services_controller.go
-func (c *Controller) WatchServices() {
-    c.watchFactory.AddServiceHandler(
-        cache.ResourceEventHandlerFuncs{
-            AddFunc: func(obj interface{}) {
-                svc := obj.(*corev1.Service)
-                c.syncService(svc)
-            },
-        },
-    )
+// onServiceAdd queues the Service for processing.
+func (c *Controller) onServiceAdd(obj interface{}) {
+    key, err := cache.MetaNamespaceKeyFunc(obj)
+    if err != nil {
+        utilruntime.HandleError(fmt.Errorf("couldn't get key for object %+v: %v", obj, err))
+        return
+    }
+    c.enqueueServiceKeyForNetworks(key, true)
 }
 ```
 
 **Step 3.2**: Controller determines Load_Balancer name
 
 ```go
-// Generate Load_Balancer name from service
-// Format: "Service_<namespace>/<name>_<protocol>_<scope>_<zone>"
-lbName := fmt.Sprintf("Service_%s/%s_TCP_node_router+switch_%s",
-    service.Namespace,
-    service.Name,
-    c.zone,  // e.g., "node1"
-)
-
-// Example: "Service_default/nginx-service_TCP_node_router+switch_node1"
+// go-controller/pkg/ovn/controller/services/lb_config.go
+// makeLBName creates the load balancer name - used to minimize churn
+func makeLBName(service *corev1.Service, proto corev1.Protocol, scope string) string {
+    return fmt.Sprintf("Service_%s/%s_%s_%s",
+        service.Namespace, service.Name,
+        proto, scope)
+}
 ```
 
-**Why "node_router+switch"?**
-- Load_Balancer is attached to both:
-  - **node switch** - for pod-to-service traffic
-  - **gateway router** - for external-to-service traffic (NodePort, LoadBalancer)
+The `scope` depends on which kind of load balancer is being built:
+
+| Scope | Built by | Used for |
+|-------|----------|----------|
+| `cluster` | `buildClusterLBs` | ClusterIP (and non-ETP-local external/LoadBalancer IP) VIPs with only pod-network endpoints |
+| `node_router+switch_<node>`, `node_router_<node>`, `node_switch_<node>`, `node_local_router_<node>` | `buildPerNodeLBs` | NodePort, host-network endpoints, `externalTrafficPolicy: Local`, `internalTrafficPolicy: Local` |
+| `node_switch_template_IPv4`, `node_router_template_IPv4` (and `IPv6`) | `buildTemplateLBs` | "Plain" NodePort services when LB groups and templates are in use |
+
+The ClusterIP service of this example gets a single LB: `Service_default/nginx-service_TCP_cluster`.
 
 ### Phase 4: Services Controller Watches EndpointSlice
 
@@ -210,99 +212,107 @@ lbName := fmt.Sprintf("Service_%s/%s_TCP_node_router+switch_%s",
 
 ```go
 // go-controller/pkg/ovn/controller/services/services_controller.go
-func (c *Controller) WatchEndpointSlices() {
-    c.watchFactory.AddEndpointSliceHandler(
-        cache.ResourceEventHandlerFuncs{
-            AddFunc: func(obj interface{}) {
-                eps := obj.(*discoveryv1.EndpointSlice)
-
-                // Get service name from label
-                serviceName := eps.Labels["kubernetes.io/service-name"]
-
-                // Sync service with new endpoints
-                c.syncServiceForEndpoints(serviceName, eps)
-            },
-        },
-    )
+// onEndpointSliceAdd queues a sync for the relevant Service for a sync
+func (c *Controller) onEndpointSliceAdd(obj interface{}) {
+    endpointSlice := obj.(*discovery.EndpointSlice)
+    if endpointSlice == nil {
+        utilruntime.HandleError(fmt.Errorf("invalid EndpointSlice provided to onEndpointSliceAdd()"))
+        return
+    }
+    c.enqueueServiceForEndpointSlice(endpointSlice)
 }
 ```
+
+`enqueueServiceForEndpointSlice` reads the service name from the EndpointSlice labels and enqueues that service's key, so Service and EndpointSlice events converge on the same sync function.
 
 **Step 4.2**: Controller builds VIP map
 
+`syncServiceForNetwork` fetches the Service and all its EndpointSlices from the informer caches and converts them in two stages:
+
 ```go
-// Build VIP (Virtual IP) to backends map
-// VIP format: "ClusterIP:ServicePort"
-// Backends format: "PodIP1:TargetPort,PodIP2:TargetPort,..."
+// in syncServiceForNetwork
+endpointSlices, err := util.GetServiceEndpointSlices(namespace, service.Name, state.netInfo.GetNetworkName(), c.endpointSliceLister)
+// ...
 
-vips := make(map[string]string)
+// Build the abstract LB configs for this service
+perNodeConfigs, templateConfigs, clusterConfigs := buildServiceLBConfigs(service, endpointSlices, nodeInfos, state.useLBGroups, state.useTemplates, state.netInfo)
 
-// ClusterIP VIP
-clusterIPVIP := fmt.Sprintf("%s:%d", service.Spec.ClusterIP, servicePort.Port)
-// "10.96.0.100:80"
+// Convert the LB configs in to load-balancer objects
+clusterLBs := buildClusterLBs(service, clusterConfigs, nodeInfos, state.useLBGroups, state.netInfo)
+templateLBs := buildTemplateLBs(service, templateConfigs, nodeInfos, state.nodeIPv4Templates, state.nodeIPv6Templates, state.netInfo)
+perNodeLBs := buildPerNodeLBs(service, perNodeConfigs, nodeInfos, state.netInfo)
+```
 
-// Build backends from EndpointSlice
-backends := []string{}
-for _, endpoint := range endpointSlice.Endpoints {
-    if !endpoint.Conditions.Ready {
-        continue  // Skip not-ready endpoints
-    }
+`buildServiceLBConfigs` (`lb_config.go`) produces, per service port, an `lbConfig` (protocol, VIPs, port, endpoints). Endpoints are selected by `util.GetEndpointsForService`. For the ClusterIP config:
 
-    for _, addr := range endpoint.Addresses {
-        backend := fmt.Sprintf("%s:%d", addr, targetPort)
-        backends = append(backends, backend)
-    }
+```go
+// Build up list of vips and externalVips
+vips := util.GetClusterIPs(service)
+externalVips := util.GetExternalAndLBIPs(service)
+// ...
+clusterIPConfig := lbConfig{
+    protocol:             svcPort.Protocol,
+    inport:               svcPort.Port,
+    vips:                 vips,
+    clusterEndpoints:     clusterEndpoints,
+    nodeEndpoints:        nodeEndpoints,
+    externalTrafficLocal: false, // always false for ClusterIPs
+    internalTrafficLocal: internalTrafficLocal,
+    hasNodePort:          false,
 }
-
-// "10.128.0.10:8080,10.128.0.11:8080,10.128.1.10:8080"
-vips[clusterIPVIP] = strings.Join(backends, ",")
-
-// For NodePort services, also add NodeIP:NodePort VIPs
-if service.Spec.Type == corev1.ServiceTypeNodePort {
-    nodeIPVIP := fmt.Sprintf("%s:%d", c.nodeIP, servicePort.NodePort)
-    // "192.168.1.10:30080"
-    vips[nodeIPVIP] = strings.Join(backends, ",")
+// ...
+if hasHostEndpoints(ips, netInfo) || internalTrafficLocal {
+    perNodeConfigs = append(perNodeConfigs, clusterIPConfig)
+} else {
+    clusterConfigs = append(clusterConfigs, clusterIPConfig)
 }
 ```
+
+For services with a NodePort, a separate config with the placeholder VIP "all node IPs" is added to the per-node (or template) configs; the node's addresses are filled in when the per-node LBs are built.
+
+Result for the example: VIP `10.96.0.100:80` → `10.128.0.10:8080,10.128.0.11:8080,10.128.1.10:8080`.
 
 ### Phase 5: Create/Update Load_Balancer in NBDB
 
 **Step 5.1**: Controller creates Load_Balancer object
 
+If the built LBs differ from what was applied before (`LoadBalancersEqualNoUUID`), `syncServiceForNetwork` calls `EnsureLBs`, which creates/updates the LBs, attaches and detaches them, and deletes stale ones in a single NBDB transaction:
+
 ```go
-// go-controller/pkg/ovn/controller/services/services_controller.go
-func (c *Controller) syncLoadBalancer(service *corev1.Service, vips map[string]string) error {
-    lb := &nbdb.LoadBalancer{
-        Name:     lbName,
-        Protocol: &nbdb.LoadBalancerProtocolTCP,
-        Vips:     vips,
-        ExternalIDs: map[string]string{
-            "k8s.ovn.org/kind":  "Service",
-            "k8s.ovn.org/owner": fmt.Sprintf("%s/%s", service.Namespace, service.Name),
-        },
-        Options: map[string]string{
-            "reject":     "true",      // Reject if no backends
-            "event":      "false",     // Don't generate events
-            "skip_snat":  "false",     // SNAT traffic
-        },
+// go-controller/pkg/ovn/controller/services/loadbalancer.go
+func EnsureLBs(nbClient libovsdbclient.Client, service *corev1.Service, existingCacheLBs []LB, LBs []LB, netInfo util.NetInfo) error {
+    externalIDs := getExternalIDsForLoadBalancer(service, netInfo)
+    // ... index existing LBs by name, mark all of them for deletion
+
+    for i, lb := range LBs {
+        wantedByName[lb.Name] = &LBs[i]
+        blb := buildLB(&lb)
+        tlbs = append(tlbs, blb)
+        // ... reuse the UUID of an existing LB with the same name and
+        //     compute which switches, routers and groups to add/remove
     }
 
-    // Create or update Load_Balancer in NBDB
-    ops, err := libovsdbops.CreateOrUpdateLoadBalancersOps(c.nbClient, nil, lb)
-    if err != nil {
-        return err
-    }
+    ops, err := libovsdbops.CreateOrUpdateLoadBalancersOps(nbClient, nil, toNBLoadBalancerList(tlbs)...)
+    // ... template variables
+    // ... AddLoadBalancersToLogicalSwitchOps / RemoveLoadBalancersFromLogicalSwitchOps
+    // ... AddLoadBalancersToLogicalRouterOps / RemoveLoadBalancersFromLogicalRouterOps
+    // ... AddLoadBalancersToGroupOps / RemoveLoadBalancersFromGroupOps
+    // ... DeleteLoadBalancersOps for LBs that are no longer wanted
 
-    _, err = libovsdbops.TransactAndCheck(c.nbClient, ops)
-    return err
+    _, err = libovsdbops.TransactAndCheckAndSetUUIDs(nbClient, toNBLoadBalancerList(tlbs), ops)
+    // ...
+    return nil
 }
 ```
+
+The NBDB row is produced by `buildLB`: options `reject`, `event` and `skip_snat` come from `lbOpts(service)`, and `neighbor_responder=none` and `hairpin_snat_ip` are always set. External IDs come from `getExternalIDsForLoadBalancer` (`k8s.ovn.org/kind=Service`, `k8s.ovn.org/owner=<namespace>/<name>`).
 
 **Step 5.2**: NBDB Load_Balancer state
 
 ```bash
 (northd)$ ovn-nbctl lb-list
-UUID                                    LB                                                              PROTO      VIP                     IPs
-abcd1234-5678-90ab-cdef-123456789abc    Service_default/nginx-service_TCP_node_router+switch_node1      tcp        10.96.0.100:80          10.128.0.10:8080,10.128.0.11:8080,10.128.1.10:8080
+UUID                                    LB                                           PROTO      VIP                     IPs
+abcd1234-5678-90ab-cdef-123456789abc    Service_default/nginx-service_TCP_cluster    tcp        10.96.0.100:80          10.128.0.10:8080,10.128.0.11:8080,10.128.1.10:8080
 
 (northd)$ ovn-nbctl list load_balancer abcd1234-5678-90ab-cdef-123456789abc
 _uuid               : abcd1234-5678-90ab-cdef-123456789abc
@@ -312,14 +322,16 @@ external_ids        : {
 }
 health_check        : []
 ip_port_mappings    : {}
-name                : "Service_default/nginx-service_TCP_node_router+switch_node1"
+name                : "Service_default/nginx-service_TCP_cluster"
 options             : {
     event="false",
+    hairpin_snat_ip="<v4 hairpin masquerade IP> <v6 hairpin masquerade IP>",
+    neighbor_responder=none,
     reject="true",
     skip_snat="false"
 }
 protocol            : tcp
-selection_fields    : []  # Empty = round-robin
+selection_fields    : []
 vips                : {
     "10.96.0.100:80"="10.128.0.10:8080,10.128.0.11:8080,10.128.1.10:8080"
 }
@@ -327,64 +339,58 @@ vips                : {
 
 **Load_Balancer Fields**:
 - **name**: Unique identifier for the Load_Balancer
-- **protocol**: TCP or UDP
+- **protocol**: tcp, udp or sctp
 - **vips**: Map of VIP → backends (comma-separated)
-- **selection_fields**: Load balancing algorithm (empty = round-robin, can be source IP hash)
+- **selection_fields**: Empty by default; set to source/destination IP only for ClientIP session affinity with the maximum timeout (otherwise `options:affinity_timeout` is used)
 - **options.reject**: Reject connections if no backends available
-- **options.skip_snat**: Whether to SNAT source IP (false = apply SNAT)
+- **options.skip_snat**: Whether to skip the gateway router's LB SNAT (set per LB for `externalTrafficPolicy: Local`)
 
 ### Phase 6: Attach Load_Balancer to OVN Components
 
-**Step 6.1**: Attach to node switch
+Attachment is part of the same `EnsureLBs` transaction; which objects an LB is attached to is decided when the LB is built (`LB.Switches`, `LB.Routers`, `LB.Groups`).
+
+**Step 6.1**: Cluster-wide LBs
 
 ```go
-// Attach Load_Balancer to node switch (for pod-to-service traffic)
-ops, err := libovsdbops.AddLoadBalancersToLogicalSwitchOps(
-    c.nbClient,
-    nil,
-    c.nodeSwitchName,  // e.g., "node1"
-    lb,
-)
+// in buildClusterLBs
+if useLBGroup {
+    nodeSwitches = make([]string, 0)
+    nodeRouters = make([]string, 0)
+    groups = []string{netInfo.GetNetworkScopedLoadBalancerGroupName(types.ClusterLBGroupName)}
+} else {
+    // ...
+    for _, node := range nodeInfos {
+        nodeSwitches = append(nodeSwitches, node.switchName)
+        // For shared gateway, add to the node's GWR as well.
+        // ...
+        if node.gatewayRouterName != "" {
+            nodeRouters = append(nodeRouters, node.gatewayRouterName)
+        }
+    }
+}
 ```
 
-**NBDB State - Switch with Load_Balancer**:
+With load balancer groups (the normal case), the cluster LB is added to the `clusterLBGroup` Load_Balancer_Group. The node switch and the gateway router reference that group, so they pick up the LB without being modified per service.
+
+**NBDB State - Load_Balancer_Group**:
 
 ```bash
-(northd)$ ovn-nbctl ls-lb-list node1
-UUID                                    LB                                                              PROTO      VIP                     IPs
-abcd1234-5678-90ab-cdef-123456789abc    Service_default/nginx-service_TCP_node_router+switch_node1      tcp        10.96.0.100:80          10.128.0.10:8080,10.128.0.11:8080,10.128.1.10:8080
+(northd)$ ovn-nbctl --columns name,load_balancer find load_balancer_group name=clusterLBGroup
+name                : clusterLBGroup
+load_balancer       : [abcd1234-5678-90ab-cdef-123456789abc, ...]
 
-(northd)$ ovn-nbctl list logical_switch node1
-_uuid               : <switch-uuid>
-load_balancer       : [abcd1234-5678-90ab-cdef-123456789abc]  # Load_Balancer attached
-name                : "node1"
-ports               : [...]
+(northd)$ ovn-nbctl --columns name,load_balancer_group list logical_switch node1
+name                : node1
+load_balancer_group : [<clusterLBGroup-uuid>, <clusterSwitchLBGroup-uuid>]
 ```
 
-**Step 6.2**: Attach to gateway router (for NodePort/LoadBalancer)
+**Step 6.2**: Per-node LBs (NodePort, host-network endpoints, traffic policy Local)
 
-```go
-// Attach Load_Balancer to gateway router (for external-to-service traffic)
-ops, err := libovsdbops.AddLoadBalancersToLogicalRouterOps(
-    c.nbClient,
-    ops,
-    fmt.Sprintf("GR_%s", c.nodeName),  // e.g., "GR_node1"
-    lb,
-)
-```
-
-**NBDB State - Router with Load_Balancer**:
+Per-node LBs built by `buildPerNodeLBs` are attached directly to the node's switch and/or gateway router (`AddLoadBalancersToLogicalSwitchOps`, `AddLoadBalancersToLogicalRouterOps` in `EnsureLBs`). Their names carry the scope and node, e.g. `Service_default/nginx-service_TCP_node_router+switch_node1` for an LB that is on both `node1` and `GR_node1`. Template LBs for plain NodePort services are added to the `clusterSwitchLBGroup` / `clusterRouterLBGroup` groups instead.
 
 ```bash
+# Per-node LBs attached directly to a gateway router
 (northd)$ ovn-nbctl lr-lb-list GR_node1
-UUID                                    LB                                                              PROTO      VIP                     IPs
-abcd1234-5678-90ab-cdef-123456789abc    Service_default/nginx-service_TCP_node_router+switch_node1      tcp        10.96.0.100:80          10.128.0.10:8080,10.128.0.11:8080,10.128.1.10:8080
-
-(northd)$ ovn-nbctl list logical_router GR_node1
-_uuid               : <router-uuid>
-load_balancer       : [abcd1234-5678-90ab-cdef-123456789abc]  # Load_Balancer attached
-name                : "GR_node1"
-ports               : [...]
 ```
 
 ### Phase 7: ovn-northd Translates to SBDB
@@ -458,8 +464,7 @@ sequenceDiagram
     Services Controller->>Services Controller: VIP: 10.96.0.100:80 → 10.128.0.10:8080,10.128.0.11:8080,10.128.1.10:8080
 
     Services Controller->>NBDB: Create Load_Balancer
-    Services Controller->>NBDB: Attach LB to node switch
-    Services Controller->>NBDB: Attach LB to gateway router
+    Services Controller->>NBDB: Add LB to clusterLBGroup (referenced by node switches and gateway routers)
     NBDB-->>Services Controller: Load_Balancer created
 
     ovn-northd->>NBDB: Read Load_Balancer
@@ -694,3 +699,5 @@ kubectl get endpointslice <eps-name> -o yaml | grep -A5 conditions
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-17 | Documentation Team | Initial service creation workflow (Phase 4, Week 18) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

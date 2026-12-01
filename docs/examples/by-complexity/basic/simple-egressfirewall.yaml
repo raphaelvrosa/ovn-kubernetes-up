@@ -6,7 +6,7 @@
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
-  name: simple-firewall
+  name: default  # EgressFirewall must be named "default" (one per namespace)
   namespace: restricted-app
 spec:
   egress:

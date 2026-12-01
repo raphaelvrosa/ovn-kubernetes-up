@@ -87,7 +87,7 @@ Resources created/updated by this controller:
   - **Node annotations**:
     - `k8s.ovn.org/node-id` - Unique node identifier (1-5000)
     - `k8s.ovn.org/node-transit-switch-port-ifaddr` - Transit switch router port IP addresses (JSON)
-      - Format: `{"ipv4":"100.88.0.2/16","ipv6":"fd99::2/64"}` (Interconnect Mode only)
+      - Format: `{"ipv4":"100.88.0.2/16","ipv6":"fd99::2/64"}`
 
 - **OVN Resources**: **NONE** - This controller does NOT access OVN databases
 
@@ -116,9 +116,10 @@ High-level reconciliation flow:
 
 2. **Validation**: Check if allocation needed
    ```go
-   if needsZoneAllocation(node) {
+   if needsNodeAllocation(node) {
        // Missing k8s.ovn.org/node-id OR
-       // Missing k8s.ovn.org/node-transit-switch-port-ifaddr (if Interconnect)
+       // Missing k8s.ovn.org/node-transit-switch-port-ifaddr
+       // (hybrid overlay nodes without host subnet are skipped)
    }
    ```
 
@@ -127,22 +128,22 @@ High-level reconciliation flow:
    // Allocate Node ID (1-5000, 0 reserved, 1 reserved)
    nodeID, err := nodeIDAllocator.AllocateID(node.Name)
 
-   // Allocate Transit Switch IP (if Interconnect Mode)
-   if config.OVNKubernetesFeature.EnableInterconnect {
-       transitIPv4, err := transitSwitchIPv4Generator.GenerateIP(nodeID)
-       transitIPv6, err := transitSwitchIPv6Generator.GenerateIP(nodeID)
+   // Generate Transit Switch IPs for the enabled IP families
+   if config.IPv4Mode {
+       transitIPv4, err = transitSwitchIPv4Generator.GenerateIP(nodeID)
+   }
+   if config.IPv6Mode {
+       transitIPv6, err = transitSwitchIPv6Generator.GenerateIP(nodeID)
    }
    ```
 
 4. **Reconciliation**: Write to node annotations
    ```go
    nodeAnnotations := util.UpdateNodeIDAnnotation(nil, nodeID)
-   if config.OVNKubernetesFeature.EnableInterconnect {
-       nodeAnnotations, err = util.CreateNodeTransitSwitchPortAddrAnnotation(
-           nodeAnnotations, transitIPv4, transitIPv6,
-       )
-   }
-   kube.SetAnnotationsOnNode(node.Name, nodeAnnotations)
+   nodeAnnotations, err = util.CreateNodeTransitSwitchPortAddrAnnotation(
+       nodeAnnotations, transitIPv4, transitIPv6,
+   )
+   kube.SetAnnotationsOnNode(ctx, node.Name, nodeAnnotations)
    ```
 
 5. **Status Update**: Log allocation
@@ -169,26 +170,28 @@ stateDiagram-v2
 - **Locking Strategy**: Lock-free for read operations, synchronized writes via Kubernetes API optimistic concurrency
 - **Concurrency Level**: 1 worker goroutine (uses retry framework)
 - **Thread Safety**:
-  - Node ID allocator uses internal `sync.Mutex`
+  - Node ID allocator uses a per-name locked map (`syncmap.SyncMap`) and a bitmap allocator
   - Transit IP generators are deterministic (no locking needed)
   - Kubernetes API updates use optimistic concurrency (resourceVersion checks)
   - Leader election ensures only one active cluster-manager processes events
 
 **Locking Pattern**:
 ```go
-// Node ID allocator uses internal locking
-func (a *IDAllocator) AllocateID(name string) (int, error) {
-    a.mutex.Lock()
-    defer a.mutex.Unlock()
-    // ... allocation logic
+// Node ID allocator (go-controller/pkg/allocator/id) locks per resource name
+func (idAllocator *idAllocator) AllocateID(name string) (int, error) {
+    idAllocator.nameIdMap.LockKey(name)
+    defer idAllocator.nameIdMap.UnlockKey(name)
+    // ... return the cached id or allocate the next free one
 }
 
-// Transit IP generator is deterministic (no locking)
-func (g *IPGenerator) GenerateIP(nodeID int) (*net.IPNet, error) {
-    // Deterministic: nodeID -> IP mapping
-    // No state modification, no locking needed
-    ip := incrementIP(g.baseIP, nodeID)
-    return &net.IPNet{IP: ip, Mask: g.mask}, nil
+// Transit IP generator (go-controller/pkg/generator/ip) is deterministic (no locking)
+func (ipGenerator *IPGenerator) GenerateIP(idx int) (*net.IPNet, error) {
+    // Deterministic: idx -> IP mapping, no state modification
+    ip := utilnet.AddIPOffset(ipGenerator.netBaseIP, idx)
+    if ipGenerator.netCidr.Contains(ip) {
+        return &net.IPNet{IP: ip, Mask: ipGenerator.netCidr.Mask}, nil
+    }
+    return nil, fmt.Errorf("generated ip %s from the idx %d is out of range in the network %s", ip.String(), idx, ipGenerator.netCidr.String())
 }
 ```
 
@@ -268,14 +271,7 @@ This controller does not use environment variables directly. Configuration is vi
 
 ### Feature Gates
 
-| Gate | Default | Description |
-|------|---------|-------------|
-| `EnableInterconnect` | `true` | **REQUIRED** - Enables distributed Interconnect architecture and transit switch IP allocation |
-
-**If EnableInterconnect is false**:
-- Transit switch IP allocation is skipped
-- Only Node ID is allocated
-- **NOT RECOMMENDED**: Central Mode is deprecated
+None. Interconnect is the only supported architecture and there is no feature flag for it in `go-controller/pkg/config`; Node ID and transit switch IP allocation always run. The only skip condition is hybrid overlay nodes without a host subnet (`config.HybridOverlay.Enabled && util.NoHostSubnet(node)`).
 
 ### Default Behaviors
 
@@ -285,7 +281,7 @@ This controller does not use environment variables directly. Configuration is vi
 - **Conflicts**: If duplicate ID detected during sync, new ID allocated
 - **Release**: On node deletion
 
-**Transit Switch IP Allocation** (Interconnect Mode only):
+**Transit Switch IP Allocation**:
 - **IPv4 Subnet**: Configured via `--cluster-manager-v4-transit-subnet` (default: `100.88.0.0/16`)
 - **IPv6 Subnet**: Configured via `--cluster-manager-v6-transit-subnet` (default: `fd99::/64`)
 - **IP Generation**: Deterministic based on Node ID
@@ -310,47 +306,15 @@ This controller does not use environment variables directly. Configuration is vi
 
 **Key Test Scenarios**:
 
-1. **Node ID Allocation**
-   - File: `zone_cluster_controller_test.go:TestNodeIDAllocation`
-   - Description: Tests sequential allocation, ID reuse after deletion
+1. **Out-of-range Node IDs on sync**
+   - File: `node_allocation_controller_test.go` (`TestSyncNodeIDsOutOfRange`)
 
-2. **Transit IP Generation**
-   - File: `zone_cluster_controller_test.go:TestTransitIPGeneration`
-   - Description: Tests deterministic IP generation based on Node ID
+2. **Allocation needed check**
+   - File: `node_allocation_controller_test.go` (`TestNeedsNodeAllocation`)
+   - Description: Tests `needsNodeAllocation` for missing node ID or transit switch annotation
 
-3. **Duplicate ID Detection**
-   - File: `zone_cluster_controller_test.go:TestDuplicateNodeID`
-   - Description: Tests sync detects duplicate IDs and reallocates
-
-4. **Hybrid Overlay Node Skipping**
-   - File: `zone_cluster_controller_test.go:TestHybridOverlaySkip`
-   - Description: Tests nodes with no-hostsubnet annotation are skipped
-
-**Example Test**:
-```go
-Describe("Zone Cluster Controller", func() {
-    Context("when node is added", func() {
-        It("should allocate node ID and transit IPs", func() {
-            node := &corev1.Node{
-                ObjectMeta: metav1.ObjectMeta{Name: "node1"},
-            }
-
-            err := zcc.handleAddUpdateNodeEvent(node)
-            Expect(err).NotTo(HaveOccurred())
-
-            // Verify annotations
-            node, _ = fakeClient.CoreV1().Nodes().Get(context.TODO(), "node1", metav1.GetOptions{})
-            Expect(node.Annotations).To(HaveKey("k8s.ovn.org/node-id"))
-            Expect(node.Annotations).To(HaveKey("k8s.ovn.org/node-transit-switch-port-ifaddr"))
-
-            // Verify ID is in range
-            nodeID, _ := util.GetNodeID(node)
-            Expect(nodeID).To(BeNumerically(">", 1))
-            Expect(nodeID).To(BeNumerically("<=", 5000))
-        })
-    })
-})
-```
+3. **Repair of invalid IDs on update**
+   - File: `node_allocation_controller_test.go` (`TestNodeAllocationUpdateRepairsInvalidID`)
 
 ### Integration Tests
 
@@ -360,7 +324,7 @@ Describe("Zone Cluster Controller", func() {
 
 ### E2E Tests
 
-**Test Files**: `test/e2e/e2e_node.go`, `test/e2e/e2e_interconnect.go`
+**Test Files**: No E2E file targets this controller specifically; the node ID and transit switch annotations are exercised implicitly by every multi-node E2E suite under `test/e2e/`
 
 **Scenarios Covered**:
 - Node addition triggers Node ID allocation
@@ -396,53 +360,52 @@ make test-e2e GINKGO_FOCUS="Interconnect"
 **Code Flow**:
 ```go
 // 1. Node event triggers reconciliation
-func (h *zoneClusterControllerEventHandler) AddResource(obj interface{}, _ bool) error {
-    node := obj.(*corev1.Node)
-    return h.zcc.handleAddUpdateNodeEvent(node)
+func (h *nodeAllocationControllerEventHandler) AddResource(ctx context.Context, obj interface{}, _ bool) error {
+    // ... cast obj to *corev1.Node, track failures in h.nodeSyncFailed ...
+    err = h.nac.handleAddUpdateNodeEvent(ctx, node)
+    // ...
 }
 
-// 2. Check if allocation needed
-func (zcc *zoneClusterController) handleAddUpdateNodeEvent(node *corev1.Node) error {
+// 2. Skip hybrid overlay nodes
+func (nac *nodeAllocationController) handleAddUpdateNodeEvent(ctx context.Context, node *corev1.Node) error {
     if config.HybridOverlay.Enabled && util.NoHostSubnet(node) {
-        // Skip hybrid overlay nodes
+        // skip hybrid overlay nodes
         return nil
     }
 
-    // 3. Allocate Node ID
-    allocatedNodeID, err := zcc.nodeIDAllocator.AllocateID(node.Name)
+    // 3. Allocate Node ID (returns the cached ID if already allocated)
+    allocatedNodeID, err := nac.nodeIDAllocator.AllocateID(node.Name)
     if err != nil {
         return fmt.Errorf("failed to allocate an id to the node %s : err - %w", node.Name, err)
     }
     klog.V(5).Infof("Allocated id %d to the node %s", allocatedNodeID, node.Name)
-
     nodeAnnotations := util.UpdateNodeIDAnnotation(nil, allocatedNodeID)
 
-    // 4. Allocate Transit Switch IPs (if Interconnect enabled)
+    // 4. Generate Transit Switch IPs for the enabled IP families
     var v4Addr, v6Addr *net.IPNet
-    if config.OVNKubernetesFeature.EnableInterconnect {
-        if config.IPv4Mode {
-            v4Addr, err = zcc.transitSwitchIPv4Generator.GenerateIP(allocatedNodeID)
-            if err != nil {
-                return fmt.Errorf("failed to generate transit switch port IPv4 address for node %s : err - %w", node.Name, err)
-            }
-        }
 
-        if config.IPv6Mode {
-            v6Addr, err = zcc.transitSwitchIPv6Generator.GenerateIP(allocatedNodeID)
-            if err != nil {
-                return fmt.Errorf("failed to generate transit switch port IPv6 address for node %s : err - %w", node.Name, err)
-            }
-        }
-
-        nodeAnnotations, err = util.CreateNodeTransitSwitchPortAddrAnnotation(nodeAnnotations, v4Addr, v6Addr)
+    if config.IPv4Mode {
+        v4Addr, err = nac.transitSwitchIPv4Generator.GenerateIP(allocatedNodeID)
         if err != nil {
-            return fmt.Errorf("failed to marshal node %q annotation for Gateway LRP IPs, err : %w",
-                node.Name, err)
+            return fmt.Errorf("failed to generate transit switch port IPv4 address for node %s : err - %w", node.Name, err)
         }
     }
 
+    if config.IPv6Mode {
+        v6Addr, err = nac.transitSwitchIPv6Generator.GenerateIP(allocatedNodeID)
+        if err != nil {
+            return fmt.Errorf("failed to generate transit switch port IPv6 address for node %s : err - %w", node.Name, err)
+        }
+    }
+
+    nodeAnnotations, err = util.CreateNodeTransitSwitchPortAddrAnnotation(nodeAnnotations, v4Addr, v6Addr)
+    if err != nil {
+        return fmt.Errorf("failed to marshal node %q transit switch port IP annotation, err : %w",
+            node.Name, err)
+    }
+
     // 5. Write to node annotation
-    return zcc.kube.SetAnnotationsOnNode(node.Name, nodeAnnotations)
+    return nac.kube.SetAnnotationsOnNode(ctx, node.Name, nodeAnnotations)
 }
 ```
 
@@ -469,7 +432,7 @@ metadata:
 **Code Flow**:
 ```go
 // Sync function called on controller startup
-func (zcc *zoneClusterController) syncNodeIDs(nodes []interface{}) error {
+func (nac *nodeAllocationController) syncNodeIDs(nodes []interface{}) error {
     duplicateIdNodes := []string{}
 
     // 1. Reserve existing Node IDs
@@ -479,7 +442,7 @@ func (zcc *zoneClusterController) syncNodeIDs(nodes []interface{}) error {
 
         if nodeID != util.InvalidNodeID {
             klog.Infof("Node %s has the id %d set", node.Name, nodeID)
-            if err := zcc.nodeIDAllocator.ReserveID(node.Name, nodeID); err != nil {
+            if err := nac.nodeIDAllocator.ReserveID(node.Name, nodeID); err != nil {
                 // The id set on this node is duplicate.
                 klog.Infof("Node %s has a duplicate id %d set", node.Name, nodeID)
                 duplicateIdNodes = append(duplicateIdNodes, node.Name)
@@ -489,7 +452,7 @@ func (zcc *zoneClusterController) syncNodeIDs(nodes []interface{}) error {
 
     // 2. Allocate new IDs for duplicate nodes
     for i := range duplicateIdNodes {
-        newNodeID, err := zcc.nodeIDAllocator.AllocateID(duplicateIdNodes[i])
+        newNodeID, err := nac.nodeIDAllocator.AllocateID(duplicateIdNodes[i])
         if err != nil {
             return fmt.Errorf("failed to allocate id for node %s : err - %w", duplicateIdNodes[i], err)
         } else {
@@ -527,16 +490,16 @@ kubectl get nodes -o json | jq -r '.items[].metadata.annotations."k8s.ovn.org/no
 ```
 
 **Root Causes**:
-1. Cluster has more than 5000 nodes (hard limit in code: `maxNodeIDs = 5000`)
+1. Cluster has more than 5000 nodes (hard limit in code: `types.MaxNodeIDs = 5000`)
 2. Node ID leak (deleted nodes not releasing IDs)
 3. Allocator state corruption
 
 **Resolution**:
 1. **Increase maxNodeIDs** (requires code change and rebuild):
    ```go
-   // In zone_cluster_controller.go
+   // In go-controller/pkg/types/const.go
    const (
-       maxNodeIDs = 10000 // Increased from 5000
+       MaxNodeIDs = 10000 // Increased from 5000
    )
    ```
    **WARNING**: This requires careful coordination with zone controllers
@@ -815,7 +778,7 @@ This controller does not generate Kubernetes events. All status is logged only.
 ### Scalability
 
 **Tested Limits**:
-- Max Nodes: 5,000 (hard limit: `maxNodeIDs = 5000`)
+- Max Nodes: 5,000 (hard limit: `types.MaxNodeIDs = 5000`)
 - Max Node Churn Rate: 100 nodes/min (tested during cluster scale-up)
 - Sync Time (5000 nodes): ~5 seconds (reserve all existing IDs)
 
@@ -825,7 +788,7 @@ This controller does not generate Kubernetes events. All status is logged only.
 - **Leader election**: Only one active cluster-manager, cannot horizontally scale
 
 **Optimization Tips**:
-- For very large clusters (> 5000 nodes): Consider increasing `maxNodeIDs` (requires code change)
+- For very large clusters (> 5000 nodes): Consider increasing `types.MaxNodeIDs` (requires code change)
 - Monitor sync time on controller restart (increases linearly with node count)
 - Use larger transit subnets if planning for > 65,000 nodes (avoid IPv4 transit subnet exhaustion)
 
@@ -889,7 +852,7 @@ Node 1 (Zone 1)                          Node 2 (Zone 2)
 
 **Main Controller Struct**:
 ```go
-type zoneClusterController struct {
+type nodeAllocationController struct {
     kube         kube.Interface
     watchFactory *factory.WatchFactory
     stopChan     chan struct{}
@@ -904,7 +867,7 @@ type zoneClusterController struct {
     // ID allocator for the nodes (1-5000)
     nodeIDAllocator id.Allocator
 
-    // Transit switch IP generators (Interconnect Mode only)
+    // Transit switch IP generators (one per enabled IP family)
     transitSwitchIPv4Generator *ipgenerator.IPGenerator
     transitSwitchIPv6Generator *ipgenerator.IPGenerator
 }
@@ -912,22 +875,21 @@ type zoneClusterController struct {
 
 ### Key Methods
 
-#### `newZoneClusterController()`
+#### `newNodeAllocationController()`
 ```go
-func newZoneClusterController(
+func newNodeAllocationController(
     ovnClient *util.OVNClusterManagerClientset,
     wf *factory.WatchFactory,
-) (*zoneClusterController, error)
+) (*nodeAllocationController, error)
 ```
 **Purpose**: Constructor, initializes Node ID allocator and Transit IP generators
 
 **Algorithm**:
-1. Create Node ID allocator (range 1-5000)
+1. Create Node ID allocator (`types.MaxNodeIDs+1` entries)
 2. Reserve ID 0 for "zero", ID 1 for "one"
-3. If Interconnect enabled:
-   - Create IPv4 transit IP generator (from `--cluster-manager-v4-transit-subnet`)
-   - Create IPv6 transit IP generator (from `--cluster-manager-v6-transit-subnet`)
-4. Initialize retry framework for node events
+3. Create IPv4 transit IP generator from `config.ClusterManager.V4TransitSubnet` (if IPv4 mode)
+4. Create IPv6 transit IP generator from `config.ClusterManager.V6TransitSubnet` (if IPv6 mode)
+5. Initialize retry framework for node events (`initRetryFramework`)
 
 **Returns**: Configured controller (not yet started)
 
@@ -935,39 +897,38 @@ func newZoneClusterController(
 
 #### `Start(ctx context.Context)`
 ```go
-func (zcc *zoneClusterController) Start(ctx context.Context) error
+func (nac *nodeAllocationController) Start(_ context.Context) error
 ```
-**Purpose**: Starts controller goroutines and syncs informers
+**Purpose**: Starts watching nodes
 
 **Algorithm**:
-1. Start node watcher (via retry framework)
-2. Wait for informer sync (blocks until all nodes cached)
-3. Begin processing events from work queue
+1. Start node watcher via `nac.retryNodes.WatchResource()`; the retry framework first runs the sync function (`syncNodes` → `syncNodeIDs`) on the existing nodes and then delivers add/update/delete events
+2. Store the returned handler in `nac.nodeHandler`
 
 ---
 
-#### `handleAddUpdateNodeEvent(node *corev1.Node)`
+#### `handleAddUpdateNodeEvent(ctx, node)`
 ```go
-func (zcc *zoneClusterController) handleAddUpdateNodeEvent(node *corev1.Node) error
+func (nac *nodeAllocationController) handleAddUpdateNodeEvent(ctx context.Context, node *corev1.Node) error
 ```
 **Purpose**: Allocates Node ID and Transit IPs for a node
 
 **Algorithm**:
-1. Skip if hybrid overlay node (`util.NoHostSubnet(node)`)
+1. Skip if hybrid overlay node (`config.HybridOverlay.Enabled && util.NoHostSubnet(node)`)
 2. Allocate Node ID:
    ```go
-   allocatedNodeID, err := zcc.nodeIDAllocator.AllocateID(node.Name)
+   allocatedNodeID, err := nac.nodeIDAllocator.AllocateID(node.Name)
    ```
-3. Generate Transit IPs (if Interconnect enabled):
+3. Generate Transit IPs (IPv4 and/or IPv6 depending on the cluster IP mode):
    ```go
-   v4Addr, err := zcc.transitSwitchIPv4Generator.GenerateIP(allocatedNodeID)
-   v6Addr, err := zcc.transitSwitchIPv6Generator.GenerateIP(allocatedNodeID)
+   v4Addr, err := nac.transitSwitchIPv4Generator.GenerateIP(allocatedNodeID)
+   v6Addr, err := nac.transitSwitchIPv6Generator.GenerateIP(allocatedNodeID)
    ```
 4. Write to node annotations:
    ```go
    nodeAnnotations := util.UpdateNodeIDAnnotation(nil, allocatedNodeID)
    nodeAnnotations, err = util.CreateNodeTransitSwitchPortAddrAnnotation(nodeAnnotations, v4Addr, v6Addr)
-   return zcc.kube.SetAnnotationsOnNode(node.Name, nodeAnnotations)
+   return nac.kube.SetAnnotationsOnNode(ctx, node.Name, nodeAnnotations)
    ```
 
 **Returns**: `error` if allocation fails (triggers retry)
@@ -976,14 +937,14 @@ func (zcc *zoneClusterController) handleAddUpdateNodeEvent(node *corev1.Node) er
 
 #### `handleDeleteNode(node *corev1.Node)`
 ```go
-func (zcc *zoneClusterController) handleDeleteNode(node *corev1.Node) error
+func (nac *nodeAllocationController) handleDeleteNode(node *corev1.Node) error
 ```
 **Purpose**: Releases Node ID when node is deleted
 
 **Algorithm**:
 1. Release Node ID from allocator:
    ```go
-   zcc.nodeIDAllocator.ReleaseID(node.Name)
+   nac.nodeIDAllocator.ReleaseID(node.Name)
    ```
 2. No Transit IP cleanup needed (IPs are generated deterministically, not stored)
 
@@ -993,7 +954,7 @@ func (zcc *zoneClusterController) handleDeleteNode(node *corev1.Node) error
 
 #### `syncNodeIDs(nodes []interface{})`
 ```go
-func (zcc *zoneClusterController) syncNodeIDs(nodes []interface{}) error
+func (nac *nodeAllocationController) syncNodeIDs(nodes []interface{}) error
 ```
 **Purpose**: Syncs allocator state on controller startup, detects duplicate IDs
 
@@ -1001,8 +962,9 @@ func (zcc *zoneClusterController) syncNodeIDs(nodes []interface{}) error
 1. Reserve all existing Node IDs:
    ```go
    for _, node := range nodes {
-       nodeID := util.GetNodeID(node)
-       if err := zcc.nodeIDAllocator.ReserveID(node.Name, nodeID); err != nil {
+       nodeID, _ := util.GetNodeID(node)
+       // (only nodes with a valid ID are reserved)
+       if err := nac.nodeIDAllocator.ReserveID(node.Name, nodeID); err != nil {
            // Duplicate ID detected
            duplicateIdNodes = append(duplicateIdNodes, node.Name)
        }
@@ -1011,7 +973,7 @@ func (zcc *zoneClusterController) syncNodeIDs(nodes []interface{}) error
 2. Allocate new IDs for duplicates:
    ```go
    for _, nodeName := range duplicateIdNodes {
-       newNodeID, err := zcc.nodeIDAllocator.AllocateID(nodeName)
+       newNodeID, err := nac.nodeIDAllocator.AllocateID(nodeName)
        // Node annotation will be updated by retry framework
    }
    ```
@@ -1024,23 +986,21 @@ func (zcc *zoneClusterController) syncNodeIDs(nodes []interface{}) error
 
 **Node Informer**:
 ```go
-// Node events trigger reconciliation
-zcc.retryNodes = objretry.NewRetryFramework(
-    zcc.stopChan,
-    zcc.wg,
-    zcc.watchFactory,
-    &objretry.ResourceHandler{
-        HasUpdateFunc: true,
-        ObjType:       factory.NodeType,
-        EventHandler: &zoneClusterControllerEventHandler{
-            objType: factory.NodeType,
-            zcc:     zcc,
-        },
+// initRetryFramework: node events trigger reconciliation
+resourceHandler := &objretry.ResourceHandler{
+    HasUpdateFunc:          true,
+    NeedsUpdateDuringRetry: false,
+    ObjType:                factory.NodeType,
+    EventHandler: &nodeAllocationControllerEventHandler{
+        objType:  factory.NodeType,
+        nac:      nac,
+        syncFunc: nil,
     },
-)
+}
+nac.retryNodes = objretry.NewRetryFramework("nodeAllocationController", nac.stopChan, nac.wg, nac.watchFactory, resourceHandler)
 
-// Start watching
-nodeHandler, err := zcc.retryNodes.WatchResource()
+// Start: start watching
+nodeHandler, err := nac.retryNodes.WatchResource()
 ```
 
 ---
@@ -1050,35 +1010,44 @@ nodeHandler, err := zcc.retryNodes.WatchResource()
 **Event Handler**:
 ```go
 // AddResource is called when a node is added
-func (h *zoneClusterControllerEventHandler) AddResource(obj interface{}, _ bool) error {
-    node := obj.(*corev1.Node)
-    if err := h.zcc.handleAddUpdateNodeEvent(node); err != nil {
+func (h *nodeAllocationControllerEventHandler) AddResource(ctx context.Context, obj interface{}, _ bool) error {
+    // ... switch on h.objType, cast obj to *corev1.Node ...
+    if err = h.nac.handleAddUpdateNodeEvent(ctx, node); err != nil {
         h.nodeSyncFailed.Store(node.Name, true)
-        return err // Triggers retry
+        return fmt.Errorf("node add failed for %s, will try again later: %w",
+            node.Name, err) // Triggers retry
     }
     h.nodeSyncFailed.Delete(node.Name)
     return nil
 }
 
 // UpdateResource is called when a node is updated
-func (h *zoneClusterControllerEventHandler) UpdateResource(_, newObj interface{}, _ bool) error {
-    node := newObj.(*corev1.Node)
+func (h *nodeAllocationControllerEventHandler) UpdateResource(ctx context.Context, _, newObj interface{}, _ bool) error {
+    // ... cast newObj to *corev1.Node ...
 
-    // Skip if allocation already exists
+    // Skip if allocation already exists and the last attempt did not fail
     _, nodeFailed := h.nodeSyncFailed.Load(node.GetName())
-    if !nodeFailed && !needsZoneAllocation(node) {
-        return nil // No-op
+    if !nodeFailed && !needsNodeAllocation(node) {
+        // node ID and transit switch IP are assigned by us and cannot change
+        return nil
     }
-
-    return h.zcc.handleAddUpdateNodeEvent(node)
+    if err = h.nac.handleAddUpdateNodeEvent(ctx, node); err != nil {
+        return fmt.Errorf("node update failed for %s, will try again later: %w",
+            node.Name, err)
+    }
+    h.nodeSyncFailed.Delete(node.GetName())
+    return nil
 }
 
 // DeleteResource is called when a node is deleted
-func (h *zoneClusterControllerEventHandler) DeleteResource(obj, _ interface{}) error {
-    node := obj.(*corev1.Node)
-    err := h.zcc.handleDeleteNode(node)
+func (h *nodeAllocationControllerEventHandler) DeleteResource(_ context.Context, obj, _ interface{}) error {
+    // ... cast obj to *corev1.Node ...
+    err := h.nac.handleDeleteNode(node)
+    if err != nil {
+        return err
+    }
     h.nodeSyncFailed.Delete(node.GetName())
-    return err
+    return nil
 }
 ```
 
@@ -1116,3 +1085,5 @@ func (h *zoneClusterControllerEventHandler) DeleteResource(obj, _ interface{}) e
 ---
 
 **Feedback**: [Open an issue](https://github.com/ovn-org/ovn-kubernetes/issues/new?labels=documentation&template=documentation-feedback.md) for documentation feedback
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

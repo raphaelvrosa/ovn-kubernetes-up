@@ -24,14 +24,14 @@ Central Mode is **DEPRECATED** and will be removed. Do NOT document Central Mode
 - **Replicas**: 3 for HA with leader election (only leader processes events)
 - **Scope**: Cluster-wide
 
-**API Version**: ovnk8s.io/v1alpha1
+**API Version**: k8s.ovn.org/v1
 
 **Source Files**:
-- Primary: `go-controller/pkg/clustermanager/networkconnect/controller.go:1-564`
-- CNC Reconciliation: `go-controller/pkg/clustermanager/networkconnect/cluster_network_connect.go:1-335`
-- NAD Controller: `go-controller/pkg/clustermanager/networkconnect/nad.go:1-180`
-- Namespace Controller: `go-controller/pkg/clustermanager/networkconnect/namespace.go:1-115`
-- Hybrid Allocator: `go-controller/pkg/clustermanager/networkconnect/hybrid_connect_subnet_allocator.go:1-150`
+- Primary: `go-controller/pkg/clustermanager/networkconnect/controller.go` (`Controller`, `NewController`, `Start`, `initialSync`, `reconcileNAD`, `reconcileNamespace`)
+- CNC Reconciliation: `go-controller/pkg/clustermanager/networkconnect/cluster_network_connect.go` (`reconcileClusterNetworkConnect`, `syncClusterNetworkConnect`, `discoverSelectedNetworks`, `allocateSubnets`, `releaseSubnets`)
+- NAD Reconciler: `go-controller/pkg/clustermanager/networkconnect/controller.go` (`reconcileNAD`, `mustProcessCNCForNAD`)
+- Namespace Controller: `go-controller/pkg/clustermanager/networkconnect/controller.go` (`namespaceNeedsUpdate`, `reconcileNamespace`, `mustProcessCNCForNamespace`)
+- Hybrid Allocator: `go-controller/pkg/clustermanager/networkconnect/hybrid_connect_subnet_allocator.go` (`HybridConnectSubnetAllocator`, `NewHybridConnectSubnetAllocator`)
 - Tests: `go-controller/pkg/clustermanager/networkconnect/controller_test.go`
 
 **Metrics Endpoint**: :9109/metrics
@@ -107,19 +107,19 @@ Resources monitored by this controller:
 - **ClusterNetworkConnect CRDs**
   - Purpose: Primary resource defining inter-UDN connectivity requirements
   - Events: Add, Update, Delete
-  - Handler: CNC Controller enqueues for reconciliation
+  - Handler: `reconcileClusterNetworkConnect`
+  - Update Filter (`cncNeedsUpdate`): Only process updates that change `spec.networkSelectors`
 
 - **NetworkAttachmentDefinition (NADs)**
   - Purpose: Detect NAD creation/deletion/updates that affect network selection
-  - Events: Add, Update, Delete
-  - Handler: NAD Controller finds affected CNCs and enqueues them
-  - Update Filter: Only process if NAD labels changed
+  - Events: Delivered by the network manager to a NAD reconciler registered with `RegisterNADReconciler` (the controller does not add its own NAD informer handler)
+  - Handler: `reconcileNAD` ignores NADs not owned by a UDN/CUDN and NADs of secondary networks, then requeues every CNC for which `mustProcessCNCForNAD` returns true
 
 - **Namespaces**
-  - Purpose: Detect namespace label changes affecting network selection
-  - Events: Update only
-  - Handler: Namespace Controller finds affected CNCs and enqueues them
-  - Update Filter: Only process if namespace labels changed
+  - Purpose: Detect namespace label changes affecting primary UDN selection
+  - Events: Add and Update (deletes are ignored)
+  - Handler: `reconcileNamespace` requeues every CNC for which `mustProcessCNCForNamespace` returns true
+  - Update Filter (`namespaceNeedsUpdate`): Only namespaces carrying the required UDN namespace label, and only when labels changed
 
 ### Manages
 
@@ -127,8 +127,9 @@ Resources created/updated by this controller:
 
 - **Kubernetes Resources**:
   - **ClusterNetworkConnect Annotations**:
-    - `k8s.ovn.org/allocated-subnets`: JSON list of allocated subnets (for recovery on restart)
-    - `k8s.ovn.org/tunnel-id`: Allocated tunnel ID for connect router
+    - `k8s.ovn.org/network-connect-subnet`: JSON map of network owner key (e.g. `layer3_1`) to `{"ipv4": ..., "ipv6": ...}` allocated subnets (for recovery on restart)
+    - `k8s.ovn.org/connect-router-tunnel-key`: Allocated tunnel ID for connect router
+  - **ClusterNetworkConnect Status**: `Accepted` condition written by `updateStatus`
 
 - **OVN Resources**: None (cluster-level coordination only, no direct NBDB access)
 
@@ -219,24 +220,25 @@ High-level reconciliation flow for **ClusterNetworkConnect Controller**:
      - allocator: Hybrid allocator instance
 
    - Update CNC annotations:
-     - k8s.ovn.org/allocated-subnets: JSON array of subnet CIDRs
-     - k8s.ovn.org/tunnel-id: Tunnel ID integer
+     - k8s.ovn.org/network-connect-subnet: JSON map of owner key to ipv4/ipv6 subnet
+     - k8s.ovn.org/connect-router-tunnel-key: Tunnel ID integer
    ```
 
 ### NAD Controller Algorithm
 
 1. **Trigger**: NetworkAttachmentDefinition is created, updated, or deleted
    ```
-   - Update filter: Only process if NAD labels changed
-   - Extract NAD namespace/name key
+   - Event is delivered by the network manager to reconcileNAD
+   - NADs not owned by a UDN/CUDN, and secondary network NADs, are ignored
    ```
 
 2. **Find Affected CNCs**: Determine which CNCs select this NAD
    ```
-   - Iterate through all CNCs in cache
-   - For each CNC:
-     - Check if NAD key exists in cncState.selectedNADs set
-     - If yes, enqueue CNC for re-reconciliation
+   - List all CNCs from the lister
+   - For each CNC, mustProcessCNCForNAD compares:
+     - wasSelected: NAD key exists in cncState.selectedNADs
+     - isSelected: NAD currently matches one of the CNC network selectors
+     - If either is true, enqueue CNC for re-reconciliation
    ```
 
 3. **Re-reconciliation**: CNC Controller processes enqueued CNC
@@ -251,8 +253,9 @@ High-level reconciliation flow for **ClusterNetworkConnect Controller**:
 
 1. **Trigger**: Namespace is updated
    ```
-   - Update filter: Only process if namespace labels changed
-   - Extract namespace name
+   - namespaceNeedsUpdate: only namespaces with the required UDN label,
+     on create or when labels changed (deletes are ignored)
+   - reconcileNamespace looks up the namespace primary NAD; none means no-op
    ```
 
 2. **Find Affected CNCs**: Determine which CNCs select this namespace
@@ -292,31 +295,33 @@ stateDiagram-v2
 
 ### Concurrency & Synchronization
 
-- **Locking Strategy**: Lock-free with cache-based synchronization
-  - Controller maintains `clusterNetworkConnectStates` (thread-safe `sync.Map`)
-  - Each CNC has isolated state (no cross-CNC locking needed)
-  - Kubernetes client retries handle concurrent updates
+- **Locking Strategy**: Single global lock
+  - `Controller` embeds a `sync.RWMutex` protecting `cncCache` (`map[string]*clusterNetworkConnectState`)
+  - `syncClusterNetworkConnect`, `reconcileNAD`, `reconcileNamespace` and `initialSync` all take the write lock
 
-- **Concurrency Level**: 1 worker goroutine per controller (3 total)
+- **Concurrency Level**: 1 worker (`Threadiness: 1`) per controller (3 total)
   - CNC Controller: Processes CNC events sequentially
-  - NAD Controller: Processes NAD events sequentially
+  - NAD Reconciler: Processes NAD events sequentially
   - Namespace Controller: Processes Namespace events sequentially
 
 - **Thread Safety**:
-  - `sync.Map` for cache (concurrent reads, serialized writes per key)
+  - All cache reads and writes happen under the controller lock
   - Work queues handle deduplication (multiple events for same CNC collapse to one)
 
-**Example**:
+**Example** (from `syncClusterNetworkConnect`):
 ```go
-// Cache access pattern (no explicit locking needed)
-cncState, found := c.clusterNetworkConnectStates.Load(cncName)
-if !found {
+c.Lock()
+defer c.Unlock()
+cncState, cncExists := c.cncCache[cncName]
+// ...
+if !cncExists {
     cncState = &clusterNetworkConnectState{
-        name: cncName,
-        selectedNADs: sets.New[string](),
+        name:             cnc.Name,
+        selectedNADs:     sets.New[string](),
         selectedNetworks: sets.New[string](),
     }
-    c.clusterNetworkConnectStates.Store(cncName, cncState)
+    // ... create the per-CNC allocator from cnc.Spec.ConnectSubnets ...
+    c.cncCache[cnc.Name] = cncState
 }
 ```
 
@@ -329,28 +334,28 @@ if !found {
 
 - **Partial Failure Handling**:
   - Tunnel ID allocation failure: Return error, retry full reconciliation
-  - Network discovery failure: Log warning, continue with partial results
-  - Subnet allocation failure: Return error, retry (allocator is idempotent)
+  - Validation failure (`validateCNC`, `crossValidateCNCs`): Return error before any allocation
+  - Network discovery, subnet allocation and subnet release: per-network errors are collected and returned as an aggregate, healthy networks still make progress
   - Annotation update failure: Return error, retry
 
 - **Error Reporting**:
   - Kubernetes Events: Not generated (cluster-level controller)
-  - Status Updates: Not implemented (relies on annotations only)
+  - Status Updates: `updateStatus` sets the `Accepted` condition (`ResourceAllocationSucceeded` / `ResourceAllocationFailed` with the error message)
   - Logs: Error logs with context (CNC name, operation, error details)
 
 **Example**:
 ```go
-// Error handling with retry
-func (c *Controller) syncClusterNetworkConnect(key string) error {
-    // ... reconciliation logic ...
-
-    if err != nil {
-        klog.Errorf("Failed to reconcile ClusterNetworkConnect %s: %v", key, err)
-        return err // Work queue will retry with backoff
+func (c *Controller) reconcileClusterNetworkConnect(ctx context.Context, key string) error {
+    // ... split key ...
+    cnc, err := c.cncLister.Get(cncName)
+    if err != nil && !apierrors.IsNotFound(err) {
+        return fmt.Errorf("failed to get CNC %s: %w", cncName, err)
     }
-
-    klog.V(5).Infof("Successfully reconciled ClusterNetworkConnect %s", key)
-    return nil
+    err = c.syncClusterNetworkConnect(cncName, cnc)
+    if cnc != nil {
+        c.updateStatus(ctx, cnc, err)
+    }
+    return err // Work queue will retry with backoff
 }
 ```
 
@@ -363,50 +368,56 @@ func (c *Controller) syncClusterNetworkConnect(key string) error {
 The controller performs **state restoration** on startup to recover from restarts:
 
 ```go
-func (c *Controller) Start(ctx context.Context) error {
-    // Step 1: Wait for informers to sync
-    if !cache.WaitForCacheSync(ctx.Done(),
-        c.clusterNetworkConnectSynced,
-        c.networkAttachmentDefinitionSynced,
-        c.namespaceSynced,
-    ) {
-        return fmt.Errorf("timed out waiting for caches to sync")
-    }
+func (c *Controller) Start() (err error) {
+    // ... deregister the NAD reconciler on failure ...
+    c.nadReconcilerID = c.networkManager.RegisterNADReconciler(c.nadReconciler)
+    // Informer caches sync, then initialSync runs, then workers start
+    return controllerutil.StartWithInitialSync(
+        c.initialSync,
+        c.cncController,
+        c.nadReconciler,
+        c.namespaceController,
+    )
+}
 
-    // Step 2: Restore allocator state from existing CNCs
-    cncs, err := c.clusterNetworkConnectLister.List(labels.Everything())
+func (c *Controller) initialSync() error {
+    c.Lock()
+    defer c.Unlock()
+
+    cncs, err := c.cncLister.List(labels.Everything())
+    // ...
     for _, cnc := range cncs {
-        // Restore tunnel ID from annotation
-        tunnelID := extractTunnelIDFromAnnotation(cnc)
+        // Parse existing annotations (a CNC with unparsable annotations is skipped)
+        allocatedSubnets, err := util.ParseNetworkConnectSubnetAnnotation(cnc)
+        // ...
+        tunnelID, err := util.ParseNetworkConnectTunnelKeyAnnotation(cnc)
+        // ...
 
-        // Restore allocated subnets from annotation
-        allocatedSubnets := extractSubnetsFromAnnotation(cnc)
-
-        // Recreate hybrid allocator with previous allocations
-        allocator := NewHybridConnectSubnetAllocator(
-            c.v4NetworkPrefix, c.v6NetworkPrefix,
-            c.v4JoinSubnet, c.v6JoinSubnet,
-        )
-        for _, subnet := range allocatedSubnets {
-            allocator.RestoreSubnet(subnet) // Mark as already allocated
-        }
-
-        // Recreate state in cache
         cncState := &clusterNetworkConnectState{
-            name: cnc.Name,
-            allocator: allocator,
-            tunnelID: tunnelID,
-            selectedNADs: sets.New[string](),      // Will be repopulated on first reconciliation
-            selectedNetworks: sets.New[string](),  // Will be repopulated on first reconciliation
+            name:             cnc.Name,
+            selectedNADs:     sets.New[string](), // repopulated on first reconciliation
+            selectedNetworks: sets.New[string](),
+            tunnelID:         tunnelID,
         }
-        c.clusterNetworkConnectStates.Store(cnc.Name, cncState)
+        // Recreate the per-CNC allocator from the CNC spec
+        connectSubnetAllocator, err := NewHybridConnectSubnetAllocator(cnc.Spec.ConnectSubnets, cnc.Name)
+        // ...
+        cncState.allocator = connectSubnetAllocator
+        c.cncCache[cnc.Name] = cncState
+
+        // Restore tunnel key in allocator if present
+        if tunnelID > 0 {
+            c.tunnelKeysAllocator.ReserveKeys(id.NetworkConnectTunnelKeyOwner(cnc.Name), []int{tunnelID})
+        }
+
+        // Restore subnets if present and rebuild selectedNetworks from the owners
+        if len(allocatedSubnets) > 0 {
+            cncState.allocator.MarkAllocatedSubnets(allocatedSubnets)
+            for owner := range allocatedSubnets {
+                cncState.selectedNetworks.Insert(owner)
+            }
+        }
     }
-
-    // Step 3: Start worker goroutines
-    go c.runCNCWorker(ctx)
-    go c.runNADWorker(ctx)
-    go c.runNamespaceWorker(ctx)
-
     return nil
 }
 ```
@@ -518,15 +529,22 @@ Block ownership:
 **1. ClusterUserDefinedNetwork (CUDN) Selection**:
 
 ```yaml
-apiVersion: ovnk8s.io/v1alpha1
+apiVersion: k8s.ovn.org/v1
 kind: ClusterNetworkConnect
 metadata:
   name: connect-finance-hr
 spec:
-  networkSelector:
-    matchLabels:
-      department: finance
-  # Also select with matchExpressions, matchLabels, etc.
+  networkSelectors:
+    - networkSelectionType: ClusterUserDefinedNetworks
+      clusterUserDefinedNetworkSelector:
+        networkSelector:
+          matchLabels:
+            department: finance
+  connectSubnets:
+    - cidr: 192.168.0.0/16
+      networkPrefix: 24
+  connectivity:
+    - PodNetwork
 ```
 
 **Discovery Process**:
@@ -538,14 +556,22 @@ spec:
 **2. PrimaryUserDefinedNetwork (Primary UDN) Selection**:
 
 ```yaml
-apiVersion: ovnk8s.io/v1alpha1
+apiVersion: k8s.ovn.org/v1
 kind: ClusterNetworkConnect
 metadata:
   name: connect-all-dev
 spec:
-  namespaceSelector:
-    matchLabels:
-      environment: development
+  networkSelectors:
+    - networkSelectionType: PrimaryUserDefinedNetworks
+      primaryUserDefinedNetworkSelector:
+        namespaceSelector:
+          matchLabels:
+            environment: development
+  connectSubnets:
+    - cidr: 192.168.0.0/16
+      networkPrefix: 24
+  connectivity:
+    - PodNetwork
 ```
 
 **Discovery Process**:
@@ -627,10 +653,10 @@ kubectl get deployment -n ovn-kubernetes ovnkube-control-plane -o yaml | grep -A
 
 ### CRD Installation
 
-The ClusterNetworkConnect CRD (`ovnk8s.io/v1alpha1`) is only installed when `--enable-network-connect=true`. You can verify:
+The ClusterNetworkConnect CRD (`k8s.ovn.org/v1`) is only installed when `--enable-network-connect=true`. You can verify:
 
 ```bash
-kubectl get crd clusternetworkconnects.ovnk8s.io
+kubectl get crd clusternetworkconnects.k8s.ovn.org
 ```
 
 If the feature is disabled, this command will return "not found".
@@ -639,10 +665,7 @@ If the feature is disabled, this command will return "not found".
 
 *Note: These defaults only apply when the feature is enabled*
 
-- **IPv4 Network Prefix**: /16 (configurable at controller startup)
-- **IPv6 Network Prefix**: /64 (configurable at controller startup)
-- **IPv4 Join Subnet**: 100.64.0.0/16 (shared across all CNCs)
-- **IPv6 Join Subnet**: fd98::/64 (shared across all CNCs)
+- **Connect Subnets and Network Prefix**: No defaults; both come from each CNC's required, immutable `spec.connectSubnets` (`cidr` and `networkPrefix`, at most one entry per IP family)
 - **Layer2 Point-to-Point Subnets**: /31 (IPv4), /127 (IPv6)
 - **Tunnel ID Start**: 4096 + 1 (avoids conflicts with predeterministic tunnel keys)
 
@@ -659,50 +682,30 @@ If the feature is disabled, this command will return "not found".
 **Key Test Scenarios**:
 
 1. **CNC Creation and Subnet Allocation**
-   - File: `controller_test.go:100-200`
+   - File: `controller_test.go` ("NetworkConnect ClusterManager Controller Integration Tests")
    - Description: Validates tunnel ID allocation, network discovery, subnet allocation
 
 2. **NAD Label Change Triggers Re-reconciliation**
-   - File: `controller_test.go:250-350`
+   - File: `controller_test.go` ("CNC annotations updated when NAD label changes to match selector")
    - Description: Verifies NAD controller enqueues affected CNCs
 
 3. **Namespace Label Change Triggers Re-reconciliation**
-   - File: `controller_test.go:400-500`
+   - File: `controller_test.go` ("CNC updated when namespace label changes to match Primary UDN selector")
    - Description: Verifies namespace controller enqueues affected CNCs
 
 4. **Hybrid Allocator Layer3 Allocation**
-   - File: `hybrid_connect_subnet_allocator_test.go:50-100`
+   - File: `hybrid_connect_subnet_allocator_test.go`
    - Description: Tests full block allocation for layer3 networks
 
 5. **Hybrid Allocator Layer2 Allocation and Sharing**
-   - File: `hybrid_connect_subnet_allocator_test.go:150-250`
+   - File: `hybrid_connect_subnet_allocator_test.go`
    - Description: Tests /31 allocation and block sharing for layer2 networks
 
-**Example Test**:
-```go
-Describe("Network Connect Cluster Controller", func() {
-    Context("when ClusterNetworkConnect is created", func() {
-        It("should allocate tunnel ID and subnets", func() {
-            cnc := &ovnkv1alpha1.ClusterNetworkConnect{
-                ObjectMeta: metav1.ObjectMeta{Name: "test-cnc"},
-                Spec: ovnkv1alpha1.ClusterNetworkConnectSpec{
-                    NetworkSelector: metav1.LabelSelector{
-                        MatchLabels: map[string]string{"app": "test"},
-                    },
-                },
-            }
-
-            _, err := fakeClient.Create(context.TODO(), cnc, metav1.CreateOptions{})
-            Expect(err).NotTo(HaveOccurred())
-
-            Eventually(func() string {
-                updated, _ := fakeClient.Get(context.TODO(), cnc.Name, metav1.GetOptions{})
-                return updated.Annotations["k8s.ovn.org/tunnel-id"]
-            }).ShouldNot(BeEmpty())
-        })
-    })
-})
-```
+**Representative specs** (`controller_test.go`):
+- "CNC created with 0 matching networks only has tunnel ID annotation"
+- "CNC created with matching P-CUDNs has both subnet and tunnel ID annotations"
+- "CNC ignores secondary network NADs"
+- "initialSync correctly restores tunnel IDs and subnet allocations after restart"
 
 ### Integration Tests
 
@@ -712,7 +715,7 @@ Describe("Network Connect Cluster Controller", func() {
 
 ### E2E Tests
 
-**Test Files**: `test/e2e/e2e_network_connect.go`
+**Test Files**: `test/e2e/cluster_network_connect.go`
 
 **Scenarios Covered**:
 - Create CNC selecting Layer3 CUDNs, verify connectivity
@@ -737,15 +740,23 @@ make test-e2e GINKGO_FOCUS="ClusterNetworkConnect subnet allocation"
 
 **Example CRD manifest**:
 ```yaml
-apiVersion: ovnk8s.io/v1alpha1
+apiVersion: k8s.ovn.org/v1
 kind: ClusterNetworkConnect
 metadata:
   name: connect-finance-networks
 spec:
   # Select CUDNs with label "department: finance"
-  networkSelector:
-    matchLabels:
-      department: finance
+  networkSelectors:
+    - networkSelectionType: ClusterUserDefinedNetworks
+      clusterUserDefinedNetworkSelector:
+        networkSelector:
+          matchLabels:
+            department: finance
+  connectSubnets:
+    - cidr: 192.168.0.0/16
+      networkPrefix: 24
+  connectivity:
+    - PodNetwork
 ```
 
 **Expected Behavior**:
@@ -755,23 +766,31 @@ spec:
 - Updates CNC annotations:
   ```yaml
   annotations:
-    k8s.ovn.org/tunnel-id: "4097"
-    k8s.ovn.org/allocated-subnets: '["100.64.0.0/16", "100.64.1.0/16"]'
+    k8s.ovn.org/connect-router-tunnel-key: "4097"
+    k8s.ovn.org/network-connect-subnet: '{"layer3_1":{"ipv4":"192.168.0.0/24"},"layer3_2":{"ipv4":"192.168.1.0/24"}}'
   ```
 
 ### Advanced Usage: Selecting Primary UDNs
 
 **Complex scenario example**:
 ```yaml
-apiVersion: ovnk8s.io/v1alpha1
+apiVersion: k8s.ovn.org/v1
 kind: ClusterNetworkConnect
 metadata:
   name: connect-all-development
 spec:
   # Select primary UDNs in namespaces with label "environment: development"
-  namespaceSelector:
-    matchLabels:
-      environment: development
+  networkSelectors:
+    - networkSelectionType: PrimaryUserDefinedNetworks
+      primaryUserDefinedNetworkSelector:
+        namespaceSelector:
+          matchLabels:
+            environment: development
+  connectSubnets:
+    - cidr: 192.168.0.0/16
+      networkPrefix: 24
+  connectivity:
+    - PodNetwork
 ```
 
 **Expected Behavior**:
@@ -788,7 +807,7 @@ spec:
 
 **Symptoms**:
 - CNC created but no subnets allocated
-- CNC annotation `k8s.ovn.org/allocated-subnets` is empty or missing
+- CNC annotation `k8s.ovn.org/network-connect-subnet` is empty or missing
 
 **Diagnosis**:
 ```bash
@@ -837,7 +856,7 @@ kubectl logs -n ovn-kubernetes ovnkube-control-plane-xxx -c ovnkube-cluster-mana
 
 **Symptoms**:
 - CNC reconciliation errors in controller logs
-- CNC annotation missing `k8s.ovn.org/allocated-subnets`
+- CNC annotation missing `k8s.ovn.org/network-connect-subnet`
 - Logs show "failed to allocate subnet" errors
 
 **Diagnosis**:
@@ -846,10 +865,10 @@ kubectl logs -n ovn-kubernetes ovnkube-control-plane-xxx -c ovnkube-cluster-mana
 kubectl logs -n ovn-kubernetes ovnkube-control-plane-xxx -c ovnkube-cluster-manager | grep -i "allocat"
 
 # Check how many subnets are already allocated
-kubectl get clusternetworkconnect -o json | jq '.items[] | {name: .metadata.name, subnets: .metadata.annotations["k8s.ovn.org/allocated-subnets"]}'
+kubectl get clusternetworkconnect -o json | jq '.items[] | {name: .metadata.name, subnets: .metadata.annotations["k8s.ovn.org/network-connect-subnet"]}'
 
 # Count total subnet usage
-kubectl get clusternetworkconnect -o json | jq '[.items[].metadata.annotations["k8s.ovn.org/allocated-subnets"] | fromjson | length] | add'
+kubectl get clusternetworkconnect -o json | jq '[.items[].metadata.annotations["k8s.ovn.org/network-connect-subnet"] | fromjson | length] | add'
 ```
 
 **Root Causes**:
@@ -887,10 +906,10 @@ kubectl get clusternetworkconnect -o json | jq '[.items[].metadata.annotations["
 **Diagnosis**:
 ```bash
 # Check allocated tunnel IDs
-kubectl get clusternetworkconnect -o json | jq '.items[] | {name: .metadata.name, tunnelID: .metadata.annotations["k8s.ovn.org/tunnel-id"]}'
+kubectl get clusternetworkconnect -o json | jq '.items[] | {name: .metadata.name, tunnelID: .metadata.annotations["k8s.ovn.org/connect-router-tunnel-key"]}'
 
 # Check for duplicate tunnel IDs
-kubectl get clusternetworkconnect -o json | jq '[.items[].metadata.annotations["k8s.ovn.org/tunnel-id"]] | group_by(.) | map(select(length > 1))'
+kubectl get clusternetworkconnect -o json | jq '[.items[].metadata.annotations["k8s.ovn.org/connect-router-tunnel-key"]] | group_by(.) | map(select(length > 1))'
 
 # Check tunnel key allocator state
 kubectl exec -n ovn-kubernetes ovnkube-control-plane-xxx -c ovnkube-cluster-manager -- ovnkube-trace --help
@@ -975,7 +994,7 @@ kubectl annotate clusternetworkconnect connect-finance-networks force-reconcile=
 **Diagnosis**:
 ```bash
 # Check CNC annotations before and after restart
-kubectl get clusternetworkconnect -o json | jq '.items[] | {name: .metadata.name, tunnelID: .metadata.annotations["k8s.ovn.org/tunnel-id"], subnets: .metadata.annotations["k8s.ovn.org/allocated-subnets"]}'
+kubectl get clusternetworkconnect -o json | jq '.items[] | {name: .metadata.name, tunnelID: .metadata.annotations["k8s.ovn.org/connect-router-tunnel-key"], subnets: .metadata.annotations["k8s.ovn.org/network-connect-subnet"]}'
 
 # Check controller startup logs
 kubectl logs -n ovn-kubernetes ovnkube-control-plane-xxx -c ovnkube-cluster-manager --tail=200 | grep -i "restor"
@@ -994,8 +1013,8 @@ kubectl logs -n ovn-kubernetes ovnkube-control-plane-xxx -c ovnkube-cluster-mana
    ```bash
    # Get expected values from OVN NBDB or previous backup
    kubectl annotate clusternetworkconnect connect-finance-networks \
-     k8s.ovn.org/tunnel-id="4097" \
-     k8s.ovn.org/allocated-subnets='["100.64.0.0/16"]' \
+     k8s.ovn.org/connect-router-tunnel-key="4097" \
+     k8s.ovn.org/network-connect-subnet='{"layer3_1":{"ipv4":"192.168.0.0/24"}}' \
      --overwrite
    ```
 
@@ -1137,12 +1156,12 @@ level=error msg="Failed to reconcile ClusterNetworkConnect" cnc=connect-finance-
 **How Zone Controllers Use CNC Data**:
 
 1. **Tunnel ID**:
-   - Zone controller reads `k8s.ovn.org/tunnel-id` annotation
+   - Zone controller reads `k8s.ovn.org/connect-router-tunnel-key` annotation
    - Creates OVN connect logical router with this tunnel ID
    - Used for inter-zone routing via geneve tunnels
 
 2. **Allocated Subnets**:
-   - Zone controller reads `k8s.ovn.org/allocated-subnets` annotation
+   - Zone controller reads `k8s.ovn.org/network-connect-subnet` annotation
    - Creates logical router ports (LRPs) on connect router
    - Configures static routes pointing to these subnets
 
@@ -1188,10 +1207,10 @@ curl localhost:9109/metrics | grep ovnkube_cluster_manager_network_connect
 kubectl get clusternetworkconnect connect-finance-networks -o yaml
 
 # Check allocated tunnel ID
-kubectl get clusternetworkconnect connect-finance-networks -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/tunnel-id}'
+kubectl get clusternetworkconnect connect-finance-networks -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/connect-router-tunnel-key}'
 
 # Check allocated subnets
-kubectl get clusternetworkconnect connect-finance-networks -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/allocated-subnets}' | jq
+kubectl get clusternetworkconnect connect-finance-networks -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/network-connect-subnet}' | jq
 
 # Describe CNC (no events generated)
 kubectl describe clusternetworkconnect connect-finance-networks
@@ -1217,13 +1236,13 @@ done
 **Check Subnet and Tunnel ID Usage**:
 ```bash
 # List all CNCs with tunnel IDs and subnets
-kubectl get clusternetworkconnect -o json | jq -r '.items[] | "\(.metadata.name): TunnelID=\(.metadata.annotations["k8s.ovn.org/tunnel-id"]) Subnets=\(.metadata.annotations["k8s.ovn.org/allocated-subnets"])"'
+kubectl get clusternetworkconnect -o json | jq -r '.items[] | "\(.metadata.name): TunnelID=\(.metadata.annotations["k8s.ovn.org/connect-router-tunnel-key"]) Subnets=\(.metadata.annotations["k8s.ovn.org/network-connect-subnet"])"'
 
 # Count total allocated subnets across all CNCs
-kubectl get clusternetworkconnect -o json | jq '[.items[].metadata.annotations["k8s.ovn.org/allocated-subnets"] | fromjson | length] | add'
+kubectl get clusternetworkconnect -o json | jq '[.items[].metadata.annotations["k8s.ovn.org/network-connect-subnet"] | fromjson | length] | add'
 
 # Check for tunnel ID conflicts (duplicates)
-kubectl get clusternetworkconnect -o json | jq '[.items[].metadata.annotations["k8s.ovn.org/tunnel-id"]] | group_by(.) | map(select(length > 1))'
+kubectl get clusternetworkconnect -o json | jq '[.items[].metadata.annotations["k8s.ovn.org/connect-router-tunnel-key"]] | group_by(.) | map(select(length > 1))'
 ```
 
 **Force Re-reconciliation**:
@@ -1244,34 +1263,28 @@ kubectl patch clusternetworkconnect connect-finance-networks --type=merge -p '{"
 **Main Controller Struct**:
 ```go
 type Controller struct {
-    // Kubernetes clients
-    clusterNetworkConnectClient ovnkv1alpha1client.ClusterNetworkConnectInterface
-    clusterNetworkConnectLister ovnkv1alpha1lister.ClusterNetworkConnectLister
-    clusterNetworkConnectSynced cache.InformerSynced
-
-    networkAttachmentDefinitionLister nadlister.NetworkAttachmentDefinitionLister
-    networkAttachmentDefinitionSynced cache.InformerSynced
-
-    namespaceLister corev1listers.NamespaceLister
-    namespaceSynced cache.InformerSynced
-
-    // Work queues (one per controller)
-    clusterNetworkConnectQueue workqueue.TypedRateLimitingInterface[string]
-    networkAttachmentDefinitionQueue workqueue.TypedRateLimitingInterface[string]
-    namespaceQueue workqueue.TypedRateLimitingInterface[string]
-
-    // Shared state cache
-    clusterNetworkConnectStates sync.Map // map[string]*clusterNetworkConnectState
-
-    // Dependencies
-    tunnelKeysAllocator *allocator.TunnelKeysAllocator
+    // wf is the watch factory for accessing informers
+    wf *factory.WatchFactory
+    // listers
+    cncLister       networkconnectlisters.ClusterNetworkConnectLister
+    namespaceLister corelisters.NamespaceLister
+    nadLister       nadlisters.NetworkAttachmentDefinitionLister
+    //clientset
+    cncClient networkconnectclientset.Interface
+    // Controller for managing cluster-network-connect events
+    cncController controllerutil.Controller
+    // Controller for managing Namespace events
+    namespaceController controllerutil.Controller
     networkManager      networkmanager.Interface
+    // Reconciler for managing NetworkAttachmentDefinition events
+    nadReconciler   networkmanager.NADReconciler
+    nadReconcilerID uint64
 
-    // Configuration
-    v4NetworkPrefix int
-    v6NetworkPrefix int
-    v4JoinSubnet    *net.IPNet
-    v6JoinSubnet    *net.IPNet
+    // Single global lock protecting all controller state
+    sync.RWMutex
+    // holds the state for each CNC keyed by CNC name
+    cncCache            map[string]*clusterNetworkConnectState
+    tunnelKeysAllocator *id.TunnelKeysAllocator
 }
 ```
 
@@ -1280,6 +1293,7 @@ type Controller struct {
 type clusterNetworkConnectState struct {
     name             string
     allocator        HybridConnectSubnetAllocator
+    connectSubnets   []*net.IPNet      // used for overlap checks across CNCs
     selectedNADs     sets.Set[string]  // NAD keys: "namespace/name"
     selectedNetworks sets.Set[string]  // Network owner keys: "layer3_1", "layer2_2"
     tunnelID         int
@@ -1293,6 +1307,7 @@ type hybridConnectSubnetAllocator struct {
     layer2Allocator   node.SubnetAllocator
     v4NetworkPrefix   int
     v6NetworkPrefix   int
+    mu                sync.RWMutex      // protects layer2BlockOwners
     layer2BlockOwners map[string]string // maps layer2 block CIDR to owner name
 }
 ```
@@ -1302,177 +1317,174 @@ type hybridConnectSubnetAllocator struct {
 #### `NewController()`
 ```go
 func NewController(
-    clusterNetworkConnectInformer ovnkv1alpha1informers.ClusterNetworkConnectInformer,
-    networkAttachmentDefinitionInformer nadinformers.NetworkAttachmentDefinitionInformer,
-    namespaceInformer corev1informers.NamespaceInformer,
-    tunnelKeysAllocator *allocator.TunnelKeysAllocator,
+    wf *factory.WatchFactory,
+    ovnClient *util.OVNClusterManagerClientset,
     networkManager networkmanager.Interface,
-    v4JoinSubnet *net.IPNet,
-    v6JoinSubnet *net.IPNet,
-    v4NetworkPrefix int,
-    v6NetworkPrefix int,
-) (*Controller, error)
+    tunnelKeysAllocator *id.TunnelKeysAllocator,
+) *Controller
 ```
-**Purpose**: Constructor, initializes three controllers with shared cache
+**Purpose**: Constructor, builds the CNC controller, the NAD reconciler and the namespace controller around a shared cache
 
 ---
 
-#### `Start(ctx context.Context)`
+#### `Start()`
 ```go
-func (c *Controller) Start(ctx context.Context) error
+func (c *Controller) Start() (err error)
 ```
 **Purpose**:
-1. Wait for informer cache sync
-2. Restore allocator state from existing CNCs (initial sync)
-3. Start three worker goroutines (CNC, NAD, Namespace)
+1. Register the NAD reconciler with the network manager
+2. Call `controllerutil.StartWithInitialSync`, which waits for informer cache sync, runs `initialSync` (restores allocator state from existing CNCs) and then starts the CNC, NAD and Namespace workers
 
 ---
 
-#### `reconcileClusterNetworkConnect(key string)`
+#### `reconcileClusterNetworkConnect(ctx, key)`
 ```go
-func (c *Controller) reconcileClusterNetworkConnect(key string) error
+func (c *Controller) reconcileClusterNetworkConnect(ctx context.Context, key string) error
 ```
-**Purpose**: Main reconciliation logic for ClusterNetworkConnect
+**Purpose**: Entry point for ClusterNetworkConnect reconciliation; delegates to `syncClusterNetworkConnect` and then reports the result through `updateStatus`
 
-**Algorithm**:
+**Algorithm** (`syncClusterNetworkConnect`):
 1. Get CNC from lister
-2. If being deleted: Release tunnel ID, release all subnets, remove from cache
-3. If exists: Allocate tunnel ID (if not allocated), discover networks, allocate/release subnets
-4. Update CNC annotations with tunnel ID and allocated subnets
+2. If deleted: Release tunnel key, remove from cache (the per-CNC allocator is dropped with the cache entry)
+3. If new: Create cache entry and per-CNC allocator from `spec.connectSubnets`
+4. Discover networks, then run `validateCNC` and `crossValidateCNCs`
+5. Allocate tunnel ID (if not allocated) and write the tunnel key annotation
+6. Allocate subnets for selected networks, release subnets of networks no longer selected
+7. Update the subnet annotation only when the set of selected networks changed, then update the cache
 
 ---
 
-#### `discoverSelectedNetworks(cnc *ClusterNetworkConnect)`
+#### `discoverSelectedNetworks(cnc)`
 ```go
-func (c *Controller) discoverSelectedNetworks(cnc *ovnkv1alpha1.ClusterNetworkConnect) (
-    discoveredNetworks []networkInfo,
-    allMatchingNADKeys sets.Set[string],
-    err error,
-)
+func (c *Controller) discoverSelectedNetworks(cnc *networkconnectv1.ClusterNetworkConnect) ([]util.NetInfo, sets.Set[string], error)
 ```
 **Purpose**: Discover all networks (CUDNs and Primary UDNs) matching CNC selectors
 
 **Algorithm**:
-1. Discover CUDNs: List all CUDNs, match labels against networkSelector
-2. Discover Primary UDNs: List all namespaces, match labels against namespaceSelector, find primary NADs
-3. For each discovered network, lookup network info from network manager cache
-4. Return network info list and all matching NAD keys
+1. For each entry of `spec.networkSelectors`:
+   - `ClusterUserDefinedNetworks`: List NADs matching the network label selector
+   - `PrimaryUserDefinedNetworks`: List namespaces matching the namespace label selector, find the primary NAD of each
+2. For each discovered NAD, lookup network info from the network manager
+3. Return network info list and all matching NAD keys; per-network errors are aggregated
 
 ---
 
 #### `allocateSubnets(discoveredNetworks, allocator)`
 ```go
-func (c *Controller) allocateSubnets(
-    discoveredNetworks []networkInfo,
-    allocator HybridConnectSubnetAllocator,
-) (allocatedSubnets []string, allMatchingNetworkKeys sets.Set[string], err error)
+func (c *Controller) allocateSubnets(discoveredNetworks []util.NetInfo, allocator HybridConnectSubnetAllocator) (map[string][]*net.IPNet, sets.Set[string], error)
 ```
 **Purpose**: Allocate subnets for all discovered networks using hybrid allocator
 
 **Algorithm**:
 1. For each discovered network:
    - Generate network owner key (e.g., "layer3_1")
-   - Call allocator.AllocateSubnet(networkOwner, topology, isIPv6)
-   - Collect allocated subnet CIDRs
+   - Call allocator.AllocateLayer3Subnet(owner) or allocator.AllocateLayer2Subnet(owner) depending on topology
+   - Record allocated subnets keyed by owner
 2. Return allocated subnets and all network owner keys
 
 ---
 
 ### Update Filters
 
-**NAD Update Filter**:
+**CNC Update Filter**:
 ```go
-func nadUpdateFilter(oldObj, newObj interface{}) bool {
-    oldNAD := oldObj.(*nadv1.NetworkAttachmentDefinition)
-    newNAD := newObj.(*nadv1.NetworkAttachmentDefinition)
-
-    // Only process if labels changed
-    return !reflect.DeepEqual(oldNAD.Labels, newNAD.Labels)
+func cncNeedsUpdate(oldObj, newObj *networkconnectv1.ClusterNetworkConnect) bool {
+    // CNC is being created or deleted
+    if oldObj == nil || newObj == nil {
+        return true
+    }
+    // Only trigger updates when the Spec.NetworkSelectors changes
+    return !reflect.DeepEqual(oldObj.Spec.NetworkSelectors, newObj.Spec.NetworkSelectors)
 }
 ```
 
 **Namespace Update Filter**:
 ```go
-func namespaceUpdateFilter(oldObj, newObj interface{}) bool {
-    oldNS := oldObj.(*corev1.Namespace)
-    newNS := newObj.(*corev1.Namespace)
-
+func namespaceNeedsUpdate(oldObj, newObj *corev1.Namespace) bool {
+    if newObj == nil {
+        // deletes are ignored, NAD delete events are handled independently
+        return false
+    }
+    namespaceSupported := func(namespace *corev1.Namespace) bool {
+        if namespace == nil {
+            return false
+        }
+        // only namespaces that have the required UDN label
+        _, ok := namespace.Labels[ovntypes.RequiredUDNNamespaceLabel]
+        return ok
+    }
+    if oldObj == nil {
+        // reconcile supported namespaces on create
+        return namespaceSupported(newObj)
+    }
+    if !namespaceSupported(oldObj) && !namespaceSupported(newObj) {
+        return false
+    }
     // Only process if labels changed
-    return !reflect.DeepEqual(oldNS.Labels, newNS.Labels)
+    return !labels.Equals(labels.Set(oldObj.Labels), labels.Set(newObj.Labels))
 }
 ```
+
+There is no NAD update filter in this controller: NAD events arrive from the network manager and `reconcileNAD` decides whether a CNC must be requeued.
 
 ---
 
 ### Informer Setup
 
-**Example**:
+The controller does not register raw informer event handlers. `NewController` builds two `controllerutil.Controller` instances and one `controllerutil.Reconciler`:
+
 ```go
-// CNC Controller
-clusterNetworkConnectInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
-    AddFunc:    c.onClusterNetworkConnectAdd,
-    UpdateFunc: c.onClusterNetworkConnectUpdate,
-    DeleteFunc: c.onClusterNetworkConnectDelete,
-})
+cncCfg := &controllerutil.ControllerConfig[networkconnectv1.ClusterNetworkConnect]{
+    RateLimiter:    workqueue.DefaultTypedControllerRateLimiter[string](),
+    Informer:       wf.ClusterNetworkConnectInformer().Informer(),
+    Lister:         cncLister.List,
+    Reconcile:      c.reconcileClusterNetworkConnect,
+    ObjNeedsUpdate: cncNeedsUpdate,
+    Threadiness:    1,
+}
+c.cncController = controllerutil.NewController(
+    "clustermanager-network-connect-controller",
+    cncCfg,
+)
 
-// NAD Controller (with update filter)
-networkAttachmentDefinitionInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
-    AddFunc:    c.onNetworkAttachmentDefinitionAdd,
-    UpdateFunc: func(old, new interface{}) {
-        if nadUpdateFilter(old, new) {
-            c.onNetworkAttachmentDefinitionUpdate(old, new)
-        }
-    },
-    DeleteFunc: c.onNetworkAttachmentDefinitionDelete,
-})
+// NAD events are delivered by the network manager (see Start)
+nadReconcilerCfg := &controllerutil.ReconcilerConfig{
+    RateLimiter: workqueue.DefaultTypedControllerRateLimiter[string](),
+    Reconcile:   c.reconcileNAD,
+    Threadiness: 1,
+    MaxAttempts: controllerutil.InfiniteAttempts,
+}
+c.nadReconciler = controllerutil.NewReconciler(
+    "clustermanager-network-connect-network-attachment-definition-controller",
+    nadReconcilerCfg,
+)
 
-// Namespace Controller (with update filter)
-namespaceInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
-    UpdateFunc: func(old, new interface{}) {
-        if namespaceUpdateFilter(old, new) {
-            c.onNamespaceUpdate(old, new)
-        }
-    },
-})
+namespaceCfg := &controllerutil.ControllerConfig[corev1.Namespace]{
+    RateLimiter:    workqueue.DefaultTypedControllerRateLimiter[string](),
+    Informer:       wf.NamespaceInformer().Informer(),
+    Lister:         namespaceLister.List,
+    Reconcile:      c.reconcileNamespace,
+    ObjNeedsUpdate: namespaceNeedsUpdate,
+    Threadiness:    1,
+}
+c.namespaceController = controllerutil.NewController(
+    "clustermanager-network-connect-namespace-controller",
+    namespaceCfg,
+)
 ```
 
 ---
 
 ### Work Queue Pattern
 
-**CNC Controller Example**:
+Queueing, workers and rate-limited retries are provided by the shared controller framework in `go-controller/pkg/controller`; this controller has no worker loop of its own. The NAD and namespace reconcilers requeue affected CNCs through the CNC controller:
+
 ```go
-func (c *Controller) onClusterNetworkConnectAdd(obj interface{}) {
-    cnc := obj.(*ovnkv1alpha1.ClusterNetworkConnect)
-    c.clusterNetworkConnectQueue.Add(cnc.Name)
-}
-
-func (c *Controller) runCNCWorker(ctx context.Context) {
-    for c.processNextCNCWorkItem() {
-        select {
-        case <-ctx.Done():
-            return
-        default:
-        }
+// from reconcileNAD
+for _, cnc := range existingCNCs {
+    if c.mustProcessCNCForNAD(nad, cnc, key) {
+        c.cncController.Reconcile(cnc.Name)
     }
-}
-
-func (c *Controller) processNextCNCWorkItem() bool {
-    key, quit := c.clusterNetworkConnectQueue.Get()
-    if quit {
-        return false
-    }
-    defer c.clusterNetworkConnectQueue.Done(key)
-
-    err := c.reconcileClusterNetworkConnect(key.(string))
-    if err != nil {
-        c.clusterNetworkConnectQueue.AddRateLimited(key)
-        klog.Errorf("Error reconciling CNC %s: %v", key, err)
-        return true
-    }
-
-    c.clusterNetworkConnectQueue.Forget(key)
-    return true
 }
 ```
 
@@ -1482,42 +1494,55 @@ func (c *Controller) processNextCNCWorkItem() bool {
 
 ### ClusterNetworkConnect CRD
 
-**API Group**: `ovnk8s.io/v1alpha1`
+**API Group**: `k8s.ovn.org/v1`
 
 **Kind**: `ClusterNetworkConnect`
 
 **Spec**:
 ```go
 type ClusterNetworkConnectSpec struct {
-    // NetworkSelector selects CUDNs by label selector
-    NetworkSelector metav1.LabelSelector `json:"networkSelector,omitempty"`
+    // networkSelectors selects the networks to be connected together.
+    // Only ClusterUserDefinedNetworkSelector and PrimaryUserDefinedNetworkSelector can be selected.
+    NetworkSelectors types.NetworkSelectors `json:"networkSelectors"`
 
-    // NamespaceSelector selects primary UDNs by namespace label selector
-    NamespaceSelector metav1.LabelSelector `json:"namespaceSelector,omitempty"`
+    // connectSubnets specifies the subnets used for interconnecting the selected networks.
+    // At most 1 CIDR for each IP family; immutable.
+    ConnectSubnets []ConnectSubnet `json:"connectSubnets"`
+
+    // connectivity specifies which connectivity types (PodNetwork, ServiceNetwork) are enabled.
+    Connectivity []ConnectivityType `json:"connectivity"`
 }
 ```
 
-**Status**: Not implemented (relies on annotations for state)
+**Status**: `Accepted` condition set by the cluster manager controller (`updateStatus`); allocations are stored in annotations
 
 **Annotations**:
 ```yaml
-k8s.ovn.org/tunnel-id: "4097"
-k8s.ovn.org/allocated-subnets: '["100.64.0.0/16", "100.64.1.0/16", "100.64.2.0/31"]'
+k8s.ovn.org/connect-router-tunnel-key: "4097"
+k8s.ovn.org/network-connect-subnet: '{"layer3_1":{"ipv4":"192.168.0.0/24"},"layer3_2":{"ipv4":"192.168.1.0/24"},"layer2_3":{"ipv4":"192.168.2.0/31"}}'
 ```
 
 **Example**:
 ```yaml
-apiVersion: ovnk8s.io/v1alpha1
+apiVersion: k8s.ovn.org/v1
 kind: ClusterNetworkConnect
 metadata:
   name: connect-finance-networks
   annotations:
-    k8s.ovn.org/tunnel-id: "4097"
-    k8s.ovn.org/allocated-subnets: '["100.64.0.0/16", "100.64.1.0/16"]'
+    k8s.ovn.org/connect-router-tunnel-key: "4097"
+    k8s.ovn.org/network-connect-subnet: '{"layer3_1":{"ipv4":"192.168.0.0/24"},"layer3_2":{"ipv4":"192.168.1.0/24"}}'
 spec:
-  networkSelector:
-    matchLabels:
-      department: finance
+  networkSelectors:
+    - networkSelectionType: ClusterUserDefinedNetworks
+      clusterUserDefinedNetworkSelector:
+        networkSelector:
+          matchLabels:
+            department: finance
+  connectSubnets:
+    - cidr: 192.168.0.0/16
+      networkPrefix: 24
+  connectivity:
+    - PodNetwork
 ```
 
 ---
@@ -1525,7 +1550,7 @@ spec:
 ## References
 
 ### API Documentation
-- [ClusterNetworkConnect API Spec](https://github.com/ovn-org/ovn-kubernetes/blob/master/go-controller/pkg/crd/ovnk8s/v1alpha1/types.go)
+- [ClusterNetworkConnect API Spec](https://github.com/ovn-org/ovn-kubernetes/blob/master/go-controller/pkg/crd/clusternetworkconnect/v1/types.go)
 - [NetworkAttachmentDefinition API Spec](https://github.com/k8snetworkplumbingwg/network-attachment-definition-client)
 
 ### Related Controllers
@@ -1557,3 +1582,5 @@ spec:
 ---
 
 **Feedback**: [ovn-kubernetes/issues](https://github.com/ovn-org/ovn-kubernetes/issues)
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

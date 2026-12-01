@@ -238,8 +238,8 @@ These managers run inside the ovnkube-controller container (part of ovnkube-node
    - Gateway router connects to br-int and external network
 
 2. **Local Gateway Mode**:
-   - Separate gateway per pod (advanced)
-   - More isolation, more complex
+   - Still one gateway router per node
+   - Pod egress traffic leaves OVN through the management port and is routed by the host stack
 
 **Responsibilities**:
 1. **Gateway Router Setup**:
@@ -259,7 +259,7 @@ These managers run inside the ovnkube-controller container (part of ovnkube-node
    - Configures masquerading for pod → internet traffic
    - Uses iptables or nftables
 
-**Code**: `go-controller/pkg/ovn/gateway.go`
+**Code**: node side in `go-controller/pkg/node/gateway.go`, `go-controller/pkg/node/gateway_init.go`, `go-controller/pkg/node/gateway_shared_intf.go` and `go-controller/pkg/node/gateway_localnet.go`, with bridge configuration in `go-controller/pkg/node/bridgeconfig/`. The OVN gateway router itself is created by the zone controller in `go-controller/pkg/ovn/gateway.go`.
 
 ---
 
@@ -292,7 +292,7 @@ These managers run inside the ovnkube-controller container (part of ovnkube-node
 - **nat**: SNAT, DNAT
 - **mangle**: Packet modification (DSCP marking)
 
-**Code**: `go-controller/pkg/util/iptables.go`
+**Code**: `go-controller/pkg/node/gateway_iptables.go`, `go-controller/pkg/node/gateway_nftables.go`, `go-controller/pkg/node/iptables/`, `go-controller/pkg/node/nftables/` (helpers in `go-controller/pkg/util/iptables.go`)
 
 ---
 
@@ -323,7 +323,7 @@ These managers run inside the ovnkube-controller container (part of ovnkube-node
 - **local** (table 255): Local addresses
 - **custom tables**: For policy-based routing (EgressIP, EgressService)
 
-**Code**: `go-controller/pkg/ovn/gateway.go`, `go-controller/pkg/ovn/egressip.go`
+**Code**: `go-controller/pkg/node/routemanager/route_manager.go` (routes), `go-controller/pkg/node/iprulemanager/ip_rule_manager.go` (ip rules), `go-controller/pkg/node/vrfmanager/` (VRFs); EgressIP on secondary host networks uses them from `go-controller/pkg/node/controllers/egressip/`
 
 ---
 
@@ -352,7 +352,7 @@ These managers run inside the ovnkube-controller container (part of ovnkube-node
    - `iface-id`: Logical_Switch_Port name (pod-namespace_pod-name)
    - `iface-id-ver`: Version for idempotency
 
-**Code**: `go-controller/pkg/cni/ovs.go`
+**Code**: `setupInterface()` and `ConfigureOVS()` in `go-controller/pkg/cni/helper_linux.go` (OVS command helpers in `go-controller/pkg/cni/ovs.go`). This is a set of CNI helper functions, not a manager type.
 
 ---
 
@@ -380,7 +380,7 @@ These managers run inside the ovnkube-controller container (part of ovnkube-node
 5. **Configure ARP/ND**:
    - Add static ARP entry for gateway: `ip neigh add <gateway-ip> lladdr <gateway-mac> dev eth0`
 
-**Code**: `go-controller/pkg/cni/ovs.go`
+**Code**: `setupNetwork()` in `go-controller/pkg/cni/helper_linux.go`. The namespace itself is created by the container runtime, which also writes the pod's `/etc/resolv.conf`; OVN-Kubernetes only configures the interface, addresses and routes inside it.
 
 ---
 
@@ -412,7 +412,7 @@ These managers run inside the ovnkube-controller container (part of ovnkube-node
 - `ovs-vsctl del-port br-int <port>`
 - `ovs-vsctl list-ports br-int`
 
-**Code**: `go-controller/pkg/util/ovs.go`
+**Code**: `go-controller/pkg/node/bridgeconfig/` (external bridge configuration and flows), `go-controller/pkg/node/openflow_manager.go`, with `ovs-vsctl`/`ovs-ofctl` wrappers in `go-controller/pkg/util/ovs.go`
 
 ---
 
@@ -705,3 +705,5 @@ sequenceDiagram
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0 | 2026-04-16 | Documentation Team | Initial C3 Component - Node Infrastructure (Interconnect Mode) |
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

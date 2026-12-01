@@ -895,3 +895,5 @@ ovn-nbctl set Connection . inactivity_probe=60000  # 60 seconds
 - Users expected to understand RAFT, database clustering, and distributed systems
 - Limited support resources available
 - Use at your own risk - single-node zones recommended for most users
+
+<!-- code-validated: d1130b92a 2026-12-01 -->

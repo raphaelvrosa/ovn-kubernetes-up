@@ -26,7 +26,7 @@ spec:
 apiVersion: k8s.ovn.org/v1
 kind: EgressQoS
 metadata:
-  name: partner-api-qos
+  name: default  # EgressQoS must be named "default" (one per namespace)
   namespace: integration-services
 spec:
   egress:
@@ -78,5 +78,5 @@ metadata:
 # # status.items should show assigned node
 #
 # # Check QoS:
-# ovn-nbctl find QoS external_ids:egressqos=integration-services
+# ovn-nbctl find QoS 'external_ids:"k8s.ovn.org/owner-type"=EgressQoS' 'external_ids:"k8s.ovn.org/name"=integration-services'
 # # Should show DSCP 46 for matching traffic
