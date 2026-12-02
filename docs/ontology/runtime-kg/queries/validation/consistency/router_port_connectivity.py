@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: router ports whose peer switch port is missing (disabled: the
+# ABOUT: extractors do not emit LogicalRouterPort.peer or [:CONNECTED_TO]).
 """
 Router Port Connectivity Validation
 ===================================

@@ -1,8 +1,7 @@
-# Pod Connectivity Analysis
-# Finds all network paths between two pods
+# ABOUT: Pod Connectivity Analysis
+# ABOUT: Finds all network paths between two pods
 
 PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
-PREFIX runtime: <http://ovn-kubernetes.io/runtime/>
 
 SELECT ?pod1 ?pod2 ?lsp1 ?lsp2 ?ls1 ?ls2
 WHERE {

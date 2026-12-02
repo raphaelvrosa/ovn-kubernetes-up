@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: logical switches without a Southbound Datapath_Binding.
+# ABOUT: Uses the (:DatapathBinding)-[:BINDS]->(:LogicalSwitch) link from the SBDB extractor.
 """
 Datapath Binding Validation
 ===========================
@@ -35,7 +37,7 @@ class DatapathBindingValidation(ConsistencyValidation):
         """Find LogicalSwitches without DatapathBindings."""
         return """
         MATCH (ls:LogicalSwitch)
-        WHERE NOT EXISTS((ls)-[:HAS_DATAPATH]->(:DatapathBinding))
+        WHERE NOT EXISTS((ls)<-[:BINDS]-(:DatapathBinding))
         RETURN ls.uuid AS ls_uuid,
                ls.name AS ls_name,
                ls.external_ids AS external_ids

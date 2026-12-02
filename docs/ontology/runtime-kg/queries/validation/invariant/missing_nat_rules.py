@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: pods in EgressIP namespaces without SNAT (disabled: needs
+# ABOUT: relationships the extractors do not emit).
 """
 Missing NAT Rules Validation
 ============================

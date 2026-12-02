@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Extracts Kubernetes resources (Pods, Services, Namespaces, policies, egress CRDs)
+# ABOUT: from a must-gather and emits Neo4j Cypher statements for them.
 """
 Kubernetes Resources Extractor for Runtime Knowledge Graph
 ============================================================
@@ -20,13 +22,16 @@ Usage:
     python3 extract_k8s_resources.py --input /path/to/must-gather --output k8s_resources.cql
 """
 
-import argparse
 import json
 import logging
 import sys
 from pathlib import Path
 from typing import Dict, List, Any, Optional
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from extractors.cli import run_extractor_cli
 
 # Configure logging
 logging.basicConfig(
@@ -472,65 +477,9 @@ CREATE (es)-[:IN_NAMESPACE]->(ns);"""
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description='Extract Kubernetes resources from must-gather for Neo4j knowledge graph'
-    )
-    parser.add_argument(
-        '--input',
-        required=True,
-        type=Path,
-        help='Path to must-gather directory'
-    )
-    parser.add_argument(
-        '--output',
-        required=True,
-        type=Path,
-        help='Output file for Cypher statements (.cql)'
-    )
-    parser.add_argument(
-        '--verbose',
-        action='store_true',
-        help='Enable verbose logging'
-    )
-
-    args = parser.parse_args()
-
-    if args.verbose:
-        logger.setLevel(logging.DEBUG)
-
-    # Validate input path
-    if not args.input.exists():
-        logger.error(f"Must-gather path does not exist: {args.input}")
-        sys.exit(1)
-
-    if not args.input.is_dir():
-        logger.error(f"Must-gather path is not a directory: {args.input}")
-        sys.exit(1)
-
-    # Extract resources
-    extractor = K8sResourceExtractor(args.input)
-    cypher_statements = extractor.extract_all()
-
-    # Write output
-    logger.info(f"Writing Cypher statements to: {args.output}")
-    with open(args.output, 'w') as f:
-        f.write("// Kubernetes Resources Extraction\n")
-        f.write(f"// Source: {args.input}\n")
-        f.write(f"// Generated: {__file__}\n")
-        f.write("//\n\n")
-
-        for statement in cypher_statements:
-            f.write(statement)
-            f.write("\n\n")
-
-    logger.info(f"✓ Successfully wrote {len(cypher_statements)} Cypher statements")
-    logger.info(f"✓ Output file: {args.output}")
-
-    if extractor.stats['errors'] > 0:
-        logger.warning(f"⚠ Completed with {extractor.stats['errors']} errors")
-        sys.exit(1)
-    else:
-        logger.info("✓ Extraction completed successfully with no errors")
+    run_extractor_cli(K8sResourceExtractor,
+                      'Extract Kubernetes resources from must-gather for Neo4j knowledge graph',
+                      'Kubernetes Resources Extraction')
 
 
 if __name__ == '__main__':

@@ -1,3 +1,5 @@
+# ABOUT: Validation query package: cluster-wide Cypher checks over the runtime graph,
+# ABOUT: run by runner.py.
 """
 OVN-Kubernetes Validation Queries
 ==================================

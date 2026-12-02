@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Command-line runner for the debugging queries in debug_queries.py; prints
+# ABOUT: results from Neo4j as a table, JSON or CSV.
 """
 Debug Query Runner for OVN-Kubernetes Knowledge Graph
 ======================================================
@@ -9,9 +11,6 @@ Usage:
     python3 run_debug_query.py connectivity \\
         --pod1 default/nginx \\
         --pod2 kube-system/coredns
-
-    # Orphaned LSPs
-    python3 run_debug_query.py orphaned-lsps
 
     # Service endpoints
     python3 run_debug_query.py service-endpoints \\
@@ -187,9 +186,6 @@ Examples:
     --pod1 default/nginx \\
     --pod2 kube-system/coredns
 
-  # Orphaned LSPs
-  python3 run_debug_query.py orphaned-lsps
-
   # Service endpoints
   python3 run_debug_query.py service-endpoints \\
     --namespace default --service my-service
@@ -197,18 +193,15 @@ Examples:
   # NetworkPolicy impact
   python3 run_debug_query.py network-policy \\
     --namespace default --policy deny-all
-
-  # NBDB-SBDB consistency
-  python3 run_debug_query.py consistency
 """
     )
 
     parser.add_argument(
         'query',
         choices=[
-            'list', 'connectivity', 'orphaned-lsps', 'missing-acls',
+            'list', 'connectivity', 'missing-acls',
             'nat-rules', 'service-endpoints', 'network-policy',
-            'egress-ip', 'port-group', 'router-path', 'consistency'
+            'egress-ip', 'port-group', 'router-path'
         ],
         help='Query to run'
     )
@@ -283,9 +276,6 @@ Examples:
             ns2, name2 = parse_pod_arg(args.pod2)
             query_dict = DebugQueries.pod_connectivity_path(ns1, name1, ns2, name2)
 
-        elif args.query == 'orphaned-lsps':
-            query_dict = DebugQueries.orphaned_lsps()
-
         elif args.query == 'missing-acls':
             if not args.namespace or not args.pod:
                 print("ERROR: --namespace and --pod required for missing-acls query")
@@ -329,9 +319,6 @@ Examples:
             ns1, _ = parse_pod_arg(args.pod1)
             ns2, _ = parse_pod_arg(args.pod2)
             query_dict = DebugQueries.router_path_trace(ns1, ns2)
-
-        elif args.query == 'consistency':
-            query_dict = DebugQueries.nbdb_sbdb_consistency()
 
         # Run query
         if query_dict:

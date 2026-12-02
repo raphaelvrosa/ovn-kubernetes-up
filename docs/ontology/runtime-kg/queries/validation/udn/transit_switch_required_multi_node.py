@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: multi-node UDNs without a transit switch (disabled: detects node
+# ABOUT: switches by an AWS host-name pattern).
 """
 Transit Switch Required for Multi-Node UDN Validation
 ======================================================

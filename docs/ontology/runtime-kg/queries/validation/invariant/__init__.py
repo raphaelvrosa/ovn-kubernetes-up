@@ -1,3 +1,5 @@
+# ABOUT: Invariant validations: rules that always hold in a healthy cluster
+# ABOUT: (orphaned ports and pods, duplicate IPs, NAT and ACL coverage).
 """
 Invariant Validation Queries
 ============================

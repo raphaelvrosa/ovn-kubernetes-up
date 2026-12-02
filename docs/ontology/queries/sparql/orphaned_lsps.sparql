@@ -1,5 +1,5 @@
-# Orphaned Logical Switch Ports
-# LSPs not mapped to any pod (potential resource leak)
+# ABOUT: Orphaned Logical Switch Ports
+# ABOUT: LSPs not mapped to any pod (potential resource leak)
 
 PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
 

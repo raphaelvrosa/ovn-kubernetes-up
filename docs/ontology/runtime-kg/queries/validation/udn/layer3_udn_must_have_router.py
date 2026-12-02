@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: Layer3 UDNs whose logical switches have no router-type port.
+# ABOUT: Uses [:HAS_NAD], [:BELONGS_TO_UDN] and [:ATTACHED_TO].
 """
 Layer3 UDN Must Have Router Validation
 =======================================
@@ -57,7 +59,7 @@ Layer3 UDN missing router infrastructure:
               -[:HAS_NAD]->(nad:NetworkAttachmentDefinition)
         WHERE NOT EXISTS {
             MATCH (nad)<-[:BELONGS_TO_UDN]-(ls:LogicalSwitch)
-                  -[:HAS_LSP]->(lsp:LogicalSwitchPort {type: 'router'})
+                  <-[:ATTACHED_TO]-(lsp:LogicalSwitchPort {type: 'router'})
         }
         RETURN udn.namespace AS namespace,
                udn.name AS name,

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Unit tests for the OVN Southbound DB extractor (ovn-sbctl list dumps to Cypher).
+# ABOUT: Uses the ovn-sbctl fixtures in tests/fixtures.
 """
 Unit tests for OVN SBDB extractor
 """

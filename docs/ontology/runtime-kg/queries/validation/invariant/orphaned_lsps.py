@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: VIF logical switch ports that no Pod maps to (stale ports
+# ABOUT: left after pod deletion).
 """
 Orphaned LSPs Validation
 ========================
@@ -44,8 +46,8 @@ Check if pod was recently deleted:
         """
         Find LSPs that don't have a corresponding Pod.
 
-        Excludes:
-        - Router ports (type != 'local')
+        Only VIF ports (type '' in the OVN Northbound schema) can belong to a
+        Pod, so router, localnet and other typed ports are skipped. Also excludes:
         - External gateway ports (names starting with 'etor-')
         - Storage ports (names starting with 'stor-')
         - Localnet ports (type = 'localnet')
@@ -53,7 +55,7 @@ Check if pod was recently deleted:
         return """
         MATCH (lsp:LogicalSwitchPort)
         WHERE NOT EXISTS((lsp)<-[:MAPPED_TO]-(:Pod))
-          AND lsp.type = 'local'
+          AND lsp.type = ''
           AND NOT lsp.name STARTS WITH 'etor-'
           AND NOT lsp.name STARTS WITH 'stor-'
           AND NOT lsp.name STARTS WITH 'k8s-'

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: Services without an OVN load balancer (disabled: needs a
+# ABOUT: Service to LoadBalancer relationship the extractors do not emit).
 """
 Service Endpoint Validation
 ===========================

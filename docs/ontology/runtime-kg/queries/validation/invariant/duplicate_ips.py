@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: running or pending pods that share a pod IP, ignoring
+# ABOUT: host-network pods (pod IP equal to host IP).
 """
 Duplicate IPs Validation
 ========================
@@ -47,19 +49,21 @@ Duplicate IPs detected - will cause traffic routing failures:
         """
         return """
         MATCH (p1:Pod), (p2:Pod)
-        WHERE p1.ip = p2.ip
-          AND p1.ip IS NOT NULL
-          AND p1.ip <> ''
+        WHERE p1.podIP = p2.podIP
+          AND p1.podIP IS NOT NULL
+          AND p1.podIP <> ''
+          // Host-network pods share their node IP; they are not duplicates
+          AND p1.podIP <> p1.hostIP
           AND id(p1) < id(p2)  // Avoid duplicate pairs
           AND p1.phase IN ['Running', 'Pending']
           AND p2.phase IN ['Running', 'Pending']
         RETURN p1.namespace AS ns1,
                p1.name AS name1,
-               p1.node AS node1,
+               p1.nodeName AS node1,
                p2.namespace AS ns2,
                p2.name AS name2,
-               p2.node AS node2,
-               p1.ip AS duplicate_ip,
+               p2.nodeName AS node2,
+               p1.podIP AS duplicate_ip,
                p1.creationTimestamp AS created1,
                p2.creationTimestamp AS created2
         """
@@ -76,8 +80,9 @@ Duplicate IPs detected - will cause traffic routing failures:
             name2 = record.get("name2", "")
             node2 = record.get("node2", "")
             dup_ip = record.get("duplicate_ip", "")
-            created1 = record.get("created1", "")
-            created2 = record.get("created2", "")
+            # The extractor does not record creationTimestamp; Neo4j returns null for it
+            created1 = record.get("created1") or ""
+            created2 = record.get("created2") or ""
 
             # Determine which is older
             pod1_full = f"{ns1}/{name1}"

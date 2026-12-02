@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Runs the validation queries (Cypher checks over the runtime graph in Neo4j)
+# ABOUT: enabled in config/validation-config.json and writes a JSON report.
 """
 Validation Runner
 =================
@@ -18,6 +20,7 @@ import sys
 import time
 from pathlib import Path
 from typing import List, Dict, Any
+from datetime import datetime, timezone
 from dataclasses import dataclass, field, asdict
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 
@@ -64,6 +67,14 @@ from queries.validation.performance import (
 # Infrastructure validations (Week 10)
 from queries.validation.infrastructure import (
     ChassisNodeMappingValidation
+)
+
+# User Defined Network validations
+from queries.validation.udn import (
+    UDNMustHaveNADValidation,
+    UDNSubnetsMustNotOverlapValidation,
+    Layer3UDNMustHaveRouterValidation,
+    TransitSwitchRequiredMultiNodeValidation
 )
 
 # Configure logging
@@ -157,7 +168,13 @@ class ValidationRunner:
             PortGroupConsistencyValidation,
 
             # Infrastructure validations (Week 10)
-            ChassisNodeMappingValidation
+            ChassisNodeMappingValidation,
+
+            # User Defined Network validations
+            UDNMustHaveNADValidation,
+            UDNSubnetsMustNotOverlapValidation,
+            Layer3UDNMustHaveRouterValidation,
+            TransitSwitchRequiredMultiNodeValidation
         ]
 
     def is_query_enabled(self, query_name: str) -> bool:
@@ -165,6 +182,10 @@ class ValidationRunner:
         queries_config = self.config.get("queries", {})
         query_config = queries_config.get(query_name, {})
         return query_config.get("enabled", True)
+
+    def get_disabled_reason(self, query_name: str) -> str:
+        """Return the config's reason for a disabled query, or an empty string."""
+        return self.config.get("queries", {}).get(query_name, {}).get("disabled_reason", "")
 
     def get_query_timeout(self, query_name: str) -> int:
         """Get query timeout from config."""
@@ -207,8 +228,6 @@ class ValidationRunner:
 
     def run_all_validations(self) -> ValidationReport:
         """Execute all enabled validation queries."""
-        from datetime import datetime
-
         start_time = time.time()
         results = []
 
@@ -226,7 +245,8 @@ class ValidationRunner:
 
                 # Check if enabled
                 if not self.is_query_enabled(query_name):
-                    logger.info(f"Skipping disabled query: {query_name}")
+                    reason = self.get_disabled_reason(query_name)
+                    logger.info(f"Skipping disabled query: {query_name}" + (f" ({reason})" if reason else ""))
                     continue
 
                 # Get timeout
@@ -249,7 +269,7 @@ class ValidationRunner:
 
         report = ValidationReport(
             cluster_name=cluster_name,
-            timestamp=datetime.utcnow().isoformat(),
+            timestamp=datetime.now(timezone.utc).isoformat(),
             duration_seconds=duration,
             total_queries=len(results),
             passed=passed,
@@ -339,7 +359,7 @@ def main():
     # Create and run validator
     runner = ValidationRunner(
         neo4j_uri=args.neo4j_url,
-        user=args.neo4j_user,
+        neo4j_user=args.neo4j_user,
         neo4j_password=args.neo4j_password,
         config=config
     )

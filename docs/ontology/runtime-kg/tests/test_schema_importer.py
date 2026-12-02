@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Unit tests for the ontology to Neo4j schema generator
+# ABOUT: (schema/import_ontology_schema.py).
 """
 Unit tests for OWL to Neo4j schema importer
 """

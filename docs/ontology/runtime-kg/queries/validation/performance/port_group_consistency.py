@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: port groups with too many ACLs, or ACLs without ports (disabled:
+# ABOUT: port group membership is not extracted as relationships).
 """
 PortGroup Consistency Validation
 ================================

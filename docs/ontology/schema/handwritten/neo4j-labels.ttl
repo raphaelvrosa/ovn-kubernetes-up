@@ -1,0 +1,27 @@
+# ABOUT: Records the Neo4j node label the must-gather extractors use for each OVN table class.
+# ABOUT: Hand-written; the table classes themselves are generated into schema/generated/ovn-*.ttl.
+#
+# Source of the labels: the Cypher the extractors under
+# docs/ontology/runtime-kg/extractors and runtime-kg/loader write.
+# check_ontology.py fails when an extractor uses a label that no class
+# carries as ovnk:neo4jLabel. A label that differs from the class name
+# (for example a Southbound table whose class is SB-prefixed) is recorded
+# the same way, on the class it maps to.
+
+@prefix ovnk: <http://ovn-kubernetes.io/ontology#> .
+
+# OVN_Northbound
+ovnk:ACL ovnk:neo4jLabel "ACL" .
+ovnk:LoadBalancer ovnk:neo4jLabel "LoadBalancer" .
+ovnk:LogicalRouter ovnk:neo4jLabel "LogicalRouter" .
+ovnk:LogicalRouterPort ovnk:neo4jLabel "LogicalRouterPort" .
+ovnk:LogicalSwitch ovnk:neo4jLabel "LogicalSwitch" .
+ovnk:LogicalSwitchPort ovnk:neo4jLabel "LogicalSwitchPort" .
+ovnk:NAT ovnk:neo4jLabel "NAT" .
+ovnk:PortGroup ovnk:neo4jLabel "PortGroup" .
+
+# OVN_Southbound
+ovnk:Chassis ovnk:neo4jLabel "Chassis" .
+ovnk:DatapathBinding ovnk:neo4jLabel "DatapathBinding" .
+ovnk:MACBinding ovnk:neo4jLabel "MACBinding" .
+ovnk:PortBinding ovnk:neo4jLabel "PortBinding" .

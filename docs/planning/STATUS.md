@@ -1,6 +1,6 @@
 # Documentation, Ontology and Knowledge Graph Initiative: Status
 
-**Last updated**: 2026-12-01
+**Last updated**: 2026-12-02
 
 This file is the single source of status for the initiative. The earlier plans
 ([documentation roadmap](roadmap/DOCUMENTATION_ROADMAP.md),
@@ -21,7 +21,7 @@ status reports elsewhere.
 | R0 Mergeable | 2026-12-01 to 2026-12-11 | Done except the commit split | G0: safe to open pull requests |
 | R1 Truthful | 2026-12-14 to 2027-01-22 | Done locally, not pushed | G1: validators report 0 errors locally |
 | R2 Complete | 2027-01-25 to 2027-03-05 | Done locally, not pushed | G2: every feature and CRD has a page |
-| R3 One ontology | 2027-01-25 to 2027-03-05 | Not started | G3: ontology rebuilt from code, drift check runs locally |
+| R3 One ontology | 2027-01-25 to 2027-03-05 | Done locally, not committed | G3: ontology rebuilt from code, drift check runs locally |
 | R4 Runtime KG | 2027-03-08 to 2027-04-16 | Not started | G4: KIND must-gather import works, LLM go or no-go |
 | CI integration | After G4 | Deferred | Checks run in `docs.yml` |
 
@@ -283,6 +283,10 @@ maintainer's look and, if confirmed, its own issue.
 - `ovnkube_controller_udn_nbdb_programmed_duration_seconds` is registered on the
   OVN registry (port 9476). Three NetworkPolicy and pod selector latency
   histograms are registered and never recorded.
+- AdminNetworkPolicy controller (`admin_network_policy_controller.go`): the
+  Node cache sync check is set from the Pod informer
+  (`anpNodeSynced = podInformer.Informer().HasSynced`), so the controller can
+  start before the Node cache has synced. Confirmed in the code.
 - Small: `ensureTransitSwitch` does an unused `GetLogicalSwitch`;
   `setupPMTUDNFTChain` drops the underlying error; the cluster manager copies
   the reachability closure for EgressService ("ugly hack" TODO), so probing is
@@ -317,6 +321,92 @@ left:
   not run. `test/e2e/admin_network_policy.go` has no specs.
 - Upstream pages that predate the import are out of scope and were not
   audited or edited (decision 2026-12-02).
+
+## R3 work
+
+Started 2026-12-02. Gate G3: one make target rebuilds the ontology from the
+code and a local drift check passes. Met locally on 2026-12-02:
+`make -C docs/ontology ontology check test` regenerates with no diff, reports
+0 problems (3,800 triples, 116 classes, 142 properties, 56 controllers, 13
+CRDs) and passes 209 tests. The Makefile needs the pinned packages in
+`ontology/requirements.txt`. No Cypher has run against a real Neo4j; all
+loader and validation tests use fake drivers.
+
+- [x] One schema namespace: `ontology/schema/core.ttl` replaces `base.ttl`,
+      `udn-runtime.ttl` and `runtime-kg/schema/runtime-ontology.ttl`. The
+      `runtime:` and `udn:` classes and properties are merged into `ovnk:`;
+      unsourced properties (latency, throughput, test coverage, iptables
+      rules, stability) are gone. Every class and property has a label and a
+      comment. Cypher labels and relationship types of the must-gather
+      extractors are declared with `ovnk:neo4jLabel` / `ovnk:neo4jRelationship`.
+- [x] Controllers generated from `controllers/controllers.yaml`
+      (`generate_controllers.py`): 47 documented plus 9 reconcilers and helpers
+      without a page. The registry has a `runs_in` list, set from the code on
+      `node-controller` (zone, cluster manager), `apbroute-external-controller`
+      (zone, node), `nad-controller` and `network-controller` (all three).
+      Undocumented `Controller` symbols are named after their package
+      (`ctrl:routemanager`).
+- [x] CRD individuals generated from the CRD manifests and Go API packages
+      (`generate_crds.py`, 13 kinds).
+- [x] NBDB and SBDB table classes generated from the libovsdb models
+      (`generate_ovn_tables.py`, 39 each; Southbound name clashes get an `SB`
+      prefix).
+- [x] Hand-written parts checked against the code: `ovn-topology.ttl` (69 roles
+      with name patterns and source files; 21 of 40 old roles removed, the
+      `rtos-`/`stor-` ports were swapped), `traffic-flow.ttl` (22 flows linked
+      to their pages; EVPN and external gateway flows dropped for lack of a
+      page), `controller-relations.ttl` (new, every relation re-derived from
+      the code; watches for all documented controllers except route import,
+      which has no informer).
+- [x] `make -C docs/ontology ontology` rebuilds everything; `make -C
+      docs/ontology check` fails on drift, parse errors, undeclared terms,
+      dangling references, missing labels, old namespaces, missing paths and
+      undeclared extractor labels.
+- [x] Runtime tooling: one pipeline (must-gather extractors, `parse_must_gather.py`,
+      `load_to_neo4j.py` with `--dry-run`), one Neo4j schema generator
+      (`schema/import_ontology_schema.py`), one validation system
+      (`queries/validation/`, read-only; 9 checks enabled, 10 disabled with a
+      reason). The live extractors, `link_runtime_graph.py` and
+      `controller_inference.py` stay as reference for the R4 port. Deleted:
+      `ingestion/`, `neo4j/`, `tools/`, deployment and infra code, the
+      Dockerfile, `validation_engine.py` and `validate_traffic_flows.py` (the
+      two `shell=True` users), older live extractors, 15 graph files at the
+      ontology root, the superseded ontology scripts. Python under
+      `runtime-kg/` went from about 22,500 to 12,600 lines.
+- [x] One requirements file, `ontology/requirements.txt`, with exact pins.
+- [x] Tests: 206 pass (86 before R3). Fixed on the way: the loader sent the
+      cross-reference Cypher as one multi-statement call, and the validation
+      CLI crashed on start.
+
+- [x] Review after the model change (2026-12-02): the R3 items above were
+      re-checked against the code and the roadmap. Fixed in the review: the
+      CSR approver runs in a fourth process, `ovnkube-identity`
+      (`ovnk:OVNKubeIdentity`, `ovnk:IdentityController`), and every
+      controller now has `runsIn` (the registry requires `runs_in` on
+      undocumented reconcilers and helpers); helpers are labelled
+      `package.Symbol`; generated table classes have comments and the check
+      no longer exempts them; generated, hand-written and query files open
+      with `ABOUT:` lines; `controllers/networkmanager/nad-controller.md` now
+      states which NADs `OnNetworkRefChange` ignores. Check: 0 problems
+      (3,800 triples, 116 classes); 209 tests pass.
+
+Open after R3, for R4 or a decision:
+
+- Instance IRIs in the live extractors and sample graphs still use
+  `http://ovn-kubernetes.io/runtime#`; only classes and properties moved.
+- `controller_inference.py` maps about 30 controller names that are not
+  registry slugs.
+- `validation-queries/` is kept as reference without a runner;
+  `invariants/orphaned-lsps.json` still carries an `auto_fix` `lsp-del`
+  command as inert data.
+- Guides and reports under `ontology/` and `ontology/runtime-kg/` still
+  describe deleted scripts (`DEPLOYMENT_GUIDE.md`, `TROUBLESHOOTING_GUIDE.md`,
+  `UNIFIED_KNOWLEDGE_GRAPH_USER_GUIDE.md`, `RUNTIME_KG_USER_GUIDE.md`,
+  `design/ADR-ONTOLOGY-001.md`, `queries/README.md`, `tests/README.md`,
+  `validation-queries/README.md`, `validation-queries/unified/README.md`), and
+  `testing/` and `deployment/` hold only orphaned guides.
+- The 12 reference queries in `runtime-kg/validation-queries/` have no
+  `ABOUT:` lines; R4 ports or drops them.
 
 ## R3 inputs decided during R2
 

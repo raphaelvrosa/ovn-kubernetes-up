@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: Nodes without a Chassis and Chassis without a Node (disabled: the
+# ABOUT: Kubernetes extractor does not extract Nodes).
 """
 Chassis-Node Mapping Validation
 ===============================

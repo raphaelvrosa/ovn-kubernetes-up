@@ -541,8 +541,9 @@ the tracker has released its cache lock:
 
 ### What the callback does
 
-`OnNetworkRefChange` ignores NADs that are not owned by a
-`UserDefinedNetwork` or `ClusterUserDefinedNetwork`. For the network of the
+`OnNetworkRefChange` ignores NADs of the default network, and NADs it does
+not know yet unless a `UserDefinedNetwork` or `ClusterUserDefinedNetwork`
+owns them. For the network of the
 NAD and every network connected to it through a ClusterNetworkConnect it:
 
 1. calls every reconciler registered with `RegisterNetworkRefReconciler`;

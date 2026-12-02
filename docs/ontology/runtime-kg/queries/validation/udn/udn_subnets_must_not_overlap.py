@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: pairs of UserDefinedNetworks whose subnets overlap,
+# ABOUT: checked in Python with the ipaddress module.
 """
 UDN Subnets Must Not Overlap Validation
 ========================================

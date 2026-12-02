@@ -1,434 +1,273 @@
-@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+# ABOUT: Hand-written traffic flows of OVN-Kubernetes, each linked to its traffic flow page.
+# ABOUT: Each flow names the OVN topology roles of handwritten/ovn-topology.ttl it passes through.
+#
+# Traffic flows of OVN-Kubernetes in the interconnect deployment (one OVN zone
+# per node), each linked to its traffic flow page and to the OVN topology roles
+# of handwritten/ovn-topology.ttl it passes through.
+
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix owl: <http://www.w3.org/2002/07/owl#> .
-@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
-@prefix dcterms: <http://purl.org/dc/terms/> .
-@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
 @prefix ovnk: <http://ovn-kubernetes.io/ontology#> .
 @prefix flow: <http://ovn-kubernetes.io/ontology/flow#> .
-@prefix ovn: <http://ovn-kubernetes.io/ontology/ovn#> .
+@prefix ovn:  <http://ovn-kubernetes.io/ontology/ovn#> .
+@prefix ctrl: <http://ovn-kubernetes.io/ontology/controller#> .
+@prefix crd:  <http://ovn-kubernetes.io/ontology/crd#> .
 
-# ============================================================================
-# OVN-Kubernetes Traffic Flow Ontology
-# ============================================================================
-# Description: Ontology defining the 26 documented traffic flows
-# Version: 1.1.0
-# Date: 2026-06-30
-# Updated: Added pod-to-host, host-to-pod flows with constraints/premises
-# ============================================================================
-
-<http://ovn-kubernetes.io/ontology/flow>
-    a owl:Ontology ;
-    owl:imports <http://ovn-kubernetes.io/ontology> ;
-    owl:imports <http://ovn-kubernetes.io/ontology/ovn> ;
-    owl:versionInfo "1.1.0" ;
-    dcterms:modified "2026-06-30"^^xsd:date ;
-    rdfs:label "OVN-Kubernetes Traffic Flow Ontology" ;
-    rdfs:comment "Defines 26 documented traffic flows including pod-to-host, host-to-pod with architectural constraints and premises" .
-
-# ============================================================================
-# Pod Lifecycle Flows (4 flows)
-# ============================================================================
+# ---------------------------------------------------------------------------
+# Pod lifecycle
+# ---------------------------------------------------------------------------
 
 flow:pod-creation
     a ovnk:PodTraffic ;
-    rdfs:label "Pod Creation Flow" ;
-    rdfs:comment "End-to-end flow from Pod create request to Running state" ;
-    skos:definition "Workflow from Kubernetes API to pod network attachment" ;
-    ovnk:hasSource "Kubernetes API Server" ;
+    rdfs:label "Pod creation" ;
+    rdfs:comment "Two independent halves on the pod's node: the network controller allocates IP and MAC, writes the k8s.ovn.org/pod-networks annotation and creates the logical switch port; CNI ADD waits for the annotation, plumbs the interface and waits for ovn-controller to bind the port." ;
+    ovnk:hasSource "Kubernetes API server" ;
     ovnk:hasDestination "Pod network namespace" ;
-    ovnk:latency 550.0 ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/controller#pod-zone-controller> ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/controller#cni-node-controller> ;
-    ovnk:flowsThrough ovn:PodLogicalSwitchPort ;
-    ovnk:flowsThrough ovn:NodeSwitch ;
-    rdfs:comment "~550ms from API create to pod Running" .
+    ovnk:involves ctrl:default-network-controller , ctrl:default-node-network-controller ;
+    ovnk:flowsThrough ovn:PodLogicalSwitchPort , ovn:NodeSwitch , ovn:NamespacePortGroup ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/pod-lifecycle/pod-creation.md" .
 
 flow:network-attachment
     a ovnk:PodTraffic ;
-    rdfs:label "Network Attachment Flow" ;
-    rdfs:comment "CNI plugin attachment: veth, netns, OVS port creation" ;
-    skos:definition "Low-level network plumbing for pod connectivity" ;
-    ovnk:hasSource "CNI plugin" ;
-    ovnk:hasDestination "OVS bridge" ;
-    ovnk:latency 150.0 ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/controller#cni-node-controller> ;
+    rdfs:label "Pod network attachment" ;
+    rdfs:comment "CNI ADD on the node: veth pair created in the pod netns, addresses and routes from the pod annotation, host end added to br-int, wait for ovn-installed." ;
+    ovnk:hasSource "CNI server" ;
+    ovnk:hasDestination "OVS br-int" ;
+    ovnk:involves ctrl:default-node-network-controller ;
     ovnk:flowsThrough ovn:PodLogicalSwitchPort ;
-    rdfs:comment "~150ms for veth pair + OVS port creation" .
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/pod-lifecycle/network-attachment.md" .
 
 flow:ipam-allocation
     a ovnk:PodTraffic ;
-    rdfs:label "IPAM Allocation Flow" ;
-    rdfs:comment "IP and MAC address allocation to pod" ;
-    skos:definition "Hierarchical IPAM: cluster → zone → pod" ;
-    ovnk:hasSource "IPAM cluster controller" ;
-    ovnk:hasDestination "Pod LSP" ;
-    ovnk:latency 50.0 ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/controller#ipam-cluster-controller> ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/controller#pod-zone-controller> ;
-    rdfs:comment "~50ms for IP/MAC assignment" .
+    rdfs:label "IPAM allocation" ;
+    rdfs:comment "Two levels: the cluster manager gives every node one subnet per IP family (annotation k8s.ovn.org/node-subnets); ovnkube-controller allocates pod IPs from its node subnet and derives the MAC from the IP (annotation k8s.ovn.org/pod-networks). Default cluster subnets 10.128.0.0/14 with /23 per node." ;
+    ovnk:hasSource "Node subnet allocator (cluster manager)" ;
+    ovnk:hasDestination "Pod annotation k8s.ovn.org/pod-networks" ;
+    ovnk:involves ctrl:default-network-cluster , ctrl:default-network-controller ;
+    ovnk:flowsThrough ovn:NodeSwitch , ovn:PodLogicalSwitchPort ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/pod-lifecycle/ipam-flow.md" .
 
 flow:pod-deletion
     a ovnk:PodTraffic ;
-    rdfs:label "Pod Deletion Flow" ;
-    rdfs:comment "Graceful pod termination and network cleanup" ;
-    skos:definition "Reverse of pod creation: namespace cleanup, LSP deletion" ;
-    ovnk:hasSource "Kubernetes API Server" ;
-    ovnk:hasDestination "OVS cleanup" ;
-    ovnk:latency 30400.0 ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/controller#pod-zone-controller> ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/controller#cni-node-controller> ;
-    rdfs:comment "~30s grace period + 400ms network cleanup" .
+    rdfs:label "Pod deletion" ;
+    rdfs:comment "Two unordered halves: CNI DEL removes the OVS port and the host end of the veth; the network controller removes the port from the namespace port group, deletes the logical switch port and releases the pod IPs when the pod is deleted or completed." ;
+    ovnk:hasSource "Kubernetes API server" ;
+    ovnk:hasDestination "OVS br-int and NBDB" ;
+    ovnk:involves ctrl:default-network-controller , ctrl:default-node-network-controller ;
+    ovnk:flowsThrough ovn:PodLogicalSwitchPort , ovn:NamespacePortGroup ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/pod-lifecycle/pod-deletion.md" .
 
-# ============================================================================
-# Service & Load Balancing Flows (5 flows)
-# ============================================================================
+# ---------------------------------------------------------------------------
+# Services
+# ---------------------------------------------------------------------------
 
 flow:service-creation
     a ovnk:ServiceTraffic ;
-    rdfs:label "Service Creation Flow" ;
-    rdfs:comment "Service creation to Load_Balancer programming in OVN" ;
-    skos:definition "End-to-end Service provisioning workflow" ;
-    ovnk:hasSource "Kubernetes API Server" ;
-    ovnk:hasDestination "OVN NBDB" ;
-    ovnk:latency 200.0 ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/controller#service-zone-controller> ;
-    ovnk:flowsThrough ovn:ServiceLoadBalancer ;
-    rdfs:comment "~200ms from Service create to Load_Balancer programmed" .
+    rdfs:label "Service creation" ;
+    rdfs:comment "The services controller turns a Service and its EndpointSlices into Load_Balancer rows attached to switches, routers and load balancer groups; the node-side nodePortWatcher programs OpenFlow on the external bridge and nftables elements in table inet ovn-kubernetes. Headless and ExternalName Services get no load balancers." ;
+    ovnk:hasSource "Kubernetes API server" ;
+    ovnk:hasDestination "NBDB Load_Balancer" ;
+    ovnk:involves ctrl:services-controller , ctrl:default-node-network-controller ;
+    ovnk:flowsThrough ovn:ServiceClusterLoadBalancer , ovn:ClusterLBGroup , ovn:ClusterSwitchLBGroup , ovn:ClusterRouterLBGroup ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/service-loadbalancing/service-creation.md" .
 
 flow:clusterip-same-node
     a ovnk:ServiceTraffic ;
-    rdfs:label "ClusterIP Same-Node Traffic" ;
-    rdfs:comment "Pod-to-ClusterIP traffic on same node" ;
-    skos:definition "Packet flow: client pod → node switch DNAT → backend pod" ;
+    rdfs:label "Pod to ClusterIP, backend on the same node" ;
+    rdfs:comment "DNAT to a backend happens on the client's node switch, which inherits the cluster-wide load balancer through clusterLBGroup; then delivered as same-node pod traffic." ;
     ovnk:hasSource "Client pod" ;
-    ovnk:hasDestination "Backend pod (same node)" ;
-    ovnk:protocol "TCP" ;
-    ovnk:latency 50.0 ;
-    ovnk:flowsThrough ovn:NodeSwitch ;
-    ovnk:flowsThrough ovn:ServiceLoadBalancer ;
-    rdfs:comment "~50µs DNAT + forwarding latency" .
+    ovnk:hasDestination "Backend pod on the same node" ;
+    ovnk:natBehavior "DNAT ClusterIP:port to backend IP:port on the node switch" ;
+    ovnk:flowsThrough ovn:NodeSwitch , ovn:ClusterLBGroup , ovn:ServiceClusterLoadBalancer ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/service-loadbalancing/clusterip-flow.md" .
 
 flow:clusterip-cross-node
     a ovnk:ServiceTraffic ;
-    rdfs:label "ClusterIP Cross-Node Traffic" ;
-    rdfs:comment "Pod-to-ClusterIP traffic across nodes" ;
-    skos:definition "Packet flow: client pod → DNAT → transit/cluster router → backend pod" ;
+    rdfs:label "Pod to ClusterIP, backend on another node" ;
+    rdfs:comment "DNAT on the client's node switch, then routed as cross-node pod traffic through the cluster router and the transit switch." ;
     ovnk:hasSource "Client pod" ;
-    ovnk:hasDestination "Backend pod (different node)" ;
-    ovnk:protocol "TCP" ;
-    ovnk:latency 100.0 ;
-    ovnk:flowsThrough ovn:NodeSwitch ;
-    ovnk:flowsThrough ovn:ServiceLoadBalancer ;
-    ovnk:flowsThrough ovn:ClusterRouter ;
-    rdfs:comment "~100µs DNAT + inter-node routing" .
+    ovnk:hasDestination "Backend pod on another node" ;
+    ovnk:natBehavior "DNAT ClusterIP:port to backend IP:port on the node switch" ;
+    ovnk:encapsulation "Geneve between node IPs" ;
+    ovnk:flowsThrough ovn:NodeSwitch , ovn:ServiceClusterLoadBalancer , ovn:ClusterRouter , ovn:RemoteNodeRoute , ovn:TransitSwitch , ovn:TransitSwitchRemotePort ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/service-loadbalancing/clusterip-flow.md" .
 
 flow:nodeport-traffic
     a ovnk:ServiceTraffic ;
-    rdfs:label "NodePort Traffic" ;
-    rdfs:comment "External-to-NodePort traffic via gateway router" ;
-    skos:definition "Packet flow: external → GR DNAT → pod" ;
+    rdfs:label "NodePort traffic" ;
+    rdfs:comment "Node-IP VIPs are held by template or per-node load balancers; node-side OpenFlow and nftables decide how traffic arriving at the node reaches them, depending on gateway mode and externalTrafficPolicy. Served only with --nodeport and node-port-enable in the l3-gateway-config annotation." ;
     ovnk:hasSource "External client" ;
     ovnk:hasDestination "Backend pod" ;
-    ovnk:protocol "TCP" ;
-    ovnk:latency 100.0 ;
-    ovnk:flowsThrough ovn:GatewayRouter ;
-    ovnk:flowsThrough ovn:ServiceLoadBalancer ;
-    rdfs:comment "~100µs for NodePort DNAT + routing" .
+    ovnk:gatewayMode "shared" , "local" ;
+    ovnk:involves ctrl:services-controller , ctrl:default-node-network-controller ;
+    ovnk:flowsThrough ovn:GatewayRouter , ovn:ClusterRouterLBGroup ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/service-loadbalancing/nodeport-flow.md" .
 
 flow:loadbalancer-traffic
     a ovnk:ServiceTraffic ;
-    rdfs:label "LoadBalancer Traffic" ;
-    rdfs:comment "External-to-LoadBalancer traffic (cloud LB or MetalLB)" ;
-    skos:definition "Packet flow: cloud LB → NodePort → GR DNAT → pod" ;
-    ovnk:hasSource "Cloud LoadBalancer" ;
+    rdfs:label "LoadBalancer ingress and external IP traffic" ;
+    rdfs:comment "OVN-Kubernetes neither allocates LoadBalancer IPs nor answers ARP/ND for them; once a packet for status.loadBalancer.ingress[].ip or spec.externalIPs reaches a node, it is load balanced. With externalTrafficPolicy Cluster these VIPs are extra VIPs of the cluster-wide load balancer." ;
+    ovnk:hasSource "External client" ;
     ovnk:hasDestination "Backend pod" ;
-    ovnk:protocol "TCP" ;
-    ovnk:latency 150.0 ;
-    ovnk:flowsThrough ovn:GatewayRouter ;
-    ovnk:flowsThrough ovn:ServiceLoadBalancer ;
-    rdfs:comment "~150µs for double NAT (cloud + OVN)" .
+    ovnk:involves ctrl:services-controller , ctrl:default-node-network-controller ;
+    ovnk:flowsThrough ovn:GatewayRouter , ovn:ServiceClusterLoadBalancer ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/service-loadbalancing/loadbalancer-flow.md" .
 
-# ============================================================================
-# Egress Traffic Flows (4 flows)
-# ============================================================================
+# ---------------------------------------------------------------------------
+# Egress
+# ---------------------------------------------------------------------------
 
 flow:egressip-allocation
     a ovnk:EgressTraffic ;
-    rdfs:label "EgressIP Allocation Flow" ;
-    rdfs:comment "EgressIP assignment workflow" ;
-    skos:definition "Cluster controller assigns IPs to nodes, zone controllers program NAT" ;
-    ovnk:hasSource "EgressIP CRD" ;
-    ovnk:hasDestination "Gateway Router NAT" ;
-    ovnk:latency 5000.0 ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/controller#egressip-cluster-controller> ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/controller#egressip-zone-controller> ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/crd#EgressIP> ;
-    ovnk:flowsThrough ovn:EgressIPSNAT ;
-    rdfs:comment "~5s from CR creation to NAT rule programmed" .
+    rdfs:label "EgressIP allocation" ;
+    rdfs:comment "The cluster manager assigns each EgressIP to an egress-assignable node and writes status.items; each zone then programs the reroute policies (pod's zone) and the SNAT (egress node's zone), and fills the served pods address set." ;
+    ovnk:hasSource "EgressIP object" ;
+    ovnk:hasDestination "Reroute policies and gateway router SNAT" ;
+    ovnk:involves ctrl:egressip-cluster , ctrl:egressip-zone-controller , crd:EgressIP ;
+    ovnk:flowsThrough ovn:EgressIPReroutePolicy , ovn:EgressIPSNAT , ovn:EgressIPServedPodsAddressSet ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/egress-traffic/egressip-allocation.md" .
 
 flow:egressip-same-node
     a ovnk:EgressTraffic ;
-    rdfs:label "EgressIP Same-Node Traffic" ;
-    rdfs:comment "Egress traffic with EgressIP on assigned node" ;
-    skos:definition "Packet flow: pod → GR SNAT (EgressIP) → external" ;
-    ovnk:hasSource "Pod on EgressIP-assigned node" ;
+    rdfs:label "EgressIP traffic, pod on the egress node" ;
+    rdfs:comment "Primary-network EgressIP: the priority 100 policy reroutes to the join IP of the local gateway router, which SNATs the pod IP to the EgressIP. Same path in shared and local gateway mode." ;
+    ovnk:hasSource "Pod on the egress node" ;
     ovnk:hasDestination "External destination" ;
-    ovnk:latency 100.0 ;
-    ovnk:flowsThrough ovn:NodeSwitch ;
-    ovnk:flowsThrough ovn:GatewayRouter ;
-    ovnk:flowsThrough ovn:EgressIPSNAT ;
-    rdfs:comment "~100µs SNAT latency (priority 120)" .
+    ovnk:priority 100 ;
+    ovnk:routerPolicy "priority 100, match ip4.src == <pod IP>, reroute to the join IP of GR_<egress node>" ;
+    ovnk:natBehavior "SNAT pod IP to EgressIP on GR_<egress node>" ;
+    ovnk:involves ctrl:egressip-zone-controller , crd:EgressIP ;
+    ovnk:flowsThrough ovn:NodeSwitch , ovn:ClusterRouter , ovn:EgressIPReroutePolicy , ovn:JoinSwitch , ovn:GatewayRouter , ovn:EgressIPSNAT , ovn:ExternalSwitch ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/egress-traffic/egressip-traffic.md" .
 
 flow:egressip-cross-node
     a ovnk:EgressTraffic ;
-    rdfs:label "EgressIP Cross-Node Traffic" ;
-    rdfs:comment "Egress traffic redirected to EgressIP node" ;
-    skos:definition "Packet flow: pod → policy route → transit → EgressIP node GR SNAT → external" ;
-    ovnk:hasSource "Pod on non-EgressIP node" ;
+    rdfs:label "EgressIP traffic, pod on another node" ;
+    rdfs:comment "The priority 100 policy in the pod's zone reroutes to the egress node's transit switch IP; in the egress node's zone the cluster-subnet src-ip route sends the packet to the gateway router, which SNATs it to the EgressIP." ;
+    ovnk:hasSource "Pod on a node other than the egress node" ;
     ovnk:hasDestination "External destination" ;
-    ovnk:latency 2100.0 ;
-    ovnk:flowsThrough ovn:NodeSwitch ;
-    ovnk:flowsThrough ovn:ClusterRouter ;
-    ovnk:flowsThrough ovn:TransitSwitch ;
-    ovnk:flowsThrough ovn:GatewayRouter ;
-    ovnk:flowsThrough ovn:EgressIPSNAT ;
-    rdfs:comment "~2ms for cross-node redirect + SNAT" .
+    ovnk:priority 100 ;
+    ovnk:routerPolicy "priority 100, match ip4.src == <pod IP>, reroute to the transit switch IP of the egress node" ;
+    ovnk:natBehavior "SNAT pod IP to EgressIP on GR_<egress node>" ;
+    ovnk:encapsulation "Geneve between node IPs" ;
+    ovnk:involves ctrl:egressip-zone-controller , crd:EgressIP ;
+    ovnk:flowsThrough ovn:NodeSwitch , ovn:ClusterRouter , ovn:EgressIPReroutePolicy , ovn:TransitSwitch , ovn:JoinSwitch , ovn:GatewayRouter , ovn:EgressIPSNAT , ovn:ExternalSwitch ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/egress-traffic/egressip-traffic.md" .
 
 flow:egressfirewall-evaluation
     a ovnk:EgressTraffic ;
-    rdfs:label "EgressFirewall Rule Evaluation" ;
-    rdfs:comment "Egress ACL evaluation on node switch" ;
-    skos:definition "Priority-based ACL matching for allow/deny decisions" ;
-    ovnk:hasSource "Pod" ;
+    rdfs:label "EgressFirewall evaluation" ;
+    rdfs:comment "One ACL per rule on the namespace port group, priority 10000 minus the rule index; the highest-priority matching ACL decides, and traffic matching no ACL is allowed. dnsName rules match address sets filled by DNS resolution." ;
+    ovnk:hasSource "Pod in the namespace" ;
     ovnk:hasDestination "External destination" ;
-    ovnk:latency 20.0 ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/controller#egressfirewall-zone-controller> ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/crd#EgressFirewall> ;
-    ovnk:flowsThrough ovn:EgressFirewallACL ;
-    ovnk:flowsThrough ovn:PortGroup ;
-    rdfs:comment "~20µs for ACL match" .
+    ovnk:involves ctrl:egressfirewall-controller , ctrl:dnsnameresolver-cluster , crd:EgressFirewall ;
+    ovnk:flowsThrough ovn:NamespacePortGroup , ovn:EgressFirewallACL , ovn:NodeSwitch ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/egress-traffic/egressfirewall.md" .
 
-# ============================================================================
-# Advanced Flows (6 flows)
-# ============================================================================
+# ---------------------------------------------------------------------------
+# Advanced
+# ---------------------------------------------------------------------------
 
 flow:admin-network-policy
     a ovnk:PodTraffic ;
-    rdfs:label "AdminNetworkPolicy Enforcement" ;
-    rdfs:comment "Priority-based ACL enforcement for ANP" ;
-    skos:definition "Cluster-admin network policies with priority 0-99" ;
-    ovnk:latency 20.0 ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/controller#admin-network-policy-zone-controller> ;
-    ovnk:flowsThrough ovn:AdminNetworkPolicyACL ;
-    ovnk:priority 31900 ;
-    rdfs:comment "Priority = 32000 - (ANP.spec.priority * 100)" .
+    rdfs:label "AdminNetworkPolicy enforcement" ;
+    rdfs:comment "ANP rules are tier 1 ACLs with priority 30000 - spec.priority * 100 - rule index (ANP priorities 0-99); NetworkPolicy is tier 2; BANP rules are tier 3 with priority 1750 - rule index. Allow and Deny in tier 1 are final, Pass continues with tier 2." ;
+    ovnk:involves ctrl:adminnetworkpolicy-controller ;
+    ovnk:flowsThrough ovn:AdminNetworkPolicyPortGroup , ovn:AdminNetworkPolicyACL , ovn:BaselineAdminNetworkPolicyPortGroup , ovn:BaselineAdminNetworkPolicyACL ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/advanced-flows/adminnetworkpolicy.md" .
 
 flow:udn-layer3-traffic
     a ovnk:PodTraffic ;
-    rdfs:label "UDN Layer3 Traffic" ;
-    rdfs:comment "Traffic flow in Layer3 User Defined Network" ;
-    skos:definition "Pod-to-pod traffic in isolated tenant network" ;
-    ovnk:hasSource "Pod on UDN-A" ;
-    ovnk:hasDestination "Pod on UDN-A" ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/controller#userdefinednetwork-zone-controller> ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/crd#UserDefinedNetwork> ;
-    ovnk:flowsThrough ovn:UDNSwitch ;
-    ovnk:flowsThrough ovn:UDNRouter ;
-    rdfs:comment "Isolated network with separate routing table" .
+    rdfs:label "Layer3 UDN pod-to-pod traffic" ;
+    rdfs:comment "Per-node switches behind the network's cluster router; cross-node traffic uses the network's transit switch. A secondary Layer3 UDN consists only of node switches, cluster router and transit switch and has no path out of the network; egress exists only for the primary role." ;
+    ovnk:hasSource "Pod on a Layer3 UDN" ;
+    ovnk:hasDestination "Pod on the same UDN" ;
+    ovnk:encapsulation "Geneve between node IPs" ;
+    ovnk:involves ctrl:udn-layer3-network-controller , ctrl:userdefinednetwork-cluster , crd:UserDefinedNetwork , crd:ClusterUserDefinedNetwork ;
+    ovnk:flowsThrough ovn:NodeSwitch , ovn:ClusterRouter , ovn:TransitSwitch ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/advanced-flows/udn-layer3-traffic.md" .
 
 flow:udn-interconnect
     a ovnk:PodTraffic ;
-    rdfs:label "UDN Interconnection Traffic" ;
-    rdfs:comment "Cross-UDN traffic via ClusterNetworkConnect" ;
-    skos:definition "Connect subnet enables routing between isolated networks" ;
-    ovnk:hasSource "Pod on UDN-A" ;
-    ovnk:hasDestination "Pod on UDN-B" ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/controller#clusternetworkconnect-cluster-controller> ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/crd#ClusterNetworkConnect> ;
-    ovnk:flowsThrough ovn:UDNRouter ;
-    rdfs:comment "Controlled inter-tenant communication" .
+    rdfs:label "Traffic between networks of a ClusterNetworkConnect" ;
+    rdfs:comment "A priority 9001 policy on the source network's router reroutes traffic for the other network to the connect router, whose static routes send it to the destination network's router. No NAT; across nodes a remote connect router port carries the packet to the other zone." ;
+    ovnk:hasSource "Pod on a connected primary UDN" ;
+    ovnk:hasDestination "Pod on another connected primary UDN" ;
+    ovnk:priority 9001 ;
+    ovnk:routerPolicy "priority 9001, match inport == rtos-<net-prefix><node> && ip4.dst == <other network subnet>, reroute to the connect router" ;
+    ovnk:involves ctrl:networkconnect-cluster , ctrl:networkconnect-controller , crd:ClusterNetworkConnect ;
+    ovnk:flowsThrough ovn:NodeSwitch , ovn:ClusterRouter , ovn:NetworkConnectReroutePolicy , ovn:NetworkRouterToConnectRouterPort , ovn:ConnectRouterPort , ovn:ConnectRouter , ovn:ConnectRouterRoute , ovn:TransitRouter ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/advanced-flows/network-connect.md" .
 
 flow:bgp-route-advertisement
     a ovnk:IngressTraffic ;
-    rdfs:label "BGP Route Advertisement" ;
-    rdfs:comment "Pod network and EgressIP advertisement via BGP" ;
-    skos:definition "FRR announces routes to external BGP peers" ;
-    ovnk:hasSource "FRR daemon" ;
-    ovnk:hasDestination "BGP peer (TOR switch)" ;
-    ovnk:protocol "TCP" ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/crd#RouteAdvertisements> ;
-    rdfs:comment "Enables external routing to pod networks" .
+    rdfs:label "BGP route advertisement" ;
+    rdfs:comment "OVN-Kubernetes does not speak BGP: it generates FRRConfiguration objects from RouteAdvertisements for FRR-k8s, and copies routes FRR installs in the kernel to the network's gateway router. For an advertised network the gateway router SNAT applies only to destinations in the cluster node IPs address set, so egress keeps the pod IP. LoadBalancer IPs are not advertised." ;
+    ovnk:hasSource "Provider network" ;
+    ovnk:hasDestination "Pod" ;
+    ovnk:involves ctrl:routeadvertisements-cluster , ctrl:routeimport-controller , crd:RouteAdvertisements ;
+    ovnk:flowsThrough ovn:GatewayRouter , ovn:ImportedBGPRoute , ovn:GatewayRouterSNAT , ovn:ClusterNodeIPsAddressSet , ovn:ClusterRouter , ovn:NodeSwitch ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/advanced-flows/bgp-routes.md" .
 
-flow:external-gateway-routing
-    a ovnk:EgressTraffic ;
-    rdfs:label "External Gateway Routing" ;
-    rdfs:comment "Policy-based routing via AdminPolicyBasedExternalRoute" ;
-    skos:definition "Namespace traffic routed via specific external gateway" ;
-    ovnk:hasSource "Pod in selected namespace" ;
-    ovnk:hasDestination "External network" ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/crd#AdminPolicyBasedExternalRoute> ;
-    ovnk:flowsThrough ovn:LogicalRouterStaticRoute ;
-    ovnk:flowsThrough ovn:BFD ;
-    rdfs:comment "BFD monitors gateway health" .
-
-flow:evpn-integration
-    a ovnk:PodTraffic ;
-    rdfs:label "EVPN Integration Traffic" ;
-    rdfs:comment "UDN traffic via EVPN transport to external fabric" ;
-    skos:definition "VXLAN encapsulation to datacenter EVPN spine-leaf" ;
-    ovnk:hasSource "Pod on EVPN-enabled UDN" ;
-    ovnk:hasDestination "External VM in EVPN fabric" ;
-    ovnk:protocol "VXLAN" ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/crd#VTEP> ;
-    ovnk:involves <http://ovn-kubernetes.io/ontology/crd#ClusterUserDefinedNetwork> ;
-    rdfs:comment "Layer 2 extension to external infrastructure" .
-
-# ============================================================================
-# Pod Traffic Patterns (7 flows)
-# ============================================================================
-
-# Pod-to-Pod Communication
+# ---------------------------------------------------------------------------
+# Pod traffic patterns
+# ---------------------------------------------------------------------------
 
 flow:pod-to-pod-same-node
     a ovnk:PodTraffic ;
-    rdfs:label "Pod-to-Pod Same-Node" ;
-    rdfs:comment "Direct pod communication on same node via L2 switching" ;
-    skos:definition "East-west traffic between pods on same worker node" ;
+    rdfs:label "Pod to pod, same node" ;
+    rdfs:comment "Delivered by L2 lookup on the node switch; does not reach the cluster router, is not encapsulated and not NATed. Network policy ACLs still apply." ;
     ovnk:hasSource "Pod on node N" ;
-    ovnk:hasDestination "Pod on node N (same node)" ;
-    ovnk:protocol "TCP" ;
-    ovnk:latency 100.0 ;
-    ovnk:throughput 40000.0 ;
+    ovnk:hasDestination "Pod on node N" ;
+    ovnk:natBehavior "none" ;
     ovnk:flowsThrough ovn:NodeSwitch ;
-    ovnk:requiresComponent "OVS br-int" ;
-    ovnk:requiresComponent "veth pairs" ;
-    ovnk:constraint "Both pods must be on same node switch" ;
-    ovnk:premise "No routing needed - L2 switching within same logical switch" ;
-    rdfs:comment "~0.1ms latency, ~40 Gbps throughput (OVS kernel module)" .
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/pod-traffic/index.md" .
 
 flow:pod-to-pod-cross-node
     a ovnk:PodTraffic ;
-    rdfs:label "Pod-to-Pod Cross-Node" ;
-    rdfs:comment "Pod communication across nodes via GENEVE tunnel (Interconnect Mode)" ;
-    skos:definition "East-west traffic between pods on different worker nodes" ;
+    rdfs:label "Pod to pod, different nodes" ;
+    rdfs:comment "The cluster router's static route for the remote node subnet points to that node's transit switch IP; the remote tstor- port is bound to the other node's chassis, so the packet is Geneve-encapsulated to that node, where its cluster router delivers it to its node switch." ;
     ovnk:hasSource "Pod on node N1" ;
-    ovnk:hasDestination "Pod on node N2 (different node)" ;
-    ovnk:protocol "TCP" ;
-    ovnk:latency 1000.0 ;
-    ovnk:throughput 10000.0 ;
-    ovnk:flowsThrough ovn:NodeSwitch ;
-    ovnk:flowsThrough ovn:ClusterRouter ;
-    ovnk:flowsThrough ovn:TransitSwitch ;
-    ovnk:requiresComponent "GENEVE tunnel (UDP 6081)" ;
-    ovnk:requiresComponent "Transit switch LSP" ;
-    ovnk:constraint "Pods must be in different zones (Interconnect Mode)" ;
-    ovnk:constraint "Physical network connectivity between nodes required" ;
-    ovnk:premise "Each node is a zone with local NBDB/SBDB" ;
-    ovnk:premise "Transit switch interconnects all zones via GENEVE encapsulation" ;
-    ovnk:encapsulation "GENEVE (outer IP: node1 → node2, VNI: transit network ID)" ;
-    rdfs:comment "~0.5-2ms latency (includes GENEVE encap/decap + network RTT), ~10 Gbps throughput" .
-
-# Pod-to-Host and Host-to-Pod Communication
+    ovnk:hasDestination "Pod on node N2" ;
+    ovnk:natBehavior "none" ;
+    ovnk:encapsulation "Geneve between node IPs, UDP 6081 by default" ;
+    ovnk:ovnRoute "<remote node subnet> via <remote node transit switch IP> on ovn_cluster_router" ;
+    ovnk:involves ctrl:default-network-controller ;
+    ovnk:flowsThrough ovn:NodeSwitch , ovn:ClusterRouter , ovn:RemoteNodeRoute , ovn:RouterToTransitSwitchPort , ovn:TransitSwitch , ovn:TransitSwitchRemotePort , ovn:RemoteChassis ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/pod-traffic/index.md" .
 
 flow:pod-to-host
     a ovnk:PodTraffic ;
-    rdfs:label "Pod-to-Host Traffic" ;
-    rdfs:comment "Pod accessing host node IP (kubelet, API server, node services)" ;
-    skos:definition "Traffic from pod to host via management port and router policy" ;
+    rdfs:label "Pod to its own node's IP" ;
+    rdfs:comment "A priority 1004 policy on the cluster router reroutes traffic for the node's own IP to the management port; the host receives the pod IP as source. Traffic to another node's IP is not covered by this policy and leaves like external traffic." ;
     ovnk:hasSource "Pod" ;
-    ovnk:hasDestination "Host node IP" ;
-    ovnk:protocol "TCP" ;
-    ovnk:latency 200.0 ;
-    ovnk:flowsThrough ovn:NodeSwitch ;
-    ovnk:flowsThrough ovn:ClusterRouter ;
-    ovnk:flowsThrough "Management Port LSP (stor-node)" ;
-    ovnk:requiresComponent "ovn-k8s-mp0 (management port)" ;
-    ovnk:requiresComponent "OVN router policy (priority 1004)" ;
-    ovnk:constraint "Router policy must match destination = host IP" ;
-    ovnk:constraint "Management port must exist on target node" ;
-    ovnk:premise "Host IP not in OVN routing table - requires special policy" ;
-    ovnk:premise "Router policy reroutes host-destined traffic to management port nexthop" ;
-    ovnk:natBehavior "No SNAT - pod source IP preserved for visibility" ;
-    ovnk:routerPolicy "match: inport==rtos-node && dst==host-IP, action: reroute mgmt-port-IP" ;
-    rdfs:comment "~0.2ms latency, enables kubelet health checks and API server access" .
+    ovnk:hasDestination "IP of the pod's node" ;
+    ovnk:priority 1004 ;
+    ovnk:routerPolicy "priority 1004, match inport == rtos-<node> && ip4.dst == <node IP>, reroute to the management port IP" ;
+    ovnk:natBehavior "none; the pod source IP is preserved" ;
+    ovnk:flowsThrough ovn:NodeSwitch , ovn:ClusterRouter , ovn:NodeIPReroutePolicy , ovn:ManagementPort ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/pod-traffic/index.md" .
 
 flow:host-to-pod
     a ovnk:PodTraffic ;
-    rdfs:label "Host-to-Pod Traffic" ;
-    rdfs:comment "Host node accessing pod (health checks, debugging, metrics)" ;
-    skos:definition "Traffic from host to pod via management port with SNAT" ;
-    ovnk:hasSource "Host node IP" ;
+    rdfs:label "Host to pod" ;
+    rdfs:comment "The host routes to the cluster subnet through ovn-k8s-mp0; the nftables chain mgmtport-snat in table inet ovn-kubernetes SNATs to the management port IP, except traffic that must keep its source such as externalTrafficPolicy Local service traffic. The iptables chain OVN-KUBE-SNAT-MGMTPORT is only removed by the code." ;
+    ovnk:hasSource "Host process on the node" ;
     ovnk:hasDestination "Pod" ;
-    ovnk:protocol "TCP" ;
-    ovnk:latency 200.0 ;
-    ovnk:flowsThrough "ovn-k8s-mp0 (management port)" ;
-    ovnk:flowsThrough ovn:ClusterRouter ;
-    ovnk:flowsThrough ovn:NodeSwitch ;
-    ovnk:requiresComponent "ovn-k8s-mp0 (management port)" ;
-    ovnk:requiresComponent "iptables SNAT rule (OVN-KUBE-SNAT-MGMTPORT)" ;
-    ovnk:constraint "Pod must be on local node" ;
-    ovnk:constraint "Host must have route to pod subnet via ovn-k8s-mp0" ;
-    ovnk:premise "Host IP not routable in OVN - cluster router has no route for node IPs" ;
-    ovnk:premise "SNAT to management port IP makes traffic appear from OVN network" ;
-    ovnk:natBehavior "SNAT: host-IP → management-port-IP (pod sees 10.128.x.2, not host IP)" ;
-    ovnk:iptablesRule "-A POSTROUTING -o ovn-k8s-mp0 -j SNAT --to-source <mgmt-port-IP>" ;
-    ovnk:hostRoute "10.128.x.0/24 dev ovn-k8s-mp0 proto kernel scope link src 10.128.x.2" ;
-    rdfs:comment "~0.2ms latency, required for kubelet to reach pods" .
-
-# Pod-to-External Communication
+    ovnk:natBehavior "SNAT to the management port IP in nftables chain mgmtport-snat (table inet ovn-kubernetes)" ;
+    ovnk:involves ctrl:default-node-network-controller ;
+    ovnk:flowsThrough ovn:ManagementPort , ovn:NodeSwitch , ovn:ClusterRouter ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/pod-traffic/index.md" .
 
 flow:pod-to-external
     a ovnk:EgressTraffic ;
-    rdfs:label "Pod-to-External Traffic" ;
-    rdfs:comment "Pod accessing external network (Internet, external services)" ;
-    skos:definition "Egress via management port and host network with MASQUERADE NAT" ;
+    rdfs:label "Pod to external" ;
+    rdfs:comment "Shared gateway mode: the cluster router's default route sends the packet over the join switch to the gateway router, which SNATs the cluster subnet to the node IP and sends it out through the external switch. Local gateway mode: a src-ip route for the node subnet sends it to the management port, and the host routes it and masquerades it in nftables." ;
     ovnk:hasSource "Pod" ;
-    ovnk:hasDestination "External IP (Internet)" ;
-    ovnk:protocol "TCP" ;
-    ovnk:latency 2000.0 ;
-    ovnk:flowsThrough ovn:NodeSwitch ;
-    ovnk:flowsThrough ovn:ClusterRouter ;
-    ovnk:flowsThrough "ovn-k8s-mp0 (management port)" ;
-    ovnk:flowsThrough "Host network stack" ;
-    ovnk:flowsThrough "Physical NIC (eth0)" ;
-    ovnk:requiresComponent "OVN static route (src-ip)" ;
-    ovnk:requiresComponent "iptables MASQUERADE rule" ;
-    ovnk:constraint "Pod cluster network must be RFC1918 private (10.128.0.0/14)" ;
-    ovnk:constraint "Host must have default route to Internet" ;
-    ovnk:premise "Pod IPs not routable on Internet - SNAT required" ;
-    ovnk:premise "Static src-ip route directs pod egress to management port" ;
-    ovnk:premise "Linux conntrack provides stateful NAT for reply traffic" ;
-    ovnk:natBehavior "MASQUERADE SNAT: pod-IP → node-external-IP (dynamic)" ;
-    ovnk:iptablesRule "-A POSTROUTING -s 10.128.0.0/14 -j MASQUERADE" ;
-    ovnk:ovnRoute "10.128.x.0/24 → 10.128.x.2 src-ip (via management port nexthop)" ;
-    ovnk:gatewayMode "Shared Gateway (default)" ;
-    rdfs:comment "~1-5ms latency (NAT + external network RTT), ~10 Gbps throughput" .
-
-# ============================================================================
-# Traffic Flow Statistics
-# ============================================================================
-# Total Documented Flows: 26
-#   - Pod Lifecycle: 4
-#   - Service & Load Balancing: 5
-#   - Egress Traffic: 4
-#   - Advanced Flows: 6
-#   - Pod Traffic Patterns: 7 (pod-to-pod same-node, cross-node, pod-to-host,
-#                               host-to-pod, pod-to-external, and 2 legacy)
-#
-# Average Latency:
-#   - Same-node (L2 switching): ~0.1ms
-#   - Cross-node (GENEVE): ~0.5-2ms
-#   - Pod-to-host/host-to-pod: ~0.2ms (management port)
-#   - Pod-to-external: ~1-5ms (NAT + external RTT)
-#   - Control plane: ~200ms - 5s
-#
-# Key Constraints & Premises:
-#   - Pod IPs (10.128.0.0/14) are RFC1918 private - not routable externally
-#   - Host IPs not in OVN routing table - require special handling
-#   - Management port (ovn-k8s-mp0) provides bidirectional host-pod connectivity
-#   - SNAT required for pod-to-external (MASQUERADE to node IP)
-#   - SNAT required for host-to-pod (SNAT to management port IP)
-#   - Router policies (priority 1004) handle pod-to-host traffic
-#   - GENEVE tunnels (UDP 6081) for cross-node pod communication
-# ============================================================================
+    ovnk:hasDestination "External IP" ;
+    ovnk:gatewayMode "shared" , "local" ;
+    ovnk:ovnRoute "shared: 0.0.0.0/0 via the join IP of GR_<node> on ovn_cluster_router" ,
+        "local: <node subnet> src-ip via the management port IP on ovn_cluster_router" ;
+    ovnk:natBehavior "shared: SNAT cluster subnet to node IP on GR_<node>" ,
+        "local: masquerade in nftables table inet ovn-kubernetes, chains ovn-kube-local-gw-masq and ovn-kube-pod-subnet-masq" ;
+    ovnk:flowsThrough ovn:NodeSwitch , ovn:ClusterRouter , ovn:SharedGatewayEgressRoute , ovn:JoinSwitch , ovn:GatewayRouter , ovn:GatewayRouterSNAT , ovn:ExternalSwitch , ovn:ExternalLocalnetPort , ovn:LocalGatewayEgressRoute , ovn:ManagementPort ;
+    ovnk:hasTrafficFlowDocumentation "docs/traffic-flows/pod-traffic/index.md" .

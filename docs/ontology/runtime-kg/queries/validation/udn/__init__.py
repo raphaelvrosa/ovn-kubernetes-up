@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: User Defined Network validations over the UDN, NAD and logical switch nodes
+# ABOUT: emitted by extractors/extract_udn.py.
 """
 UDN Validation Queries
 ======================

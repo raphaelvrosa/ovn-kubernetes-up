@@ -1,3 +1,5 @@
+# ABOUT: Consistency validations between the OVN Northbound DB, Southbound DB
+# ABOUT: and Kubernetes resources.
 """Consistency validation queries."""
 
 from .nbdb_sbdb_sync import NBDBSBDBSyncValidation

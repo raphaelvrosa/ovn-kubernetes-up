@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: VIF logical switch ports without a Southbound Port_Binding,
+# ABOUT: which means the Southbound DB is behind the Northbound DB.
 """
 NBDB-SBDB Sync Validation
 =========================
@@ -42,15 +44,15 @@ NBDB-SBDB sync issue detected:
 
     def get_query_string(self) -> str:
         """
-        Find LSPs that are marked as 'up' in NBDB but have no PortBinding in SBDB.
+        Find VIF LSPs (type '') that have no PortBinding in SBDB.
 
-        This indicates ovn-controller hasn't bound the port yet or sync failed.
+        ovn-northd creates a Port_Binding for every logical switch port, so a
+        missing binding means the Southbound DB is behind the Northbound DB.
         """
         return """
         MATCH (lsp:LogicalSwitchPort)
-        WHERE lsp.up = true
-          AND lsp.type = 'local'
-          AND NOT EXISTS((lsp)-[:HAS_BINDING]->(:PortBinding))
+        WHERE lsp.type = ''
+          AND NOT EXISTS((lsp)<-[:BINDS]-(:PortBinding))
         RETURN lsp.uuid AS lsp_uuid,
                lsp.name AS lsp_name,
                lsp.addresses AS lsp_addresses,

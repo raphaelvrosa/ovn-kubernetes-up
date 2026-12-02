@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Reference only: extracts Kubernetes resources from a live cluster via kubectl into RDF
+# ABOUT: (Turtle), inferring managing controllers; to be ported onto the must-gather pipeline.
 """
 Live Kubernetes Resource Extractor to RDF
 ==========================================
@@ -24,7 +26,8 @@ from controller_inference import ControllerInference
 
 # Define namespaces
 OVNK = Namespace("http://ovn-kubernetes.io/ontology#")
-RUNTIME = Namespace("http://ovn-kubernetes.io/runtime#")  # Fixed: use # not /
+# Base for instance IRIs only (pods, switches, ...); classes and properties are ovnk: terms.
+RUNTIME = Namespace("http://ovn-kubernetes.io/runtime#")
 K8S = Namespace("http://kubernetes.io/")
 
 class LiveK8sExtractor:
@@ -34,7 +37,6 @@ class LiveK8sExtractor:
         self.namespace = namespace
         self.graph = Graph()
         self.graph.bind('ovnk', OVNK)
-        self.graph.bind('runtime', RUNTIME)
         self.graph.bind('k8s', K8S)
         self.stats = {
             'pods': 0,
@@ -211,7 +213,7 @@ class LiveK8sExtractor:
             if controller_name:
                 controller_uri = ControllerInference.get_controller_uri(controller_name)
                 if controller_uri:
-                    self.graph.add((pod_uri, RUNTIME.managedBy, controller_uri))
+                    self.graph.add((pod_uri, OVNK.managedBy, controller_uri))
 
             # BRIDGE: Infer traffic flow
             traffic_flow = ControllerInference.infer_traffic_flow('pod', {
@@ -222,7 +224,7 @@ class LiveK8sExtractor:
                 from controller_inference import TRAFFIC_FLOWS
                 flow_uri = URIRef(TRAFFIC_FLOWS.get(traffic_flow, ''))
                 if flow_uri:
-                    self.graph.add((pod_uri, RUNTIME.implementsTrafficFlow, flow_uri))
+                    self.graph.add((pod_uri, OVNK.implementsTrafficFlow, flow_uri))
 
             self.stats['pods'] += 1
 

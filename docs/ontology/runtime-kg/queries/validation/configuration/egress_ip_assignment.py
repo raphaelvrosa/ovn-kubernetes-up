@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: EgressIP resources assigning the same IP (disabled: the extractor does
+# ABOUT: not store EgressIP spec/status in the fields this query reads).
 """
 EgressIP Assignment Validation
 ==============================

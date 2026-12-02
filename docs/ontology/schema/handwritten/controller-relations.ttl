@@ -1,0 +1,348 @@
+# ABOUT: Hand-written relations between controllers, the kinds they watch, the OVN tables they write and each other.
+# ABOUT: Each relation is confirmed in the Go code; controller and CRD individuals come from schema/generated/.
+#
+# Relations between controllers, the Kubernetes and CRD kinds they watch, the
+# OVN tables they write and each other, each confirmed in the Go code.
+# ovnk:watches: the controller registers an event handler for the kind, or one is
+#   registered on its behalf with its callbacks (feature-flag conditions apply).
+# ovnk:creates / ovnk:modifies / ovnk:deletes: libovsdb operations on rows of the
+#   table; ovnk:manages when the controller both creates and deletes them.
+#   Adding a child reference to a parent row (a QoS to a Logical_Switch) is a modify.
+# ovnk:dependsOn: the subject consumes an object, annotation, status or OVN row
+#   that the object controller produces. ovnk:registersWith: the subject registers
+#   a handler, reconciler or network with the object. ovnk:notifies: the subject
+#   calls the object to request a reconcile.
+
+@prefix ovnk: <http://ovn-kubernetes.io/ontology#> .
+@prefix ctrl: <http://ovn-kubernetes.io/ontology/controller#> .
+@prefix crd:  <http://ovn-kubernetes.io/ontology/crd#> .
+
+# ===========================================================================
+# ovnkube-cluster-manager
+# ===========================================================================
+
+# source: go-controller/pkg/clustermanager/network_cluster_controller.go:networkClusterController
+# Pod and IPAMClaim watches exist only on user defined network instances.
+ctrl:default-network-cluster
+    ovnk:watches ovnk:Pod , ovnk:IPAMClaim ;
+    ovnk:registersWith ctrl:node-controller ;
+    ovnk:notifies ctrl:node-controller .
+
+# source: go-controller/pkg/clustermanager/node_allocation_controller.go:nodeAllocationController
+ctrl:zone-cluster
+    ovnk:watches ovnk:Node .
+
+# source: go-controller/pkg/clustermanager/egressip_controller.go:egressIPClusterController
+ctrl:egressip-cluster
+    ovnk:watches ovnk:Node , crd:EgressIP , ovnk:CloudPrivateIPConfig .
+
+# source: go-controller/pkg/clustermanager/egressservice/egressservice_cluster.go:Controller
+ctrl:egressservice-cluster
+    ovnk:watches crd:EgressService , ovnk:Service , ovnk:EndpointSlice , ovnk:Node .
+
+# source: go-controller/pkg/clustermanager/userdefinednetwork/controller.go:Controller
+ctrl:userdefinednetwork-cluster
+    ovnk:watches crd:UserDefinedNetwork , crd:ClusterUserDefinedNetwork ,
+        ovnk:NetworkAttachmentDefinition , ovnk:Namespace , crd:VTEP , crd:RouteAdvertisements ;
+    ovnk:dependsOn ctrl:vtep-cluster , ctrl:routeadvertisements-cluster .
+
+# source: go-controller/pkg/clustermanager/endpointslicemirror/endpointslice_mirror_controller.go:Controller
+ctrl:endpointslicemirror-cluster
+    ovnk:watches ovnk:EndpointSlice .
+
+# source: go-controller/pkg/clustermanager/dnsnameresolver/controller.go:Controller
+ctrl:dnsnameresolver-cluster
+    ovnk:watches crd:EgressFirewall , ovnk:DNSNameResolver .
+
+# source: go-controller/pkg/clustermanager/networkconnect/controller.go:Controller
+ctrl:networkconnect-cluster
+    ovnk:watches crd:ClusterNetworkConnect , ovnk:Namespace ;
+    ovnk:registersWith ctrl:nad-controller .
+
+# source: go-controller/pkg/clustermanager/routeadvertisements/controller.go:Controller
+ctrl:routeadvertisements-cluster
+    ovnk:watches crd:RouteAdvertisements , ovnk:FRRConfiguration , ovnk:NetworkAttachmentDefinition ,
+        ovnk:Node , crd:UplinkState , crd:EgressIP , ovnk:Namespace ;
+    ovnk:registersWith ctrl:nad-controller ;
+    ovnk:dependsOn ctrl:managedbgp-cluster , ctrl:default-node-network-controller , ctrl:evpn-node-controller .
+
+# source: go-controller/pkg/clustermanager/managedbgp/controller.go:Controller
+ctrl:managedbgp-cluster
+    ovnk:watches ovnk:Node , crd:RouteAdvertisements , ovnk:FRRConfiguration , crd:ClusterUserDefinedNetwork .
+
+# source: go-controller/pkg/clustermanager/nooverlay/controller.go:Controller
+ctrl:nooverlay-cluster
+    ovnk:watches crd:RouteAdvertisements ;
+    ovnk:dependsOn ctrl:routeadvertisements-cluster .
+
+# source: go-controller/pkg/clustermanager/vtep/controller.go:Controller
+ctrl:vtep-cluster
+    ovnk:watches crd:VTEP , crd:ClusterUserDefinedNetwork , ovnk:Node ;
+    ovnk:dependsOn ctrl:evpn-node-controller .
+
+# source: go-controller/pkg/clustermanager/uplink/controller.go:Controller
+ctrl:uplink-cluster
+    ovnk:watches crd:Uplink , crd:UplinkState , crd:ClusterUserDefinedNetwork , ovnk:Node ;
+    ovnk:registersWith ctrl:nad-controller ;
+    ovnk:dependsOn ctrl:uplink-node-controller .
+
+# source: go-controller/pkg/csrapprover/approver.go:OVNKubeCSRController
+ctrl:ovn-kube-csr-controller
+    ovnk:watches ovnk:CertificateSigningRequest .
+
+# ===========================================================================
+# ovnkube-controller (zone)
+# ===========================================================================
+
+# source: go-controller/pkg/ovn/default_network_controller.go:DefaultNetworkController
+# Node events reach it through the shared node controller.
+ctrl:default-network-controller
+    ovnk:watches ovnk:Namespace , ovnk:Pod , ovnk:DNSNameResolver ;
+    ovnk:manages ovnk:LogicalRouter , ovnk:LogicalSwitch , ovnk:LogicalRouterPort , ovnk:LogicalSwitchPort ,
+        ovnk:PortGroup , ovnk:ACL , ovnk:LogicalRouterStaticRoute , ovnk:LogicalRouterPolicy , ovnk:NAT ,
+        ovnk:StaticMACBinding , ovnk:Copp , ovnk:Chassis ;
+    ovnk:creates ovnk:LoadBalancerGroup , ovnk:Meter , ovnk:MeterBand ;
+    ovnk:deletes ovnk:BFD , ovnk:AddressSet , ovnk:ChassisTemplateVar ;
+    ovnk:registersWith ctrl:node-controller , ctrl:routeimport-controller ;
+    ovnk:notifies ctrl:node-controller , ctrl:routeimport-controller ;
+    ovnk:dependsOn ctrl:default-network-cluster , ctrl:zone-cluster , ctrl:default-node-network-controller ,
+        ctrl:dnsnameresolver-cluster , ctrl:apbroute-master-controller .
+
+# source: go-controller/pkg/ovn/controller/services/services_controller.go:Controller
+ctrl:services-controller
+    ovnk:watches ovnk:Node , ovnk:Service , ovnk:EndpointSlice ;
+    ovnk:manages ovnk:LoadBalancer , ovnk:ChassisTemplateVar , ovnk:LogicalRouterStaticRoute ;
+    ovnk:modifies ovnk:LogicalSwitch , ovnk:LogicalRouter , ovnk:LoadBalancerGroup ;
+    ovnk:dependsOn ctrl:endpointslicemirror-cluster , ctrl:unidling-controller ,
+        ctrl:default-node-network-controller , ctrl:default-network-cluster .
+
+# source: go-controller/pkg/ovn/controller/admin_network_policy/admin_network_policy_controller.go:Controller
+ctrl:adminnetworkpolicy-controller
+    ovnk:watches ovnk:AdminNetworkPolicy , ovnk:BaselineAdminNetworkPolicy , ovnk:Namespace , ovnk:Pod , ovnk:Node ;
+    ovnk:manages ovnk:PortGroup , ovnk:AddressSet ;
+    ovnk:creates ovnk:ACL ;
+    ovnk:modifies ovnk:ACL ;
+    ovnk:dependsOn ctrl:default-node-network-controller .
+
+# source: go-controller/pkg/ovn/base_network_controller_policy.go:addNetworkPolicy
+# The NetworkPolicy watch is registered by the default and user defined network
+# controllers with this code as callback; MultiNetworkPolicy only on secondary networks.
+ctrl:networkpolicy-controller
+    ovnk:watches ovnk:NetworkPolicy , ovnk:MultiNetworkPolicy ;
+    ovnk:manages ovnk:PortGroup ;
+    ovnk:creates ovnk:ACL ;
+    ovnk:modifies ovnk:ACL , ovnk:LogicalSwitch .
+
+# source: go-controller/pkg/ovn/controller/egressfirewall/egressfirewall.go:EFController
+# Its ACLs go on the namespace port group owned by the network controller.
+ctrl:egressfirewall-controller
+    ovnk:watches crd:EgressFirewall , ovnk:Node ;
+    ovnk:creates ovnk:ACL ;
+    ovnk:modifies ovnk:ACL , ovnk:PortGroup ;
+    ovnk:manages ovnk:AddressSet ;
+    ovnk:registersWith ctrl:nad-controller ;
+    ovnk:dependsOn ctrl:default-network-controller .
+
+# source: go-controller/pkg/ovn/egressqos.go:initEgressQoSController
+ctrl:egressqos-controller
+    ovnk:watches crd:EgressQoS , ovnk:Pod , ovnk:Node ;
+    ovnk:manages ovnk:QoS , ovnk:AddressSet ;
+    ovnk:modifies ovnk:LogicalSwitch .
+
+# source: go-controller/pkg/ovn/controller/network_qos/network_qos_controller.go:Controller
+ctrl:networkqos-controller
+    ovnk:watches crd:NetworkQoS , ovnk:Namespace , ovnk:Pod ;
+    ovnk:manages ovnk:QoS , ovnk:AddressSet ;
+    ovnk:modifies ovnk:LogicalSwitch .
+
+# source: go-controller/pkg/ovn/egressip.go:EgressIPController
+# The watches are retry frameworks of the default network controller that call
+# back into this controller (Namespace, Pod and Node through EgressIP-specific types).
+ctrl:egressip-zone-controller
+    ovnk:watches crd:EgressIP , ovnk:Namespace , ovnk:Pod , ovnk:Node ;
+    ovnk:manages ovnk:LogicalRouterPolicy , ovnk:NAT , ovnk:AddressSet ;
+    ovnk:creates ovnk:QoS ;
+    ovnk:modifies ovnk:QoS , ovnk:LogicalSwitch ;
+    ovnk:registersWith ctrl:nad-controller ;
+    ovnk:dependsOn ctrl:egressip-cluster , ctrl:zone-cluster , ctrl:udnenabledsvc-controller .
+
+# source: go-controller/pkg/ovn/controller/egressservice/egressservice_zone.go:Controller
+ctrl:egressservice-zone-controller
+    ovnk:watches crd:EgressService , ovnk:Service , ovnk:Pod , ovnk:EndpointSlice , ovnk:Node ;
+    ovnk:manages ovnk:LogicalRouterPolicy ;
+    ovnk:modifies ovnk:AddressSet ;
+    ovnk:dependsOn ctrl:egressservice-cluster , ctrl:zone-cluster , ctrl:default-network-cluster .
+
+# source: go-controller/pkg/ovn/controller/networkconnect/controller.go:Controller
+ctrl:networkconnect-controller
+    ovnk:watches crd:ClusterNetworkConnect , ovnk:Node , ovnk:Service ;
+    ovnk:manages ovnk:LogicalRouter , ovnk:LogicalRouterPort , ovnk:LogicalRouterPolicy ,
+        ovnk:LogicalRouterStaticRoute , ovnk:LoadBalancerGroup , ovnk:AddressSet ;
+    ovnk:creates ovnk:ACL ;
+    ovnk:modifies ovnk:LogicalSwitch ;
+    ovnk:registersWith ctrl:nad-controller ;
+    ovnk:dependsOn ctrl:networkconnect-cluster , ctrl:zone-cluster , ctrl:default-network-cluster .
+
+# source: go-controller/pkg/ovn/controller/apbroute/master_controller.go:ExternalGatewayMasterController
+# Its watches are registered by the shared externalPolicyManager with its NB client.
+ctrl:apbroute-master-controller
+    ovnk:watches ovnk:Namespace , ovnk:Pod , crd:AdminPolicyBasedExternalRoute ;
+    ovnk:manages ovnk:LogicalRouterPolicy , ovnk:AddressSet , ovnk:BFD , ovnk:LogicalRouterStaticRoute ;
+    ovnk:deletes ovnk:NAT ;
+    ovnk:dependsOn ctrl:apbroute-external-controller .
+
+# source: go-controller/pkg/ovn/controller/apbroute/external_controller.go:externalPolicyManager
+ctrl:apbroute-external-controller
+    ovnk:watches ovnk:Namespace , ovnk:Pod , crd:AdminPolicyBasedExternalRoute .
+
+# source: go-controller/pkg/ovn/controller/unidling/unidle.go:unidlingController
+# unidledAtController (same page) runs in the cluster manager and also watches Services.
+ctrl:unidling-controller
+    ovnk:watches ovnk:Service ;
+    ovnk:deletes ovnk:ControllerEvent .
+
+# source: go-controller/pkg/ovn/controller/udnenabledsvc/udn_enabled_svc.go:Controller
+ctrl:udnenabledsvc-controller
+    ovnk:watches ovnk:Service ;
+    ovnk:creates ovnk:AddressSet ;
+    ovnk:modifies ovnk:AddressSet .
+
+# source: go-controller/pkg/ovn/layer3_user_defined_network_controller.go:Layer3UserDefinedNetworkController
+ctrl:udn-layer3-network-controller
+    ovnk:watches ovnk:Pod , ovnk:Namespace ;
+    ovnk:manages ovnk:LogicalRouter , ovnk:LogicalSwitch , ovnk:LogicalSwitchPort , ovnk:LogicalRouterPort ,
+        ovnk:LogicalRouterStaticRoute , ovnk:NAT , ovnk:PortGroup , ovnk:LoadBalancerGroup , ovnk:AddressSet , ovnk:Copp ;
+    ovnk:creates ovnk:ACL , ovnk:Meter ;
+    ovnk:modifies ovnk:ACL ;
+    ovnk:deletes ovnk:LogicalRouterPolicy , ovnk:LoadBalancer , ovnk:QoS , ovnk:StaticMACBinding ;
+    ovnk:registersWith ctrl:node-controller , ctrl:services-controller , ctrl:routeimport-controller ;
+    ovnk:notifies ctrl:node-controller , ctrl:routeimport-controller ;
+    ovnk:dependsOn ctrl:default-network-cluster , ctrl:udnenabledsvc-controller .
+
+# source: go-controller/pkg/ovn/layer2_user_defined_network_controller.go:Layer2UserDefinedNetworkController
+ctrl:udn-layer2-network-controller
+    ovnk:watches ovnk:Pod , ovnk:Namespace ;
+    ovnk:manages ovnk:LogicalRouter , ovnk:LogicalRouterPort , ovnk:LogicalRouterStaticRoute ,
+        ovnk:LogicalSwitch , ovnk:LogicalSwitchPort , ovnk:NAT ;
+    ovnk:creates ovnk:ACL ;
+    ovnk:modifies ovnk:PortGroup ;
+    ovnk:deletes ovnk:QoS , ovnk:AddressSet , ovnk:LoadBalancer ;
+    ovnk:registersWith ctrl:node-controller , ctrl:services-controller , ctrl:routeimport-controller ;
+    ovnk:notifies ctrl:node-controller , ctrl:routeimport-controller ;
+    ovnk:dependsOn ctrl:default-network-cluster , ctrl:default-node-network-controller , ctrl:udnenabledsvc-controller .
+
+# source: go-controller/pkg/ovn/localnet_user_defined_network_controller.go:LocalnetUserDefinedNetworkController
+# Registers no node handler; reads the node controller's annotation cache.
+ctrl:udn-localnet-network-controller
+    ovnk:watches ovnk:Pod , ovnk:Namespace ;
+    ovnk:manages ovnk:LogicalSwitch , ovnk:LogicalSwitchPort ;
+    ovnk:creates ovnk:ACL ;
+    ovnk:modifies ovnk:PortGroup ;
+    ovnk:deletes ovnk:QoS , ovnk:AddressSet ;
+    ovnk:registersWith ctrl:routeimport-controller ;
+    ovnk:dependsOn ctrl:node-controller , ctrl:default-network-cluster .
+
+# source: go-controller/pkg/controllers/node/node_controller.go:NodeController
+ctrl:node-controller
+    ovnk:watches ovnk:Node .
+
+# source: go-controller/pkg/ovn/routeimport/route_import.go:controller
+# Driven by netlink route and link events, not by Kubernetes informers.
+ctrl:routeimport-controller
+    ovnk:manages ovnk:LogicalRouterStaticRoute ;
+    ovnk:modifies ovnk:LogicalRouter ;
+    ovnk:dependsOn ctrl:uplink-node-controller .
+
+# source: go-controller/pkg/ovn/uplink_state_controller.go:uplinkStateController
+ctrl:uplinkstate-controller
+    ovnk:watches crd:UplinkState ;
+    ovnk:notifies ctrl:node-controller , ctrl:routeimport-controller ;
+    ovnk:dependsOn ctrl:uplink-node-controller .
+
+# ===========================================================================
+# network manager (every process)
+# ===========================================================================
+
+# source: go-controller/pkg/networkmanager/nad_controller.go:nadController
+# Pod, EgressIP and Namespace are watched by its pod and EgressIP trackers.
+ctrl:nad-controller
+    ovnk:watches ovnk:NetworkAttachmentDefinition , crd:ClusterNetworkConnect , ovnk:Pod , crd:EgressIP , ovnk:Namespace ;
+    ovnk:notifies ctrl:network-controller ;
+    ovnk:dependsOn ctrl:userdefinednetwork-cluster , ctrl:routeadvertisements-cluster .
+
+# source: go-controller/pkg/networkmanager/network_controller.go:networkController
+# Watches only in ovnkube-node with route advertisements enabled.
+ctrl:network-controller
+    ovnk:watches crd:RouteAdvertisements , ovnk:FRRConfiguration , ovnk:Node ;
+    ovnk:notifies ctrl:udn-layer3-network-controller , ctrl:udn-layer2-network-controller ,
+        ctrl:udn-localnet-network-controller , ctrl:default-network-cluster , ctrl:userdefinednode-network-controller ;
+    ovnk:dependsOn ctrl:routeadvertisements-cluster , ctrl:managedbgp-cluster .
+
+# ===========================================================================
+# ovnkube-node
+# ===========================================================================
+
+# source: go-controller/pkg/node/default_node_network_controller.go:DefaultNodeNetworkController
+# Service, EndpointSlice and EgressIP are watched by its gateway; Pod by its UDN host isolation manager.
+ctrl:default-node-network-controller
+    ovnk:watches ovnk:EndpointSlice , ovnk:Node , ovnk:Service , crd:EgressIP , ovnk:Pod ;
+    ovnk:dependsOn ctrl:default-network-cluster , ctrl:egressip-node-controller , ctrl:management-port-controller .
+
+# source: go-controller/pkg/node/user_defined_node_network_controller.go:UserDefinedNodeNetworkController
+ctrl:userdefinednode-network-controller
+    ovnk:watches crd:UplinkState ;
+    ovnk:dependsOn ctrl:default-network-cluster , ctrl:uplink-node-controller , ctrl:udn-management-port-controller .
+
+# source: go-controller/pkg/node/controllers/egressip/egressip.go:Controller
+ctrl:egressip-node-controller
+    ovnk:watches ovnk:Namespace , ovnk:Pod , crd:EgressIP ;
+    ovnk:dependsOn ctrl:egressip-cluster .
+
+# source: go-controller/pkg/node/controllers/egressservice/egressservice_node.go:Controller
+ctrl:egressservice-node-controller
+    ovnk:watches crd:EgressService , ovnk:Service , ovnk:Pod , ovnk:EndpointSlice ;
+    ovnk:dependsOn ctrl:egressservice-cluster .
+
+# source: go-controller/pkg/ovn/controller/apbroute/node_controller.go:ExternalGatewayNodeController
+ctrl:apbroute-node-controller
+    ovnk:watches ovnk:Namespace , ovnk:Pod , crd:AdminPolicyBasedExternalRoute ;
+    ovnk:dependsOn ctrl:apbroute-external-controller .
+
+# source: go-controller/pkg/node/controllers/evpn/evpn_node_controller.go:Controller
+ctrl:evpn-node-controller
+    ovnk:watches crd:VTEP , ovnk:Node ;
+    ovnk:registersWith ctrl:nad-controller .
+
+# source: go-controller/pkg/node/controllers/evpn/evpn_pod_controller.go:reconcilePod
+ctrl:evpn-pod-controller
+    ovnk:watches ovnk:Pod ;
+    ovnk:dependsOn ctrl:default-network-controller .
+
+# source: go-controller/pkg/node/uplink/controller.go:Controller
+ctrl:uplink-node-controller
+    ovnk:watches crd:Uplink , crd:UplinkState , ovnk:Node ;
+    ovnk:dependsOn ctrl:default-node-network-controller .
+
+# source: go-controller/pkg/node/controllers/dpu/dpu_controller.go:Controller
+ctrl:dpu-node-controller
+    ovnk:watches ovnk:Pod ;
+    ovnk:registersWith ctrl:nad-controller ;
+    ovnk:dependsOn ctrl:default-network-controller .
+
+# source: go-controller/pkg/node/controllers/macbinding/mac_binding_controller.go:MACBindingController
+ctrl:macbinding-node-controller
+    ovnk:watches ovnk:Node ;
+    ovnk:manages ovnk:StaticMACBinding ;
+    ovnk:creates ovnk:MACBinding ;
+    ovnk:modifies ovnk:MACBinding ;
+    ovnk:registersWith ctrl:nad-controller ;
+    ovnk:dependsOn ctrl:default-node-network-controller .
+
+# source: go-controller/pkg/node/controllers/mgmtportdevice/mgmtportdevice.go:Controller
+ctrl:mgmtportdevice-node-controller
+    ovnk:watches ovnk:Node .
+
+# source: go-controller/hybrid-overlay/pkg/controller/ho_node_linux.go:HONodeController
+ctrl:hybrid-overlay-node-controller
+    ovnk:watches ovnk:Node , ovnk:Pod ;
+    ovnk:dependsOn ctrl:default-network-controller .

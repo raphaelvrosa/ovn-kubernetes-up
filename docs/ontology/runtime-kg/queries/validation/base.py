@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Base classes for validation queries: a Cypher check plus parsing of its rows into
+# ABOUT: violations, with PASS/FAIL/ERROR results.
 """
 Validation Query Base Classes
 ==============================
@@ -8,7 +10,7 @@ Foundation classes for OVN-Kubernetes cluster validation queries.
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import List, Dict, Any, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 import time
 
 
@@ -47,7 +49,7 @@ class ValidationResult:
     execution_time_ms: float
     details: List[ViolationDetail] = field(default_factory=list)
     error: Optional[str] = None
-    timestamp: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+    timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for JSON serialization."""

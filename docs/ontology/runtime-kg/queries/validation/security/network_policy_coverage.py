@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: pods not covered by any port group in a namespace with NetworkPolicies
+# ABOUT: (disabled: needs [:MEMBER_OF] relationships the extractors do not emit).
 """
 NetworkPolicy Coverage Validation
 =================================

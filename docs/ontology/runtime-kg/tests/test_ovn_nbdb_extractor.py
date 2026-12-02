@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Unit tests for the OVN Northbound DB extractor (ovn-nbctl list dumps to Cypher).
+# ABOUT: Uses the ovn-nbctl fixtures in tests/fixtures.
 """
 Unit tests for OVN NBDB extractor
 """

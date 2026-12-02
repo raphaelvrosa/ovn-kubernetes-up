@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Unit tests for the Kubernetes resources extractor (must-gather YAML to Cypher).
+# ABOUT: Uses the YAML fixtures in tests/fixtures.
 """
 Unit tests for Kubernetes resources extractor
 """

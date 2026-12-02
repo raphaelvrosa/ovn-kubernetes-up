@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
+# ABOUT: Runs the Kubernetes, OVN NBDB/SBDB and UDN extractors over a must-gather and writes
+# ABOUT: the Cypher statements to a file or loads them into Neo4j with the loader.
 """
 Must-Gather Parser - Orchestrates all extractors
 ================================================
-Orchestrates K8s, OVN NBDB, and OVN SBDB extractors to generate complete knowledge graph.
+Orchestrates the K8s, OVN NBDB, OVN SBDB and UDN extractors to generate the knowledge graph.
 
 Usage:
     python3 parse_must_gather.py --input /path/to/must-gather --output runtime_graph.cql
@@ -23,6 +25,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from extractors.extract_k8s_resources import K8sResourceExtractor
 from extractors.extract_ovn_nbdb import OVNNBDBExtractor
 from extractors.extract_ovn_sbdb import OVNSBDBExtractor
+from extractors.extract_udn import UDNExtractor
+from loader.load_to_neo4j import Neo4jLoader
 
 # Configure logging
 logging.basicConfig(
@@ -42,6 +46,7 @@ class MustGatherParser:
             'k8s': {},
             'nbdb': {},
             'sbdb': {},
+            'udn': {},
             'total_statements': 0,
             'total_errors': 0
         }
@@ -59,7 +64,8 @@ class MustGatherParser:
         extractors = [
             ("Kubernetes Resources", self._extract_k8s),
             ("OVN Northbound DB", self._extract_nbdb),
-            ("OVN Southbound DB", self._extract_sbdb)
+            ("OVN Southbound DB", self._extract_sbdb),
+            ("User Defined Networks", self._extract_udn)
         ]
 
         with tqdm(total=len(extractors), desc="Extracting resources") as pbar:
@@ -216,6 +222,18 @@ class MustGatherParser:
 
         logger.info(f"SBDB extraction: {len(statements)} statements, {extractor.stats.get('errors', 0)} errors")
 
+    def _extract_udn(self):
+        """Extract UserDefinedNetwork, ClusterUserDefinedNetwork and NAD resources."""
+        logger.info("Extracting User Defined Network resources...")
+
+        extractor = UDNExtractor(self.must_gather_path)
+        statements = extractor.extract_all()
+
+        self.cypher_statements.extend(statements)
+        self.stats['udn'] = extractor.stats
+
+        logger.info(f"UDN extraction: {len(statements)} statements, {extractor.stats.get('errors', 0)} errors")
+
     def _log_summary(self):
         """Log extraction summary."""
         logger.info("=" * 60)
@@ -238,6 +256,12 @@ class MustGatherParser:
         logger.info("")
         logger.info("OVN SBDB Resources:")
         for resource_type, count in self.stats['sbdb'].items():
+            if resource_type != 'errors' and count > 0:
+                logger.info(f"  {resource_type.replace('_', ' ').title()}: {count}")
+
+        logger.info("")
+        logger.info("User Defined Networks:")
+        for resource_type, count in self.stats['udn'].items():
             if resource_type != 'errors' and count > 0:
                 logger.info(f"  {resource_type.replace('_', ' ').title()}: {count}")
 
@@ -340,18 +364,11 @@ Examples:
     if args.load_to_neo4j:
         logger.info("Loading Cypher statements into Neo4j...")
 
-        # Import here to avoid dependency if not needed
         try:
-            from load_to_neo4j import Neo4jLoader
-        except ImportError:
-            logger.error("Failed to import Neo4j loader. Install neo4j package: pip install neo4j")
+            loader = Neo4jLoader.connect(args.neo4j_url, args.neo4j_user, args.neo4j_password)
+        except Exception as e:
+            logger.error(f"Failed to connect to Neo4j: {e}")
             sys.exit(1)
-
-        loader = Neo4jLoader(
-            uri=args.neo4j_url,
-            user=args.neo4j_user,
-            password=args.neo4j_password
-        )
 
         try:
             loader.load_cypher_statements(cypher_statements)

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: running or pending pod-network pods without a logical switch
+# ABOUT: port named <namespace>_<pod>.
 """
 Orphaned Pods Validation
 ========================
@@ -44,7 +46,9 @@ Pod has no LSP - networking will not work:
         Find Pods that don't have an LSP.
 
         Only checks Running and Pending pods (not Succeeded/Failed/Unknown).
-        Excludes host-networked pods (they don't use OVN networking).
+        Excludes host-networked pods (they don't use OVN networking). The
+        extractor does not record hostNetwork; such pods are recognised by their
+        pod IP being the node IP. Pods without an IP yet are skipped the same way.
         """
         return """
         MATCH (pod:Pod)
@@ -53,12 +57,12 @@ Pod has no LSP - networking will not work:
             WHERE lsp.name = pod.namespace + '_' + pod.name
         }
           AND pod.phase IN ['Running', 'Pending']
-          AND (pod.host_network IS NULL OR pod.host_network = false)
+          AND pod.podIP <> pod.hostIP
         RETURN pod.namespace AS namespace,
                pod.name AS name,
                pod.phase AS phase,
-               pod.node AS node,
-               pod.pod_ip AS ip,
+               pod.nodeName AS node,
+               pod.podIP AS ip,
                pod.creationTimestamp AS created_at
         """
 

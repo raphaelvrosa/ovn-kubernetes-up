@@ -1,6 +1,6 @@
+@prefix ctrl: <http://ovn-kubernetes.io/ontology/controller#> .
 @prefix ovnk: <http://ovn-kubernetes.io/ontology#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix runtime: <http://ovn-kubernetes.io/runtime#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 
 <http://ovn-kubernetes.io/runtime#extraction/k8s> a ovnk:Extraction ;
@@ -81,14 +81,14 @@
     ovnk:direction "to-lport" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:flowMatch "ip4.src == 169.254.0.5" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> ;
     ovnk:k8sId "default-network-controller:NetpolDefault:allow-hairpinning:Ingress" ;
     ovnk:log false ;
     ovnk:name "allow-hairpinning" ;
     ovnk:ownerType "NetpolDefault" ;
     ovnk:priority 1001 ;
     ovnk:tier 2 ;
-    ovnk:uuid "2eb9e2a6-bba7-4e52-b201-6842fd5069b9" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> .
+    ovnk:uuid "2eb9e2a6-bba7-4e52-b201-6842fd5069b9" .
 
 <http://ovn-kubernetes.io/runtime#ovn/acl/49d57143-8416-487f-beba-5bcfc3b6b3aa> a ovnk:ACL ;
     ovnk:action "drop" ;
@@ -134,14 +134,14 @@
     ovnk:direction "to-lport" ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:flowMatch "ip4.src == 169.254.0.5" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> ;
     ovnk:k8sId "default-network-controller:NetpolDefault:allow-hairpinning:Ingress" ;
     ovnk:log false ;
     ovnk:name "allow-hairpinning" ;
     ovnk:ownerType "NetpolDefault" ;
     ovnk:priority 1001 ;
     ovnk:tier 2 ;
-    ovnk:uuid "70bb9606-17a9-4269-967a-5c92b3807788" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> .
+    ovnk:uuid "70bb9606-17a9-4269-967a-5c92b3807788" .
 
 <http://ovn-kubernetes.io/runtime#ovn/acl/75fc0e44-c1a6-437f-8e78-f000b6c3be0e> a ovnk:ACL ;
     ovnk:action "drop" ;
@@ -174,14 +174,14 @@
     ovnk:direction "to-lport" ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:flowMatch "ip4.src==10.244.0.2" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> ;
     ovnk:k8sId "default-network-controller:NetpolNode:ovn-worker:10.244.0.2" ;
     ovnk:log false ;
     ovnk:name "ovn-worker" ;
     ovnk:ownerType "NetpolNode" ;
     ovnk:priority 1001 ;
     ovnk:tier 2 ;
-    ovnk:uuid "98d6b729-d8b3-425c-add6-258c41cdeef4" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> .
+    ovnk:uuid "98d6b729-d8b3-425c-add6-258c41cdeef4" .
 
 <http://ovn-kubernetes.io/runtime#ovn/acl/9a86e033-abc6-4642-9380-e6769f330ecd> a ovnk:ACL ;
     ovnk:action "drop" ;
@@ -214,84 +214,84 @@
     ovnk:direction "from-lport" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:flowMatch "ip4.src == 169.254.0.5" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-to-pod-cross-node> ;
     ovnk:k8sId "default-network-controller:NetpolDefault:allow-hairpinning:Egress" ;
     ovnk:log false ;
     ovnk:name "allow-hairpinning" ;
     ovnk:ownerType "NetpolDefault" ;
     ovnk:priority 1001 ;
     ovnk:tier 2 ;
-    ovnk:uuid "b1fa606f-7bb5-42a1-ab08-4bf8338059db" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-to-pod-cross-node> .
+    ovnk:uuid "b1fa606f-7bb5-42a1-ab08-4bf8338059db" .
 
 <http://ovn-kubernetes.io/runtime#ovn/acl/b248e8c6-0745-4129-9bd7-5a7f00df79dc> a ovnk:ACL ;
     ovnk:action "allow-related" ;
     ovnk:direction "to-lport" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:flowMatch "ip4.src==10.244.2.2" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> ;
     ovnk:k8sId "default-network-controller:NetpolNode:ovn-control-plane:10.244.2.2" ;
     ovnk:log false ;
     ovnk:name "ovn-control-plane" ;
     ovnk:ownerType "NetpolNode" ;
     ovnk:priority 1001 ;
     ovnk:tier 2 ;
-    ovnk:uuid "b248e8c6-0745-4129-9bd7-5a7f00df79dc" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> .
+    ovnk:uuid "b248e8c6-0745-4129-9bd7-5a7f00df79dc" .
 
 <http://ovn-kubernetes.io/runtime#ovn/acl/b5707726-d860-44ba-b4dd-384a6a07a783> a ovnk:ACL ;
     ovnk:action "allow-related" ;
     ovnk:direction "to-lport" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:flowMatch "outport == @a8747502060113802905 && (ip4.src==10.244.2.2)" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> ;
     ovnk:k8sId "default-network-controller:UDNIsolation:AllowHostPrimaryUDN:Ingress" ;
     ovnk:log false ;
     ovnk:name "AllowHostPrimaryUDN" ;
     ovnk:ownerType "UDNIsolation" ;
     ovnk:priority 1001 ;
     ovnk:tier 0 ;
-    ovnk:uuid "b5707726-d860-44ba-b4dd-384a6a07a783" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> .
+    ovnk:uuid "b5707726-d860-44ba-b4dd-384a6a07a783" .
 
 <http://ovn-kubernetes.io/runtime#ovn/acl/b733f1dd-70f5-4229-bb5c-97a59b73f154> a ovnk:ACL ;
     ovnk:action "allow-related" ;
     ovnk:direction "to-lport" ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:flowMatch "outport == @a8747502060113802905 && (ip4.src==10.244.0.2)" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> ;
     ovnk:k8sId "default-network-controller:UDNIsolation:AllowHostPrimaryUDN:Ingress" ;
     ovnk:log false ;
     ovnk:name "AllowHostPrimaryUDN" ;
     ovnk:ownerType "UDNIsolation" ;
     ovnk:priority 1001 ;
     ovnk:tier 0 ;
-    ovnk:uuid "b733f1dd-70f5-4229-bb5c-97a59b73f154" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> .
+    ovnk:uuid "b733f1dd-70f5-4229-bb5c-97a59b73f154" .
 
 <http://ovn-kubernetes.io/runtime#ovn/acl/c90718c9-56fb-49ae-b784-aa1e74ecbcf5> a ovnk:ACL ;
     ovnk:action "allow-related" ;
     ovnk:direction "to-lport" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:flowMatch "ip4.src == 169.254.0.5" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> ;
     ovnk:k8sId "default-network-controller:NetpolDefault:allow-hairpinning:Ingress" ;
     ovnk:log false ;
     ovnk:name "allow-hairpinning" ;
     ovnk:ownerType "NetpolDefault" ;
     ovnk:priority 1001 ;
     ovnk:tier 2 ;
-    ovnk:uuid "c90718c9-56fb-49ae-b784-aa1e74ecbcf5" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> .
+    ovnk:uuid "c90718c9-56fb-49ae-b784-aa1e74ecbcf5" .
 
 <http://ovn-kubernetes.io/runtime#ovn/acl/ce2a7ed4-572c-4e00-ac10-62d0952dfa7f> a ovnk:ACL ;
     ovnk:action "allow-related" ;
     ovnk:direction "to-lport" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:flowMatch "ip4.src==10.244.1.2" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> ;
     ovnk:k8sId "default-network-controller:NetpolNode:ovn-worker2:10.244.1.2" ;
     ovnk:log false ;
     ovnk:name "ovn-worker2" ;
     ovnk:ownerType "NetpolNode" ;
     ovnk:priority 1001 ;
     ovnk:tier 2 ;
-    ovnk:uuid "ce2a7ed4-572c-4e00-ac10-62d0952dfa7f" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> .
+    ovnk:uuid "ce2a7ed4-572c-4e00-ac10-62d0952dfa7f" .
 
 <http://ovn-kubernetes.io/runtime#ovn/acl/d2a98fab-a62f-4e23-9571-4743fa2cbf4e> a ovnk:ACL ;
     ovnk:action "drop" ;
@@ -324,28 +324,28 @@
     ovnk:direction "from-lport" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:flowMatch "ip4.src == 169.254.0.5" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-to-pod-cross-node> ;
     ovnk:k8sId "default-network-controller:NetpolDefault:allow-hairpinning:Egress" ;
     ovnk:log false ;
     ovnk:name "allow-hairpinning" ;
     ovnk:ownerType "NetpolDefault" ;
     ovnk:priority 1001 ;
     ovnk:tier 2 ;
-    ovnk:uuid "d61ee023-9636-4c8c-8d32-2e1a3fcfc3a7" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-to-pod-cross-node> .
+    ovnk:uuid "d61ee023-9636-4c8c-8d32-2e1a3fcfc3a7" .
 
 <http://ovn-kubernetes.io/runtime#ovn/acl/d81834c6-70b9-4a37-a95e-f107ce3a7ddb> a ovnk:ACL ;
     ovnk:action "allow-related" ;
     ovnk:direction "from-lport" ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:flowMatch "ip4.src == 169.254.0.5" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-to-pod-cross-node> ;
     ovnk:k8sId "default-network-controller:NetpolDefault:allow-hairpinning:Egress" ;
     ovnk:log false ;
     ovnk:name "allow-hairpinning" ;
     ovnk:ownerType "NetpolDefault" ;
     ovnk:priority 1001 ;
     ovnk:tier 2 ;
-    ovnk:uuid "d81834c6-70b9-4a37-a95e-f107ce3a7ddb" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-to-pod-cross-node> .
+    ovnk:uuid "d81834c6-70b9-4a37-a95e-f107ce3a7ddb" .
 
 <http://ovn-kubernetes.io/runtime#ovn/acl/ed95e04c-d8dd-44ef-8f71-de0325efb7a5> a ovnk:ACL ;
     ovnk:action "allow" ;
@@ -365,769 +365,769 @@
     ovnk:direction "to-lport" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:flowMatch "outport == @a8747502060113802905 && (ip4.src==10.244.1.2)" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> ;
     ovnk:k8sId "default-network-controller:UDNIsolation:AllowHostPrimaryUDN:Ingress" ;
     ovnk:log false ;
     ovnk:name "AllowHostPrimaryUDN" ;
     ovnk:ownerType "UDNIsolation" ;
     ovnk:priority 1001 ;
     ovnk:tier 0 ;
-    ovnk:uuid "f7c7f3ad-d647-4834-83e5-dfcdaacb4eed" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#external-to-pod> .
+    ovnk:uuid "f7c7f3ad-d647-4834-83e5-dfcdaacb4eed" .
 
 <http://ovn-kubernetes.io/runtime#ovn/addressset/05beb6a6-6b70-4c92-9560-d56e2856ddb9> a ovnk:AddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a13607449821398607916" ;
-    ovnk:uuid "05beb6a6-6b70-4c92-9560-d56e2856ddb9" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "05beb6a6-6b70-4c92-9560-d56e2856ddb9" .
 
 <http://ovn-kubernetes.io/runtime#ovn/addressset/2820b962-e660-452a-99d6-673046bce36d> a ovnk:AddressSet ;
     ovnk:addresses "[\"10.96.0.1\", \"10.96.0.10\"]" ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:udnenabledsvc-controller ;
     ovnk:name "a3613486944346402462" ;
-    ovnk:uuid "2820b962-e660-452a-99d6-673046bce36d" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/udn-enabled-services-zone> .
+    ovnk:uuid "2820b962-e660-452a-99d6-673046bce36d" .
 
 <http://ovn-kubernetes.io/runtime#ovn/addressset/2a5c0e8e-74d2-4fbb-8e47-5b7c9f23d8c5> a ovnk:AddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a8519615025667110816" ;
-    ovnk:uuid "2a5c0e8e-74d2-4fbb-8e47-5b7c9f23d8c5" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "2a5c0e8e-74d2-4fbb-8e47-5b7c9f23d8c5" .
 
 <http://ovn-kubernetes.io/runtime#ovn/addressset/53b68ec4-09a7-450a-90fd-0a7fa1161b21> a ovnk:AddressSet ;
     ovnk:addresses "[\"10.89.1.44\", \"10.89.1.45\", \"10.89.1.46\", \"172.18.0.35\", \"172.18.0.36\", \"172.18.0.37\"]" ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a1042611113178530741" ;
-    ovnk:uuid "53b68ec4-09a7-450a-90fd-0a7fa1161b21" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "53b68ec4-09a7-450a-90fd-0a7fa1161b21" .
 
 <http://ovn-kubernetes.io/runtime#ovn/addressset/5599a863-5a73-47be-8081-90190a73cc23> a ovnk:AddressSet ;
     ovnk:addresses "[\"10.96.0.1\", \"10.96.0.10\"]" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:udnenabledsvc-controller ;
     ovnk:name "a3613486944346402462" ;
-    ovnk:uuid "5599a863-5a73-47be-8081-90190a73cc23" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/udn-enabled-services-zone> .
+    ovnk:uuid "5599a863-5a73-47be-8081-90190a73cc23" .
 
 <http://ovn-kubernetes.io/runtime#ovn/addressset/586a7bc5-c3e2-4064-a6ce-dda8b7787a1e> a ovnk:AddressSet ;
     ovnk:addresses "[\"10.96.0.1\", \"10.96.0.10\"]" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:udnenabledsvc-controller ;
     ovnk:name "a3613486944346402462" ;
-    ovnk:uuid "586a7bc5-c3e2-4064-a6ce-dda8b7787a1e" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/udn-enabled-services-zone> .
+    ovnk:uuid "586a7bc5-c3e2-4064-a6ce-dda8b7787a1e" .
 
 <http://ovn-kubernetes.io/runtime#ovn/addressset/597e73e8-ec59-45d5-a706-414e46be54f8> a ovnk:AddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a8519615025667110816" ;
-    ovnk:uuid "597e73e8-ec59-45d5-a706-414e46be54f8" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "597e73e8-ec59-45d5-a706-414e46be54f8" .
 
 <http://ovn-kubernetes.io/runtime#ovn/addressset/68874a39-cf2b-41d8-8642-cf5cd52820b1> a ovnk:AddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a8519615025667110816" ;
-    ovnk:uuid "68874a39-cf2b-41d8-8642-cf5cd52820b1" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "68874a39-cf2b-41d8-8642-cf5cd52820b1" .
 
 <http://ovn-kubernetes.io/runtime#ovn/addressset/9b1f2854-60fd-4e81-bc6e-a6dcd13048c2> a ovnk:AddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a13607449821398607916" ;
-    ovnk:uuid "9b1f2854-60fd-4e81-bc6e-a6dcd13048c2" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "9b1f2854-60fd-4e81-bc6e-a6dcd13048c2" .
 
 <http://ovn-kubernetes.io/runtime#ovn/addressset/b142d229-916a-45ba-97d4-e16f6f2ffc19> a ovnk:AddressSet ;
     ovnk:addresses "[\"10.89.1.44\", \"10.89.1.45\", \"10.89.1.46\", \"172.18.0.35\", \"172.18.0.36\", \"172.18.0.37\"]" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a1042611113178530741" ;
-    ovnk:uuid "b142d229-916a-45ba-97d4-e16f6f2ffc19" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "b142d229-916a-45ba-97d4-e16f6f2ffc19" .
 
 <http://ovn-kubernetes.io/runtime#ovn/addressset/c5b3621a-c8d3-44ee-9759-505b38cfeb5e> a ovnk:AddressSet ;
     ovnk:addresses "[\"10.89.1.44\", \"10.89.1.45\", \"10.89.1.46\", \"172.18.0.35\", \"172.18.0.36\", \"172.18.0.37\"]" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a1042611113178530741" ;
-    ovnk:uuid "c5b3621a-c8d3-44ee-9759-505b38cfeb5e" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "c5b3621a-c8d3-44ee-9759-505b38cfeb5e" .
 
 <http://ovn-kubernetes.io/runtime#ovn/addressset/d4d28739-3d3a-43c7-95f0-f74786ab381a> a ovnk:AddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a13607449821398607916" ;
-    ovnk:uuid "d4d28739-3d3a-43c7-95f0-f74786ab381a" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "d4d28739-3d3a-43c7-95f0-f74786ab381a" .
 
 <http://ovn-kubernetes.io/runtime#ovn/lb/59ff2faa-f4f8-4dab-a698-04de03801d1c> a ovnk:LoadBalancer ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:services-controller ;
     ovnk:k8sOwner "kube-system/kube-dns" ;
     ovnk:name "Service_kube-system/kube-dns_UDP_cluster" ;
     ovnk:protocol "udp" ;
     ovnk:uuid "59ff2faa-f4f8-4dab-a698-04de03801d1c" ;
-    ovnk:vips "{\"10.96.0.10:53\"=\"10.244.2.3:53,10.244.2.4:53\"}" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/service-zone> .
+    ovnk:vips "{\"10.96.0.10:53\"=\"10.244.2.3:53,10.244.2.4:53\"}" .
 
 <http://ovn-kubernetes.io/runtime#ovn/lb/654596e8-5964-4649-9692-629d84454465> a ovnk:LoadBalancer ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:services-controller ;
     ovnk:k8sOwner "default/kubernetes" ;
     ovnk:name "Service_default/kubernetes_TCP_node_switch_ovn-control-plane" ;
     ovnk:protocol "tcp" ;
     ovnk:uuid "654596e8-5964-4649-9692-629d84454465" ;
-    ovnk:vips "{\"10.96.0.1:443\"=\"172.18.0.37:6443\"}" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/service-zone> .
+    ovnk:vips "{\"10.96.0.1:443\"=\"172.18.0.37:6443\"}" .
 
 <http://ovn-kubernetes.io/runtime#ovn/lb/75915858-77dc-499a-9669-d92f0d541805> a ovnk:LoadBalancer ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:services-controller ;
     ovnk:k8sOwner "kube-system/kube-dns" ;
     ovnk:name "Service_kube-system/kube-dns_TCP_cluster" ;
     ovnk:protocol "tcp" ;
     ovnk:uuid "75915858-77dc-499a-9669-d92f0d541805" ;
-    ovnk:vips "{\"10.96.0.10:53\"=\"10.244.2.3:53,10.244.2.4:53\", \"10.96.0.10:9153\"=\"10.244.2.3:9153,10.244.2.4:9153\"}" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/service-zone> .
+    ovnk:vips "{\"10.96.0.10:53\"=\"10.244.2.3:53,10.244.2.4:53\", \"10.96.0.10:9153\"=\"10.244.2.3:9153,10.244.2.4:9153\"}" .
 
 <http://ovn-kubernetes.io/runtime#ovn/lb/7d0b22ea-4d16-4049-ae41-856695e7af33> a ovnk:LoadBalancer ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:services-controller ;
     ovnk:k8sOwner "kube-system/kube-dns" ;
     ovnk:name "Service_kube-system/kube-dns_UDP_cluster" ;
     ovnk:protocol "udp" ;
     ovnk:uuid "7d0b22ea-4d16-4049-ae41-856695e7af33" ;
-    ovnk:vips "{\"10.96.0.10:53\"=\"10.244.2.3:53,10.244.2.4:53\"}" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/service-zone> .
+    ovnk:vips "{\"10.96.0.10:53\"=\"10.244.2.3:53,10.244.2.4:53\"}" .
 
 <http://ovn-kubernetes.io/runtime#ovn/lb/977c470c-9af0-4d3c-b36b-9ac114ac4e43> a ovnk:LoadBalancer ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:services-controller ;
     ovnk:k8sOwner "kube-system/kube-dns" ;
     ovnk:name "Service_kube-system/kube-dns_UDP_cluster" ;
     ovnk:protocol "udp" ;
     ovnk:uuid "977c470c-9af0-4d3c-b36b-9ac114ac4e43" ;
-    ovnk:vips "{\"10.96.0.10:53\"=\"10.244.2.3:53,10.244.2.4:53\"}" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/service-zone> .
+    ovnk:vips "{\"10.96.0.10:53\"=\"10.244.2.3:53,10.244.2.4:53\"}" .
 
 <http://ovn-kubernetes.io/runtime#ovn/lb/9a8c54fc-1f43-4727-a499-00ecccfdcc4f> a ovnk:LoadBalancer ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:services-controller ;
     ovnk:k8sOwner "kube-system/kube-dns" ;
     ovnk:name "Service_kube-system/kube-dns_TCP_cluster" ;
     ovnk:protocol "tcp" ;
     ovnk:uuid "9a8c54fc-1f43-4727-a499-00ecccfdcc4f" ;
-    ovnk:vips "{\"10.96.0.10:53\"=\"10.244.2.3:53,10.244.2.4:53\", \"10.96.0.10:9153\"=\"10.244.2.3:9153,10.244.2.4:9153\"}" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/service-zone> .
+    ovnk:vips "{\"10.96.0.10:53\"=\"10.244.2.3:53,10.244.2.4:53\", \"10.96.0.10:9153\"=\"10.244.2.3:9153,10.244.2.4:9153\"}" .
 
 <http://ovn-kubernetes.io/runtime#ovn/lb/a0fe7445-b7d1-4870-bea1-ff699fa41b7c> a ovnk:LoadBalancer ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:services-controller ;
     ovnk:k8sOwner "default/kubernetes" ;
     ovnk:name "Service_default/kubernetes_TCP_node_router_ovn-control-plane" ;
     ovnk:protocol "tcp" ;
     ovnk:uuid "a0fe7445-b7d1-4870-bea1-ff699fa41b7c" ;
-    ovnk:vips "{\"10.96.0.1:443\"=\"169.254.0.2:6443\"}" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/service-zone> .
+    ovnk:vips "{\"10.96.0.1:443\"=\"169.254.0.2:6443\"}" .
 
 <http://ovn-kubernetes.io/runtime#ovn/lb/b1a16a9d-5421-47ca-bb3b-836b54d97aa0> a ovnk:LoadBalancer ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:services-controller ;
     ovnk:k8sOwner "default/kubernetes" ;
     ovnk:name "Service_default/kubernetes_TCP_node_router+switch_ovn-worker2" ;
     ovnk:protocol "tcp" ;
     ovnk:uuid "b1a16a9d-5421-47ca-bb3b-836b54d97aa0" ;
-    ovnk:vips "{\"10.96.0.1:443\"=\"172.18.0.37:6443\"}" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/service-zone> .
+    ovnk:vips "{\"10.96.0.1:443\"=\"172.18.0.37:6443\"}" .
 
 <http://ovn-kubernetes.io/runtime#ovn/lb/c0903049-30aa-4b91-99ed-d953532e011e> a ovnk:LoadBalancer ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:services-controller ;
     ovnk:k8sOwner "kube-system/kube-dns" ;
     ovnk:name "Service_kube-system/kube-dns_TCP_cluster" ;
     ovnk:protocol "tcp" ;
     ovnk:uuid "c0903049-30aa-4b91-99ed-d953532e011e" ;
-    ovnk:vips "{\"10.96.0.10:53\"=\"10.244.2.3:53,10.244.2.4:53\", \"10.96.0.10:9153\"=\"10.244.2.3:9153,10.244.2.4:9153\"}" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/service-zone> .
+    ovnk:vips "{\"10.96.0.10:53\"=\"10.244.2.3:53,10.244.2.4:53\", \"10.96.0.10:9153\"=\"10.244.2.3:9153,10.244.2.4:9153\"}" .
 
 <http://ovn-kubernetes.io/runtime#ovn/lb/fd74e734-1c0e-4f07-98a7-234d58cec232> a ovnk:LoadBalancer ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:services-controller ;
     ovnk:k8sOwner "default/kubernetes" ;
     ovnk:name "Service_default/kubernetes_TCP_node_router+switch_ovn-worker" ;
     ovnk:protocol "tcp" ;
     ovnk:uuid "fd74e734-1c0e-4f07-98a7-234d58cec232" ;
-    ovnk:vips "{\"10.96.0.1:443\"=\"172.18.0.37:6443\"}" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/service-zone> .
+    ovnk:vips "{\"10.96.0.1:443\"=\"172.18.0.37:6443\"}" .
 
 <http://ovn-kubernetes.io/runtime#ovn/nat/00854e74-63e5-4f4f-95ff-f70d9ef55236> a ovnk:NAT ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:externalIP "172.18.0.35" ;
     ovnk:externalPortRange "32768-60999" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#egress-ip-snat> ;
     ovnk:logicalIP "10.244.0.0/16" ;
     ovnk:natType "snat" ;
     ovnk:priority 0 ;
-    ovnk:uuid "00854e74-63e5-4f4f-95ff-f70d9ef55236" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#egress-ip-snat> .
+    ovnk:uuid "00854e74-63e5-4f4f-95ff-f70d9ef55236" .
 
 <http://ovn-kubernetes.io/runtime#ovn/nat/4e9068b1-247c-4fcd-b8bf-99acb790f8ba> a ovnk:NAT ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:externalIP "172.18.0.35" ;
     ovnk:externalPortRange "32768-60999" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#egress-ip-snat> ;
     ovnk:logicalIP "100.64.0.4" ;
     ovnk:natType "snat" ;
     ovnk:priority 0 ;
-    ovnk:uuid "4e9068b1-247c-4fcd-b8bf-99acb790f8ba" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#egress-ip-snat> .
+    ovnk:uuid "4e9068b1-247c-4fcd-b8bf-99acb790f8ba" .
 
 <http://ovn-kubernetes.io/runtime#ovn/nat/5c4b5e8b-8b03-48fb-a5e8-8d7290595c31> a ovnk:NAT ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:externalIP "172.18.0.36" ;
     ovnk:externalPortRange "32768-60999" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#egress-ip-snat> ;
     ovnk:logicalIP "100.64.0.3" ;
     ovnk:natType "snat" ;
     ovnk:priority 0 ;
-    ovnk:uuid "5c4b5e8b-8b03-48fb-a5e8-8d7290595c31" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#egress-ip-snat> .
+    ovnk:uuid "5c4b5e8b-8b03-48fb-a5e8-8d7290595c31" .
 
 <http://ovn-kubernetes.io/runtime#ovn/nat/80356164-1f13-4730-b3c0-93a40a4844f2> a ovnk:NAT ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:externalIP "172.18.0.37" ;
     ovnk:externalPortRange "32768-60999" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#egress-ip-snat> ;
     ovnk:logicalIP "10.244.0.0/16" ;
     ovnk:natType "snat" ;
     ovnk:priority 0 ;
-    ovnk:uuid "80356164-1f13-4730-b3c0-93a40a4844f2" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#egress-ip-snat> .
+    ovnk:uuid "80356164-1f13-4730-b3c0-93a40a4844f2" .
 
 <http://ovn-kubernetes.io/runtime#ovn/nat/89d457f9-f11f-4aa3-bdbc-2d486f43d46d> a ovnk:NAT ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:externalIP "172.18.0.36" ;
     ovnk:externalPortRange "32768-60999" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#egress-ip-snat> ;
     ovnk:logicalIP "10.244.0.0/16" ;
     ovnk:natType "snat" ;
     ovnk:priority 0 ;
-    ovnk:uuid "89d457f9-f11f-4aa3-bdbc-2d486f43d46d" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#egress-ip-snat> .
+    ovnk:uuid "89d457f9-f11f-4aa3-bdbc-2d486f43d46d" .
 
 <http://ovn-kubernetes.io/runtime#ovn/nat/f064437e-8fff-4d8e-9ff2-748bb7dacee9> a ovnk:NAT ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:externalIP "172.18.0.37" ;
     ovnk:externalPortRange "32768-60999" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#egress-ip-snat> ;
     ovnk:logicalIP "100.64.0.2" ;
     ovnk:natType "snat" ;
     ovnk:priority 0 ;
-    ovnk:uuid "f064437e-8fff-4d8e-9ff2-748bb7dacee9" ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#egress-ip-snat> .
+    ovnk:uuid "f064437e-8fff-4d8e-9ff2-748bb7dacee9" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/0c54f998-e1f2-4be4-a278-d38e75ac6046> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a5680351521869907322" ;
     ovnk:ports "[483a9b86-dbf7-4a05-9d59-fa1df12226bd]" ;
-    ovnk:uuid "0c54f998-e1f2-4be4-a278-d38e75ac6046" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "0c54f998-e1f2-4be4-a278-d38e75ac6046" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/0e765fdf-eefe-4933-bf8c-c011f3c98e96> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a5680351521869907322" ;
-    ovnk:uuid "0e765fdf-eefe-4933-bf8c-c011f3c98e96" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "0e765fdf-eefe-4933-bf8c-c011f3c98e96" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/13e93121-5628-4f70-8154-4bf4600899ff> a ovnk:PortGroup ;
     ovnk:acls "[661370b4-cc46-45dc-9fe2-7d2a8a05aad4, 912dc76d-c080-44a0-a249-fbaa61ad6686, 9a86e033-abc6-4642-9380-e6769f330ecd, b733f1dd-70f5-4229-bb5c-97a59b73f154, d34053e1-3fbf-4e96-8e9e-75f268fa86c2]" ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a8747502060113802905" ;
-    ovnk:uuid "13e93121-5628-4f70-8154-4bf4600899ff" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "13e93121-5628-4f70-8154-4bf4600899ff" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/147ad6de-ddbb-4fed-856e-998a9abb35dd> a ovnk:PortGroup ;
     ovnk:acls "[212d737f-6eb4-4a25-bc2a-958ee45928c1, 49d57143-8416-487f-beba-5bcfc3b6b3aa, a851f998-90a9-484f-9286-0cb0b6f43cae, b5707726-d860-44ba-b4dd-384a6a07a783, d2a98fab-a62f-4e23-9571-4743fa2cbf4e]" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a8747502060113802905" ;
-    ovnk:uuid "147ad6de-ddbb-4fed-856e-998a9abb35dd" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "147ad6de-ddbb-4fed-856e-998a9abb35dd" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/31011265-d366-4cdf-a6f5-0df684b359c8> a ovnk:PortGroup ;
     ovnk:acls "[2eb9e2a6-bba7-4e52-b201-6842fd5069b9, b1fa606f-7bb5-42a1-ab08-4bf8338059db]" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a13298398610555951118" ;
     ovnk:ports "[202043d5-56da-4f1c-8fa3-ca131b353cbf]" ;
-    ovnk:uuid "31011265-d366-4cdf-a6f5-0df684b359c8" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "31011265-d366-4cdf-a6f5-0df684b359c8" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/3b1337a5-9c1f-4d6e-beb2-f9aafb66aa0c> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a7998294412684529464" ;
-    ovnk:uuid "3b1337a5-9c1f-4d6e-beb2-f9aafb66aa0c" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "3b1337a5-9c1f-4d6e-beb2-f9aafb66aa0c" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/440459bf-8310-4776-9a8b-07a81e24c232> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a14264114039925272560" ;
-    ovnk:uuid "440459bf-8310-4776-9a8b-07a81e24c232" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "440459bf-8310-4776-9a8b-07a81e24c232" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/4d8ded73-41f5-4d3f-94ab-21fc10fbdd07> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a7532440305922190058" ;
     ovnk:ports "[4beccee3-2015-4fed-afef-fed6fcf6fcfc, bdb9f528-4a25-4406-9764-f6cff190789c]" ;
-    ovnk:uuid "4d8ded73-41f5-4d3f-94ab-21fc10fbdd07" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "4d8ded73-41f5-4d3f-94ab-21fc10fbdd07" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/4dcacfbb-bde5-410e-8599-d0a707188989> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a14264114039925272560" ;
-    ovnk:uuid "4dcacfbb-bde5-410e-8599-d0a707188989" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "4dcacfbb-bde5-410e-8599-d0a707188989" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/59fe26dc-4161-4df4-bf82-a193039d92c1> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a17979049461384756782" ;
-    ovnk:uuid "59fe26dc-4161-4df4-bf82-a193039d92c1" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "59fe26dc-4161-4df4-bf82-a193039d92c1" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/5b745e0b-6ad6-45e8-9014-ea419fe33284> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a4743249366342378346" ;
-    ovnk:uuid "5b745e0b-6ad6-45e8-9014-ea419fe33284" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "5b745e0b-6ad6-45e8-9014-ea419fe33284" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/5bb86351-6cad-4bc9-adea-8256b7097ac8> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a4743249366342378346" ;
-    ovnk:uuid "5bb86351-6cad-4bc9-adea-8256b7097ac8" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "5bb86351-6cad-4bc9-adea-8256b7097ac8" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/62b4ca57-eede-4f02-aac4-226efc2c33df> a ovnk:PortGroup ;
     ovnk:acls "[276e8444-b756-4021-b8de-6b3c91614c40, 51a934a7-7bef-4e6a-b99d-544ad7beed60, 75fc0e44-c1a6-437f-8e78-f000b6c3be0e, ed95e04c-d8dd-44ef-8f71-de0325efb7a5, f7c7f3ad-d647-4834-83e5-dfcdaacb4eed]" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a8747502060113802905" ;
-    ovnk:uuid "62b4ca57-eede-4f02-aac4-226efc2c33df" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "62b4ca57-eede-4f02-aac4-226efc2c33df" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/77ccefcb-bf32-4e01-89ed-e4e41d925998> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a18276493348748384152" ;
-    ovnk:uuid "77ccefcb-bf32-4e01-89ed-e4e41d925998" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "77ccefcb-bf32-4e01-89ed-e4e41d925998" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/7dfca160-5652-437b-8231-2c7791c70ef9> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a18276493348748384152" ;
-    ovnk:uuid "7dfca160-5652-437b-8231-2c7791c70ef9" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "7dfca160-5652-437b-8231-2c7791c70ef9" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/87f0a708-48ab-42c7-a195-1b8298318a05> a ovnk:PortGroup ;
     ovnk:acls "[70bb9606-17a9-4269-967a-5c92b3807788, d81834c6-70b9-4a37-a95e-f107ce3a7ddb]" ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a13298398610555951118" ;
     ovnk:ports "[48832496-7300-493a-b8ed-16649d90d129]" ;
-    ovnk:uuid "87f0a708-48ab-42c7-a195-1b8298318a05" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "87f0a708-48ab-42c7-a195-1b8298318a05" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/8c1231b3-67c6-40a3-a78d-c2f501718a9e> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a15644478071358036121" ;
-    ovnk:uuid "8c1231b3-67c6-40a3-a78d-c2f501718a9e" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "8c1231b3-67c6-40a3-a78d-c2f501718a9e" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/8c2a0632-1325-45b2-9c8f-af7195847ae3> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a7532440305922190058" ;
-    ovnk:uuid "8c2a0632-1325-45b2-9c8f-af7195847ae3" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "8c2a0632-1325-45b2-9c8f-af7195847ae3" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/8dc5bd55-d33d-4bd4-94e3-ee7c538d6227> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a17979049461384756782" ;
-    ovnk:uuid "8dc5bd55-d33d-4bd4-94e3-ee7c538d6227" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "8dc5bd55-d33d-4bd4-94e3-ee7c538d6227" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/9268cd95-e502-4438-87b9-5132cc4cf1b0> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a5680351521869907322" ;
     ovnk:ports "[339efc03-bf51-4a56-84a4-e3c539d0b097]" ;
-    ovnk:uuid "9268cd95-e502-4438-87b9-5132cc4cf1b0" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "9268cd95-e502-4438-87b9-5132cc4cf1b0" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/9acd60b0-d1db-408e-9f87-957190f64212> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a4743249366342378346" ;
-    ovnk:uuid "9acd60b0-d1db-408e-9f87-957190f64212" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "9acd60b0-d1db-408e-9f87-957190f64212" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/a2d1ecac-ee83-49e4-8b4a-2ad5484c37fb> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a17979049461384756782" ;
-    ovnk:uuid "a2d1ecac-ee83-49e4-8b4a-2ad5484c37fb" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "a2d1ecac-ee83-49e4-8b4a-2ad5484c37fb" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/ace9e5cf-d335-4469-91cd-820547d8e34a> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a7532440305922190058" ;
-    ovnk:uuid "ace9e5cf-d335-4469-91cd-820547d8e34a" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "ace9e5cf-d335-4469-91cd-820547d8e34a" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/b9ee749b-f4d6-43ce-810f-d9550c0f7785> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a15644478071358036121" ;
-    ovnk:uuid "b9ee749b-f4d6-43ce-810f-d9550c0f7785" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "b9ee749b-f4d6-43ce-810f-d9550c0f7785" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/d6158d40-d76b-4a85-b4de-4f1fcbbc249e> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a7998294412684529464" ;
-    ovnk:uuid "d6158d40-d76b-4a85-b4de-4f1fcbbc249e" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "d6158d40-d76b-4a85-b4de-4f1fcbbc249e" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/d720e134-277e-401a-b3b2-5ea9266744e0> a ovnk:PortGroup ;
     ovnk:acls "[c90718c9-56fb-49ae-b784-aa1e74ecbcf5, d61ee023-9636-4c8c-8d32-2e1a3fcfc3a7]" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:name "a13298398610555951118" ;
     ovnk:ports "[d526bd09-fe5f-497f-a97d-65b1fa8c1ee9]" ;
-    ovnk:uuid "d720e134-277e-401a-b3b2-5ea9266744e0" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "d720e134-277e-401a-b3b2-5ea9266744e0" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/ddea0b74-4494-4991-a19d-70b77183f70f> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a14264114039925272560" ;
-    ovnk:uuid "ddea0b74-4494-4991-a19d-70b77183f70f" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "ddea0b74-4494-4991-a19d-70b77183f70f" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/e58d56cf-7cbc-4561-814a-2ded7eb4f4ef> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a7998294412684529464" ;
-    ovnk:uuid "e58d56cf-7cbc-4561-814a-2ded7eb4f4ef" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "e58d56cf-7cbc-4561-814a-2ded7eb4f4ef" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/e8c45b05-4c83-4b14-8ae9-f4255a387cc2> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a15644478071358036121" ;
-    ovnk:uuid "e8c45b05-4c83-4b14-8ae9-f4255a387cc2" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "e8c45b05-4c83-4b14-8ae9-f4255a387cc2" .
 
 <http://ovn-kubernetes.io/runtime#ovn/portgroup/f82ec30f-020e-4d25-b6e3-2ca4c7b1e7cb> a ovnk:PortGroup ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:networkpolicy-controller ;
     ovnk:name "a18276493348748384152" ;
     ovnk:ports "[cd48eb02-0567-46ea-a917-8aee9bbe8d03]" ;
-    ovnk:uuid "f82ec30f-020e-4d25-b6e3-2ca4c7b1e7cb" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/network-policy-zone> .
+    ovnk:uuid "f82ec30f-020e-4d25-b6e3-2ca4c7b1e7cb" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/025e092e-6839-43f1-9151-f429b20605cb> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/025e092e-6839-43f1-9151-f429b20605cb> a ovnk:LogicalRouterPolicy ;
     ovnk:action "allow" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:match "ip4.src == 10.244.0.0/16 && ip4.dst == 100.64.0.0/16" ;
     ovnk:priority "102" ;
-    ovnk:uuid "025e092e-6839-43f1-9151-f429b20605cb" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "025e092e-6839-43f1-9151-f429b20605cb" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/0539a299-82a9-4bb2-8ac2-9421bea24212> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/0539a299-82a9-4bb2-8ac2-9421bea24212> a ovnk:LogicalRouterPolicy ;
     ovnk:action "allow" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:match "(ip4.src == $a8519615025667110816 || ip4.src == $a13607449821398607916) && ip4.dst == $a1042611113178530741" ;
     ovnk:priority "102" ;
-    ovnk:uuid "0539a299-82a9-4bb2-8ac2-9421bea24212" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "0539a299-82a9-4bb2-8ac2-9421bea24212" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/2650a8b6-7a26-4be7-b5d4-ec5ce492b3aa> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/2650a8b6-7a26-4be7-b5d4-ec5ce492b3aa> a ovnk:LogicalRouterPolicy ;
     ovnk:action "reroute" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:match "inport == \\\"rtos-ovn-worker2\\\" && ip4.dst == 172.18.0.35 /* ovn-worker2 */" ;
     ovnk:priority "1004" ;
     ovnk:uuid "2650a8b6-7a26-4be7-b5d4-ec5ce492b3aa" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/2937e1d2-9dcd-438e-aee9-3f05edf533b3> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/2937e1d2-9dcd-438e-aee9-3f05edf533b3> a ovnk:LogicalRouterPolicy ;
     ovnk:action "allow" ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:match "ip4.src == 10.244.0.0/16 && ip4.dst == 10.244.0.0/16" ;
     ovnk:priority "102" ;
-    ovnk:uuid "2937e1d2-9dcd-438e-aee9-3f05edf533b3" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "2937e1d2-9dcd-438e-aee9-3f05edf533b3" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/2ac53930-c5ca-493c-9b83-c8d89c29c040> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/2ac53930-c5ca-493c-9b83-c8d89c29c040> a ovnk:LogicalRouterPolicy ;
     ovnk:action "reroute" ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:match "inport == \\\"rtos-ovn-worker\\\" && ip4.dst == 10.89.1.45 /* ovn-worker */" ;
     ovnk:priority "1004" ;
     ovnk:uuid "2ac53930-c5ca-493c-9b83-c8d89c29c040" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/32167191-f95a-4c44-9b2a-cfc0f499eb8c> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/32167191-f95a-4c44-9b2a-cfc0f499eb8c> a ovnk:LogicalRouterPolicy ;
     ovnk:action "allow" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:match "ip4.src == 10.244.0.0/16 && ip4.dst == 10.244.0.0/16" ;
     ovnk:priority "102" ;
-    ovnk:uuid "32167191-f95a-4c44-9b2a-cfc0f499eb8c" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "32167191-f95a-4c44-9b2a-cfc0f499eb8c" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/41159612-675e-447f-831b-83012d3147e5> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/41159612-675e-447f-831b-83012d3147e5> a ovnk:LogicalRouterPolicy ;
     ovnk:action "reroute" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:match "inport == \\\"rtos-ovn-control-plane\\\" && ip4.dst == 10.89.1.46 /* ovn-control-plane */" ;
     ovnk:priority "1004" ;
     ovnk:uuid "41159612-675e-447f-831b-83012d3147e5" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/72ab3b29-07a4-4cea-b741-96fd5fa8911a> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/72ab3b29-07a4-4cea-b741-96fd5fa8911a> a ovnk:LogicalRouterPolicy ;
     ovnk:action "allow" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:match "ip4.src == 10.244.0.0/16 && ip4.dst == 100.64.0.0/16" ;
     ovnk:priority "102" ;
-    ovnk:uuid "72ab3b29-07a4-4cea-b741-96fd5fa8911a" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "72ab3b29-07a4-4cea-b741-96fd5fa8911a" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/792d5d86-0062-4330-b803-7db17ef1bb39> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/792d5d86-0062-4330-b803-7db17ef1bb39> a ovnk:LogicalRouterPolicy ;
     ovnk:action "allow" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:match "ip4.src == 10.244.0.0/16 && ip4.dst == 10.244.0.0/16" ;
     ovnk:priority "102" ;
-    ovnk:uuid "792d5d86-0062-4330-b803-7db17ef1bb39" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "792d5d86-0062-4330-b803-7db17ef1bb39" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/797b7060-459a-488c-9ec0-53e9914fdab8> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/797b7060-459a-488c-9ec0-53e9914fdab8> a ovnk:LogicalRouterPolicy ;
     ovnk:action "reroute" ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:match "inport == \\\"rtos-ovn-worker\\\" && ip4.dst == 172.18.0.36 /* ovn-worker */" ;
     ovnk:priority "1004" ;
     ovnk:uuid "797b7060-459a-488c-9ec0-53e9914fdab8" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/8b94a97c-3b11-4b10-860f-e5ab207d85aa> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/8b94a97c-3b11-4b10-860f-e5ab207d85aa> a ovnk:LogicalRouterPolicy ;
     ovnk:action "reroute" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:match "inport == \\\"rtos-ovn-worker2\\\" && ip4.dst == 10.89.1.44 /* ovn-worker2 */" ;
     ovnk:priority "1004" ;
     ovnk:uuid "8b94a97c-3b11-4b10-860f-e5ab207d85aa" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/8df661dc-0244-4cbe-bb1b-bb80217cb8c7> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/8df661dc-0244-4cbe-bb1b-bb80217cb8c7> a ovnk:LogicalRouterPolicy ;
     ovnk:action "allow" ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:match "(ip4.src == $a8519615025667110816 || ip4.src == $a13607449821398607916) && ip4.dst == $a1042611113178530741" ;
     ovnk:priority "102" ;
-    ovnk:uuid "8df661dc-0244-4cbe-bb1b-bb80217cb8c7" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "8df661dc-0244-4cbe-bb1b-bb80217cb8c7" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/9e3259cd-4a24-48bd-bd85-0eba20a9c9be> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/9e3259cd-4a24-48bd-bd85-0eba20a9c9be> a ovnk:LogicalRouterPolicy ;
     ovnk:action "allow" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:match "pkt.mark == 42" ;
     ovnk:priority "102" ;
-    ovnk:uuid "9e3259cd-4a24-48bd-bd85-0eba20a9c9be" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "9e3259cd-4a24-48bd-bd85-0eba20a9c9be" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/a258ada2-085b-4666-92d6-a2ffffc1edee> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/a258ada2-085b-4666-92d6-a2ffffc1edee> a ovnk:LogicalRouterPolicy ;
     ovnk:action "allow" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:match "(ip4.src == $a8519615025667110816 || ip4.src == $a13607449821398607916) && ip4.dst == $a1042611113178530741" ;
     ovnk:priority "102" ;
-    ovnk:uuid "a258ada2-085b-4666-92d6-a2ffffc1edee" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "a258ada2-085b-4666-92d6-a2ffffc1edee" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/a29d97e9-ff49-4f5c-9d5f-3cfcc3932a28> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/a29d97e9-ff49-4f5c-9d5f-3cfcc3932a28> a ovnk:LogicalRouterPolicy ;
     ovnk:action "reroute" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:match "inport == \\\"rtos-ovn-control-plane\\\" && ip4.dst == 172.18.0.37 /* ovn-control-plane */" ;
     ovnk:priority "1004" ;
     ovnk:uuid "a29d97e9-ff49-4f5c-9d5f-3cfcc3932a28" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/bc23ffdd-6250-4243-912a-1eb2b52c66af> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/bc23ffdd-6250-4243-912a-1eb2b52c66af> a ovnk:LogicalRouterPolicy ;
     ovnk:action "allow" ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:match "pkt.mark == 42" ;
     ovnk:priority "102" ;
-    ovnk:uuid "bc23ffdd-6250-4243-912a-1eb2b52c66af" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "bc23ffdd-6250-4243-912a-1eb2b52c66af" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/bff757dc-8f56-4dae-b760-7567aefd6e78> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/bff757dc-8f56-4dae-b760-7567aefd6e78> a ovnk:LogicalRouterPolicy ;
     ovnk:action "allow" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:match "pkt.mark == 42" ;
     ovnk:priority "102" ;
-    ovnk:uuid "bff757dc-8f56-4dae-b760-7567aefd6e78" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "bff757dc-8f56-4dae-b760-7567aefd6e78" .
 
-<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/d2cce50e-a0cc-4565-80d2-2c3be9f51f2a> a ovnk:RouterPolicy ;
+<http://ovn-kubernetes.io/runtime#ovn/routerpolicy/d2cce50e-a0cc-4565-80d2-2c3be9f51f2a> a ovnk:LogicalRouterPolicy ;
     ovnk:action "allow" ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:default-network-cluster ;
     ovnk:match "ip4.src == 10.244.0.0/16 && ip4.dst == 100.64.0.0/16" ;
     ovnk:priority "102" ;
-    ovnk:uuid "d2cce50e-a0cc-4565-80d2-2c3be9f51f2a" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-cluster> .
+    ovnk:uuid "d2cce50e-a0cc-4565-80d2-2c3be9f51f2a" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/03a991a1-a75a-4763-9b59-46398d796e02> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/03a991a1-a75a-4763-9b59-46398d796e02> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "100.64.0.2" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:nexthop "100.64.0.2" ;
     ovnk:uuid "03a991a1-a75a-4763-9b59-46398d796e02" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/0b079ddc-80b9-4a9b-8765-c550ece93e96> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/0b079ddc-80b9-4a9b-8765-c550ece93e96> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "10.244.2.0/24" ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:default-network-controller ;
     ovnk:nexthop "100.88.0.2" ;
-    ovnk:uuid "0b079ddc-80b9-4a9b-8765-c550ece93e96" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-controller> .
+    ovnk:uuid "0b079ddc-80b9-4a9b-8765-c550ece93e96" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/13638ce2-c2b2-4044-91e5-e3bfa4dca4b5> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/13638ce2-c2b2-4044-91e5-e3bfa4dca4b5> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "10.244.1.0/24" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:default-network-controller ;
     ovnk:nexthop "100.88.0.4" ;
-    ovnk:uuid "13638ce2-c2b2-4044-91e5-e3bfa4dca4b5" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-controller> .
+    ovnk:uuid "13638ce2-c2b2-4044-91e5-e3bfa4dca4b5" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/1a3cf318-a6df-48a9-a8f1-b3859d4b1b41> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/1a3cf318-a6df-48a9-a8f1-b3859d4b1b41> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "10.244.0.0/16" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:nexthop "100.64.0.4" ;
     ovnk:uuid "1a3cf318-a6df-48a9-a8f1-b3859d4b1b41" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/2005d07f-2129-4bd8-a349-c856d358b3bc> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/2005d07f-2129-4bd8-a349-c856d358b3bc> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "169.254.0.0/17" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:default-network-controller ;
     ovnk:nexthop "169.254.0.4" ;
     ovnk:outputPort "rtoe-GR_ovn-worker2" ;
-    ovnk:uuid "2005d07f-2129-4bd8-a349-c856d358b3bc" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-controller> .
+    ovnk:uuid "2005d07f-2129-4bd8-a349-c856d358b3bc" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/268c3c17-2b74-4e0e-9b39-f3b845056f60> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/268c3c17-2b74-4e0e-9b39-f3b845056f60> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "100.64.0.2/32" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:default-network-controller ;
     ovnk:nexthop "100.88.0.2" ;
-    ovnk:uuid "268c3c17-2b74-4e0e-9b39-f3b845056f60" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-controller> .
+    ovnk:uuid "268c3c17-2b74-4e0e-9b39-f3b845056f60" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/2b4b9cd0-f127-485b-a5c2-99bfb75a11c1> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/2b4b9cd0-f127-485b-a5c2-99bfb75a11c1> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "10.244.0.0/16" ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:nexthop "100.64.0.1" ;
     ovnk:uuid "2b4b9cd0-f127-485b-a5c2-99bfb75a11c1" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/31c1a504-a8ef-4c05-9bdc-96d52a393b5e> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/31c1a504-a8ef-4c05-9bdc-96d52a393b5e> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "10.244.0.0/16" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:nexthop "100.64.0.1" ;
     ovnk:uuid "31c1a504-a8ef-4c05-9bdc-96d52a393b5e" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/32b3ade8-ddc1-4dfa-91fb-b8118267a9c2> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/32b3ade8-ddc1-4dfa-91fb-b8118267a9c2> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "100.64.0.4/32" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:default-network-controller ;
     ovnk:nexthop "100.88.0.4" ;
-    ovnk:uuid "32b3ade8-ddc1-4dfa-91fb-b8118267a9c2" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-controller> .
+    ovnk:uuid "32b3ade8-ddc1-4dfa-91fb-b8118267a9c2" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/42d1cd0a-6017-47e3-bd43-b875afe909c8> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/42d1cd0a-6017-47e3-bd43-b875afe909c8> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "10.244.0.0/16" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:nexthop "100.64.0.2" ;
     ovnk:uuid "42d1cd0a-6017-47e3-bd43-b875afe909c8" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/5a3d2c50-063c-4a97-9021-d9d007479423> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/5a3d2c50-063c-4a97-9021-d9d007479423> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "0.0.0.0/0" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:nexthop "172.18.0.1" ;
     ovnk:outputPort "rtoe-GR_ovn-worker2" ;
     ovnk:uuid "5a3d2c50-063c-4a97-9021-d9d007479423" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/6f08ac48-22dd-4e79-8fb1-f838747577cc> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/6f08ac48-22dd-4e79-8fb1-f838747577cc> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "169.254.0.0/17" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:default-network-controller ;
     ovnk:nexthop "169.254.0.4" ;
     ovnk:outputPort "rtoe-GR_ovn-control-plane" ;
-    ovnk:uuid "6f08ac48-22dd-4e79-8fb1-f838747577cc" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-controller> .
+    ovnk:uuid "6f08ac48-22dd-4e79-8fb1-f838747577cc" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/743c483f-a3fd-4ad1-9db3-6581236f4378> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/743c483f-a3fd-4ad1-9db3-6581236f4378> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "10.244.2.0/24" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:nexthop "100.64.0.2" ;
     ovnk:uuid "743c483f-a3fd-4ad1-9db3-6581236f4378" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/7cfafb5b-da41-44a8-8949-37f4a6c54d7e> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/7cfafb5b-da41-44a8-8949-37f4a6c54d7e> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "169.254.0.0/17" ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:default-network-controller ;
     ovnk:nexthop "169.254.0.4" ;
     ovnk:outputPort "rtoe-GR_ovn-worker" ;
-    ovnk:uuid "7cfafb5b-da41-44a8-8949-37f4a6c54d7e" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-controller> .
+    ovnk:uuid "7cfafb5b-da41-44a8-8949-37f4a6c54d7e" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/7d742690-6fbe-4a29-a10f-254ec1f520e9> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/7d742690-6fbe-4a29-a10f-254ec1f520e9> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "10.244.0.0/16" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:nexthop "100.64.0.1" ;
     ovnk:uuid "7d742690-6fbe-4a29-a10f-254ec1f520e9" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/8656259e-5834-4f76-868e-c34663673633> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/8656259e-5834-4f76-868e-c34663673633> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "10.244.0.0/24" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:default-network-controller ;
     ovnk:nexthop "100.88.0.3" ;
-    ovnk:uuid "8656259e-5834-4f76-868e-c34663673633" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-controller> .
+    ovnk:uuid "8656259e-5834-4f76-868e-c34663673633" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/87e2503e-6e03-49c9-8520-445674e48956> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/87e2503e-6e03-49c9-8520-445674e48956> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "10.244.0.0/24" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:default-network-controller ;
     ovnk:nexthop "100.88.0.3" ;
-    ovnk:uuid "87e2503e-6e03-49c9-8520-445674e48956" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-controller> .
+    ovnk:uuid "87e2503e-6e03-49c9-8520-445674e48956" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/8e39f0f0-8e4a-4e92-a5b5-02089b3b4ec1> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/8e39f0f0-8e4a-4e92-a5b5-02089b3b4ec1> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "100.64.0.3" ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:nexthop "100.64.0.3" ;
     ovnk:uuid "8e39f0f0-8e4a-4e92-a5b5-02089b3b4ec1" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/9325948e-aae9-4bd1-be20-97342883114a> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/9325948e-aae9-4bd1-be20-97342883114a> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "100.64.0.4" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:nexthop "100.64.0.4" ;
     ovnk:uuid "9325948e-aae9-4bd1-be20-97342883114a" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/b448dd10-7391-4e9c-a66a-72954803625f> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/b448dd10-7391-4e9c-a66a-72954803625f> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "100.64.0.2/32" ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:default-network-controller ;
     ovnk:nexthop "100.88.0.2" ;
-    ovnk:uuid "b448dd10-7391-4e9c-a66a-72954803625f" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-controller> .
+    ovnk:uuid "b448dd10-7391-4e9c-a66a-72954803625f" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/b4ab8231-b96c-44cd-a0c0-55fd31272cc2> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/b4ab8231-b96c-44cd-a0c0-55fd31272cc2> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "10.244.2.0/24" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:default-network-controller ;
     ovnk:nexthop "100.88.0.2" ;
-    ovnk:uuid "b4ab8231-b96c-44cd-a0c0-55fd31272cc2" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-controller> .
+    ovnk:uuid "b4ab8231-b96c-44cd-a0c0-55fd31272cc2" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/b5680826-0aed-43ea-9c8c-84cc457a5153> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/b5680826-0aed-43ea-9c8c-84cc457a5153> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "100.64.0.3/32" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
+    ovnk:generatedBy ctrl:default-network-controller ;
     ovnk:nexthop "100.88.0.3" ;
-    ovnk:uuid "b5680826-0aed-43ea-9c8c-84cc457a5153" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-controller> .
+    ovnk:uuid "b5680826-0aed-43ea-9c8c-84cc457a5153" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/c9fb917b-9fb8-462c-a2d7-448bd2dd9f31> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/c9fb917b-9fb8-462c-a2d7-448bd2dd9f31> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "10.244.0.0/24" ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:nexthop "100.64.0.3" ;
     ovnk:uuid "c9fb917b-9fb8-462c-a2d7-448bd2dd9f31" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/cfacc6f8-e7d8-412f-91b7-062e9099e8a0> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/cfacc6f8-e7d8-412f-91b7-062e9099e8a0> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "0.0.0.0/0" ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:nexthop "172.18.0.1" ;
     ovnk:outputPort "rtoe-GR_ovn-worker" ;
     ovnk:uuid "cfacc6f8-e7d8-412f-91b7-062e9099e8a0" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/d65ff4f2-299e-424b-a5da-81d6b7c516b2> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/d65ff4f2-299e-424b-a5da-81d6b7c516b2> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "100.64.0.3/32" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
+    ovnk:generatedBy ctrl:default-network-controller ;
     ovnk:nexthop "100.88.0.3" ;
-    ovnk:uuid "d65ff4f2-299e-424b-a5da-81d6b7c516b2" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-controller> .
+    ovnk:uuid "d65ff4f2-299e-424b-a5da-81d6b7c516b2" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/da9421f0-adb7-46bd-9569-c4d37c59b34a> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/da9421f0-adb7-46bd-9569-c4d37c59b34a> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "10.244.0.0/16" ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:nexthop "100.64.0.3" ;
     ovnk:uuid "da9421f0-adb7-46bd-9569-c4d37c59b34a" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/e78978ba-f276-4a21-ab7f-481c3ddd7060> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/e78978ba-f276-4a21-ab7f-481c3ddd7060> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "10.244.1.0/24" ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:default-network-controller ;
     ovnk:nexthop "100.88.0.4" ;
-    ovnk:uuid "e78978ba-f276-4a21-ab7f-481c3ddd7060" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-controller> .
+    ovnk:uuid "e78978ba-f276-4a21-ab7f-481c3ddd7060" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/f8651e30-9e7d-4a92-b83f-db2bb8958443> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/f8651e30-9e7d-4a92-b83f-db2bb8958443> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "10.244.1.0/24" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:nexthop "100.64.0.4" ;
     ovnk:uuid "f8651e30-9e7d-4a92-b83f-db2bb8958443" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/fcf400aa-9a26-4341-ba03-b5e9478fbcab> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/fcf400aa-9a26-4341-ba03-b5e9478fbcab> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "100.64.0.4/32" ;
     ovnk:discoveredOnNode "ovn-worker" ;
+    ovnk:generatedBy ctrl:default-network-controller ;
     ovnk:nexthop "100.88.0.4" ;
-    ovnk:uuid "fcf400aa-9a26-4341-ba03-b5e9478fbcab" ;
-    runtime:generatedBy <http://ovn-kubernetes.io/ontology#controller/default-network-controller> .
+    ovnk:uuid "fcf400aa-9a26-4341-ba03-b5e9478fbcab" .
 
-<http://ovn-kubernetes.io/runtime#ovn/staticroute/fd010467-26b6-4f0d-b468-b3770b2b144b> a ovnk:Route ;
+<http://ovn-kubernetes.io/runtime#ovn/staticroute/fd010467-26b6-4f0d-b468-b3770b2b144b> a ovnk:LogicalRouterStaticRoute ;
     ovnk:destination "0.0.0.0/0" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:nexthop "172.18.0.1" ;
@@ -1139,39 +1139,39 @@
     ovnk:hasLabel "component=etcd",
         "tier=control-plane" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
     ovnk:name "etcd-ovn-control-plane" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/kube-apiserver-ovn-control-plane> a ovnk:Pod ;
     rdfs:label "kube-system/kube-apiserver-ovn-control-plane" ;
     ovnk:hasLabel "component=kube-apiserver",
         "tier=control-plane" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
     ovnk:name "kube-apiserver-ovn-control-plane" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/kube-controller-manager-ovn-control-plane> a ovnk:Pod ;
     rdfs:label "kube-system/kube-controller-manager-ovn-control-plane" ;
     ovnk:hasLabel "component=kube-controller-manager",
         "tier=control-plane" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
     ovnk:name "kube-controller-manager-ovn-control-plane" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/kube-multus-ds-74k2r> a ovnk:Pod ;
     rdfs:label "kube-system/kube-multus-ds-74k2r" ;
@@ -1181,13 +1181,13 @@
         "pod-template-generation=1",
         "tier=node" ;
     ovnk:hostIP "172.18.0.35" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
     ovnk:name "kube-multus-ds-74k2r" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.35" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/kube-multus-ds-8jvwq> a ovnk:Pod ;
     rdfs:label "kube-system/kube-multus-ds-8jvwq" ;
@@ -1197,13 +1197,13 @@
         "pod-template-generation=1",
         "tier=node" ;
     ovnk:hostIP "172.18.0.36" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
     ovnk:name "kube-multus-ds-8jvwq" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.36" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/kube-multus-ds-clpmw> a ovnk:Pod ;
     rdfs:label "kube-system/kube-multus-ds-clpmw" ;
@@ -1213,26 +1213,26 @@
         "pod-template-generation=1",
         "tier=node" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
     ovnk:name "kube-multus-ds-clpmw" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/kube-scheduler-ovn-control-plane> a ovnk:Pod ;
     rdfs:label "kube-system/kube-scheduler-ovn-control-plane" ;
     ovnk:hasLabel "component=kube-scheduler",
         "tier=control-plane" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
     ovnk:name "kube-scheduler-ovn-control-plane" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovnkube-control-plane-d7bc95d8f-qfpwz> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovnkube-control-plane-d7bc95d8f-qfpwz" ;
@@ -1242,13 +1242,13 @@
         "pod-template-hash=d7bc95d8f",
         "type=infra" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovnkube-control-plane-d7bc95d8f-qfpwz" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovnkube-identity-cmswk> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovnkube-identity-cmswk" ;
@@ -1260,13 +1260,13 @@
         "pod-template-generation=1",
         "type=infra" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovnkube-identity-cmswk" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovnkube-node-7dvc4> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovnkube-node-7dvc4" ;
@@ -1279,13 +1279,13 @@
         "pod-template-generation=1",
         "type=infra" ;
     ovnk:hostIP "172.18.0.36" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovnkube-node-7dvc4" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.36" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovnkube-node-k6p2d> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovnkube-node-k6p2d" ;
@@ -1298,13 +1298,13 @@
         "pod-template-generation=1",
         "type=infra" ;
     ovnk:hostIP "172.18.0.35" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovnkube-node-k6p2d" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.35" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovnkube-node-s9kzz> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovnkube-node-s9kzz" ;
@@ -1317,13 +1317,13 @@
         "pod-template-generation=1",
         "type=infra" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovnkube-node-s9kzz" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovs-node-dcsbp> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovs-node-dcsbp" ;
@@ -1335,13 +1335,13 @@
         "pod-template-generation=1",
         "type=infra" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovs-node-dcsbp" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovs-node-pntnd> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovs-node-pntnd" ;
@@ -1353,13 +1353,13 @@
         "pod-template-generation=1",
         "type=infra" ;
     ovnk:hostIP "172.18.0.36" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovs-node-pntnd" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.36" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovs-node-qtrrf> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovs-node-qtrrf" ;
@@ -1371,13 +1371,13 @@
         "pod-template-generation=1",
         "type=infra" ;
     ovnk:hostIP "172.18.0.35" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovs-node-qtrrf" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.35" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> .
 
 <http://ovn-kubernetes.io/runtime#service/default/kubernetes> a ovnk:Service ;
     rdfs:label "default/kubernetes" ;
@@ -1401,227 +1401,227 @@
     ovnk:extractionMode "IC-v2-UUID" ;
     ovnk:nodesQueried 3 .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/00c33a5c-a8ef-40dd-99ea-678ba0b23b48> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/00c33a5c-a8ef-40dd-99ea-678ba0b23b48> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a7532440305922190058_ip6" ;
     ovnk:uuid "00c33a5c-a8ef-40dd-99ea-678ba0b23b48" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/0415d770-04b4-490a-956e-46ff36cc3e10> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/0415d770-04b4-490a-956e-46ff36cc3e10> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a4743249366342378346_ip6" ;
     ovnk:uuid "0415d770-04b4-490a-956e-46ff36cc3e10" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/0486af13-3b18-4106-bc64-052e4cf71ec5> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/0486af13-3b18-4106-bc64-052e4cf71ec5> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a15644478071358036121_ip4" ;
     ovnk:uuid "0486af13-3b18-4106-bc64-052e4cf71ec5" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/070ca8bf-b24c-4ae8-8eee-859a6c9168ef> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/070ca8bf-b24c-4ae8-8eee-859a6c9168ef> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a17979049461384756782_ip4" ;
     ovnk:uuid "070ca8bf-b24c-4ae8-8eee-859a6c9168ef" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/0879f1b7-02d2-40df-a672-5fca9e0d3366> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/0879f1b7-02d2-40df-a672-5fca9e0d3366> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a7532440305922190058_ip4" ;
     ovnk:uuid "0879f1b7-02d2-40df-a672-5fca9e0d3366" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/0e377e50-c209-4a43-9b24-e5b633b6cd20> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/0e377e50-c209-4a43-9b24-e5b633b6cd20> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a8519615025667110816" ;
     ovnk:uuid "0e377e50-c209-4a43-9b24-e5b633b6cd20" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/0ffce6dd-09e4-476a-8e82-ce2073dbc22a> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/0ffce6dd-09e4-476a-8e82-ce2073dbc22a> a ovnk:SBAddressSet ;
     ovnk:address "10.96.0.1",
         "10.96.0.10" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a3613486944346402462" ;
     ovnk:uuid "0ffce6dd-09e4-476a-8e82-ce2073dbc22a" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/1db8eb0c-2838-41f1-a0e7-9b784863a71a> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/1db8eb0c-2838-41f1-a0e7-9b784863a71a> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a13607449821398607916" ;
     ovnk:uuid "1db8eb0c-2838-41f1-a0e7-9b784863a71a" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/1faf89f6-e6b0-41d8-9adf-8b40d899870f> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/1faf89f6-e6b0-41d8-9adf-8b40d899870f> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a14264114039925272560_ip6" ;
     ovnk:uuid "1faf89f6-e6b0-41d8-9adf-8b40d899870f" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/2b1d5515-fa05-4a84-b16b-b2e8fb2ffcdb> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/2b1d5515-fa05-4a84-b16b-b2e8fb2ffcdb> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a8747502060113802905_ip6" ;
     ovnk:uuid "2b1d5515-fa05-4a84-b16b-b2e8fb2ffcdb" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/30310c11-6627-481b-8d73-609c9609c694> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/30310c11-6627-481b-8d73-609c9609c694> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a13607449821398607916" ;
     ovnk:uuid "30310c11-6627-481b-8d73-609c9609c694" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/32a85290-86c4-4f18-a920-302225c9ee41> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/32a85290-86c4-4f18-a920-302225c9ee41> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a8747502060113802905_ip4" ;
     ovnk:uuid "32a85290-86c4-4f18-a920-302225c9ee41" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/34d358c6-1653-4e58-89f7-bc537a0e9847> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/34d358c6-1653-4e58-89f7-bc537a0e9847> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a4743249366342378346_ip6" ;
     ovnk:uuid "34d358c6-1653-4e58-89f7-bc537a0e9847" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/36578f36-d798-4498-a1a0-c5afe493dc26> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/36578f36-d798-4498-a1a0-c5afe493dc26> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a17979049461384756782_ip6" ;
     ovnk:uuid "36578f36-d798-4498-a1a0-c5afe493dc26" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/46416be4-d973-45cd-8b1c-c1a934d04bf2> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/46416be4-d973-45cd-8b1c-c1a934d04bf2> a ovnk:SBAddressSet ;
     ovnk:address "10.244.2.2" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a13298398610555951118_ip4" ;
     ovnk:uuid "46416be4-d973-45cd-8b1c-c1a934d04bf2" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/47dc312b-d44c-467c-93ad-f6c1f6405a3a> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/47dc312b-d44c-467c-93ad-f6c1f6405a3a> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a5680351521869907322_ip6" ;
     ovnk:uuid "47dc312b-d44c-467c-93ad-f6c1f6405a3a" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/4e9eedb9-6ce0-4237-b514-e514cb109fb3> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/4e9eedb9-6ce0-4237-b514-e514cb109fb3> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a18276493348748384152_ip6" ;
     ovnk:uuid "4e9eedb9-6ce0-4237-b514-e514cb109fb3" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/4ec14524-e80e-4043-bcb3-16c2fc47c2a9> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/4ec14524-e80e-4043-bcb3-16c2fc47c2a9> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a14264114039925272560_ip6" ;
     ovnk:uuid "4ec14524-e80e-4043-bcb3-16c2fc47c2a9" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/4fdb33d6-d564-465b-be1f-3fe1783fad52> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/4fdb33d6-d564-465b-be1f-3fe1783fad52> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a7532440305922190058_ip6" ;
     ovnk:uuid "4fdb33d6-d564-465b-be1f-3fe1783fad52" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/53cdaf22-074c-425b-9968-967598e01854> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/53cdaf22-074c-425b-9968-967598e01854> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a7532440305922190058_ip4" ;
     ovnk:uuid "53cdaf22-074c-425b-9968-967598e01854" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/55e1ea8c-83dd-4f1f-bad3-e52ef8dd655e> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/55e1ea8c-83dd-4f1f-bad3-e52ef8dd655e> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a18276493348748384152_ip4" ;
     ovnk:uuid "55e1ea8c-83dd-4f1f-bad3-e52ef8dd655e" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/59580a7b-7151-4f6e-8b89-fe7c8ba23cd0> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/59580a7b-7151-4f6e-8b89-fe7c8ba23cd0> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a5680351521869907322_ip4" ;
     ovnk:uuid "59580a7b-7151-4f6e-8b89-fe7c8ba23cd0" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/66504827-0d97-46b1-a2e6-82aa95291116> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/66504827-0d97-46b1-a2e6-82aa95291116> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a14264114039925272560_ip4" ;
     ovnk:uuid "66504827-0d97-46b1-a2e6-82aa95291116" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/6c7ef0fe-b24a-42e3-b4c6-ce44fe8d4dd6> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/6c7ef0fe-b24a-42e3-b4c6-ce44fe8d4dd6> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a13298398610555951118_ip6" ;
     ovnk:uuid "6c7ef0fe-b24a-42e3-b4c6-ce44fe8d4dd6" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/6dd8375c-770f-4f1e-b8b0-8b6da8292416> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/6dd8375c-770f-4f1e-b8b0-8b6da8292416> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a18276493348748384152_ip6" ;
     ovnk:uuid "6dd8375c-770f-4f1e-b8b0-8b6da8292416" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/72e63146-2286-45bf-b6b0-207f295337c4> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/72e63146-2286-45bf-b6b0-207f295337c4> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a15644478071358036121_ip4" ;
     ovnk:uuid "72e63146-2286-45bf-b6b0-207f295337c4" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/7617e9d8-35dd-4065-a34f-c26cccad9d35> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/7617e9d8-35dd-4065-a34f-c26cccad9d35> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a15644478071358036121_ip6" ;
     ovnk:uuid "7617e9d8-35dd-4065-a34f-c26cccad9d35" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/763a8031-0b42-435c-8dbc-baed9751b858> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/763a8031-0b42-435c-8dbc-baed9751b858> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a18276493348748384152_ip6" ;
     ovnk:uuid "763a8031-0b42-435c-8dbc-baed9751b858" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/76e646bb-ab44-4e2b-a051-cf0a8374ce7f> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/76e646bb-ab44-4e2b-a051-cf0a8374ce7f> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a8747502060113802905_ip4" ;
     ovnk:uuid "76e646bb-ab44-4e2b-a051-cf0a8374ce7f" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/7a445049-f0af-4402-a62e-96bbf8785bc7> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/7a445049-f0af-4402-a62e-96bbf8785bc7> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a14264114039925272560_ip4" ;
     ovnk:uuid "7a445049-f0af-4402-a62e-96bbf8785bc7" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/83a20952-ef27-43df-9024-681f3a548b77> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/83a20952-ef27-43df-9024-681f3a548b77> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a13298398610555951118_ip6" ;
     ovnk:uuid "83a20952-ef27-43df-9024-681f3a548b77" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/83a4e3c0-f278-4b8b-aadf-6a4982c5fa2a> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/83a4e3c0-f278-4b8b-aadf-6a4982c5fa2a> a ovnk:SBAddressSet ;
     ovnk:address "10.244.2.3",
         "10.244.2.4" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a7532440305922190058_ip4" ;
     ovnk:uuid "83a4e3c0-f278-4b8b-aadf-6a4982c5fa2a" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/862fa056-d2dd-472d-beb5-ed9f172ae270> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/862fa056-d2dd-472d-beb5-ed9f172ae270> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a17979049461384756782_ip6" ;
     ovnk:uuid "862fa056-d2dd-472d-beb5-ed9f172ae270" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/8659e5a5-5788-4e39-a8d0-6185fd72f88f> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/8659e5a5-5788-4e39-a8d0-6185fd72f88f> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a7532440305922190058_ip6" ;
     ovnk:uuid "8659e5a5-5788-4e39-a8d0-6185fd72f88f" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/88463329-8f0d-4609-af85-7f07d733f209> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/88463329-8f0d-4609-af85-7f07d733f209> a ovnk:SBAddressSet ;
     ovnk:address "76:9c:fd:95:af:a6",
         "9a:d8:2f:47:04:16" ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "svc_monitor_mac" ;
     ovnk:uuid "88463329-8f0d-4609-af85-7f07d733f209" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/8dde58b4-814d-4338-a15c-76c1307aed98> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/8dde58b4-814d-4338-a15c-76c1307aed98> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a13298398610555951118_ip6" ;
     ovnk:uuid "8dde58b4-814d-4338-a15c-76c1307aed98" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/8ec5a257-47cc-4368-9025-557b433a6186> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/8ec5a257-47cc-4368-9025-557b433a6186> a ovnk:SBAddressSet ;
     ovnk:address "2a:b7:bf:2e:c6:db",
         "7e:d0:d0:66:73:ac" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "svc_monitor_mac" ;
     ovnk:uuid "8ec5a257-47cc-4368-9025-557b433a6186" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/94511da3-b3ff-42f0-b893-e71fc5800b45> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/94511da3-b3ff-42f0-b893-e71fc5800b45> a ovnk:SBAddressSet ;
     ovnk:address "10.244.0.2" ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a13298398610555951118_ip4" ;
     ovnk:uuid "94511da3-b3ff-42f0-b893-e71fc5800b45" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/9ac8f647-c2e8-4605-b894-041a3ceeb7ae> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/9ac8f647-c2e8-4605-b894-041a3ceeb7ae> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a7998294412684529464_ip6" ;
     ovnk:uuid "9ac8f647-c2e8-4605-b894-041a3ceeb7ae" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/a0a68822-b288-49c9-be0e-69e516dcec36> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/a0a68822-b288-49c9-be0e-69e516dcec36> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a5680351521869907322_ip6" ;
     ovnk:uuid "a0a68822-b288-49c9-be0e-69e516dcec36" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/a10a365b-91bb-49d8-b683-1b9af2811fe4> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/a10a365b-91bb-49d8-b683-1b9af2811fe4> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a18276493348748384152_ip4" ;
     ovnk:uuid "a10a365b-91bb-49d8-b683-1b9af2811fe4" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/a4d750ae-b4ae-4351-8625-4c33698209a2> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/a4d750ae-b4ae-4351-8625-4c33698209a2> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a7998294412684529464_ip6" ;
     ovnk:uuid "a4d750ae-b4ae-4351-8625-4c33698209a2" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/ac4e37d2-2e27-47c2-9a1c-49edc4936e16> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/ac4e37d2-2e27-47c2-9a1c-49edc4936e16> a ovnk:SBAddressSet ;
     ovnk:address "10.89.1.44",
         "10.89.1.45",
         "10.89.1.46",
@@ -1632,12 +1632,12 @@
     ovnk:name "a1042611113178530741" ;
     ovnk:uuid "ac4e37d2-2e27-47c2-9a1c-49edc4936e16" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/adf83547-c1cc-466b-8e6b-4d32731f4533> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/adf83547-c1cc-466b-8e6b-4d32731f4533> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a15644478071358036121_ip4" ;
     ovnk:uuid "adf83547-c1cc-466b-8e6b-4d32731f4533" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/b3390452-37cd-4cab-8704-44a65d106424> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/b3390452-37cd-4cab-8704-44a65d106424> a ovnk:SBAddressSet ;
     ovnk:address "10.89.1.44",
         "10.89.1.45",
         "10.89.1.46",
@@ -1648,102 +1648,102 @@
     ovnk:name "a1042611113178530741" ;
     ovnk:uuid "b3390452-37cd-4cab-8704-44a65d106424" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/b7391935-16c9-4f05-b7a5-1c56ebedb353> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/b7391935-16c9-4f05-b7a5-1c56ebedb353> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a5680351521869907322_ip6" ;
     ovnk:uuid "b7391935-16c9-4f05-b7a5-1c56ebedb353" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/ba9e8889-bac7-4def-9924-4be83dcd73ef> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/ba9e8889-bac7-4def-9924-4be83dcd73ef> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a17979049461384756782_ip6" ;
     ovnk:uuid "ba9e8889-bac7-4def-9924-4be83dcd73ef" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/bceab14b-60fb-4fc2-958f-176fd082efa9> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/bceab14b-60fb-4fc2-958f-176fd082efa9> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a8747502060113802905_ip4" ;
     ovnk:uuid "bceab14b-60fb-4fc2-958f-176fd082efa9" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/bebace41-e2ef-424f-aea1-58c8863dafd5> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/bebace41-e2ef-424f-aea1-58c8863dafd5> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a13607449821398607916" ;
     ovnk:uuid "bebace41-e2ef-424f-aea1-58c8863dafd5" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/c24b9afa-14eb-4ae1-90a4-adc75389629c> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/c24b9afa-14eb-4ae1-90a4-adc75389629c> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a4743249366342378346_ip4" ;
     ovnk:uuid "c24b9afa-14eb-4ae1-90a4-adc75389629c" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/c2585302-bf32-46cd-af26-efbe3d98b7d7> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/c2585302-bf32-46cd-af26-efbe3d98b7d7> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a15644478071358036121_ip6" ;
     ovnk:uuid "c2585302-bf32-46cd-af26-efbe3d98b7d7" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/c679e54d-6ba4-48c5-95ca-f87206815227> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/c679e54d-6ba4-48c5-95ca-f87206815227> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a17979049461384756782_ip4" ;
     ovnk:uuid "c679e54d-6ba4-48c5-95ca-f87206815227" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/c7265ce3-58d0-4436-ba39-5839ab5cb283> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/c7265ce3-58d0-4436-ba39-5839ab5cb283> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a4743249366342378346_ip4" ;
     ovnk:uuid "c7265ce3-58d0-4436-ba39-5839ab5cb283" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/c76f4ad8-ec71-4324-8292-f1b2505aec82> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/c76f4ad8-ec71-4324-8292-f1b2505aec82> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a7998294412684529464_ip4" ;
     ovnk:uuid "c76f4ad8-ec71-4324-8292-f1b2505aec82" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/cc45c358-e1d7-402b-a036-1df1112d70cc> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/cc45c358-e1d7-402b-a036-1df1112d70cc> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a15644478071358036121_ip6" ;
     ovnk:uuid "cc45c358-e1d7-402b-a036-1df1112d70cc" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/cdc8a8bb-a37a-4947-8015-4ca2c4407df0> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/cdc8a8bb-a37a-4947-8015-4ca2c4407df0> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a14264114039925272560_ip6" ;
     ovnk:uuid "cdc8a8bb-a37a-4947-8015-4ca2c4407df0" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/cf8b9811-1575-4047-b04c-f83b9b9a441d> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/cf8b9811-1575-4047-b04c-f83b9b9a441d> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a7998294412684529464_ip4" ;
     ovnk:uuid "cf8b9811-1575-4047-b04c-f83b9b9a441d" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/d2faef23-f49a-4763-b4cc-47e1ce3ce996> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/d2faef23-f49a-4763-b4cc-47e1ce3ce996> a ovnk:SBAddressSet ;
     ovnk:address "10.96.0.1",
         "10.96.0.10" ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a3613486944346402462" ;
     ovnk:uuid "d2faef23-f49a-4763-b4cc-47e1ce3ce996" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/d474006b-5640-4562-97e6-3c07a0e12a86> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/d474006b-5640-4562-97e6-3c07a0e12a86> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a14264114039925272560_ip4" ;
     ovnk:uuid "d474006b-5640-4562-97e6-3c07a0e12a86" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/d4def565-8d25-4478-b895-483ad3070d68> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/d4def565-8d25-4478-b895-483ad3070d68> a ovnk:SBAddressSet ;
     ovnk:address "10.244.0.3" ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a5680351521869907322_ip4" ;
     ovnk:uuid "d4def565-8d25-4478-b895-483ad3070d68" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/d6986dcd-7c50-4065-b216-baea5806d086> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/d6986dcd-7c50-4065-b216-baea5806d086> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a4743249366342378346_ip4" ;
     ovnk:uuid "d6986dcd-7c50-4065-b216-baea5806d086" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/d89d0d75-795a-4fa2-b017-c19a571866a0> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/d89d0d75-795a-4fa2-b017-c19a571866a0> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a8519615025667110816" ;
     ovnk:uuid "d89d0d75-795a-4fa2-b017-c19a571866a0" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/d939e0ec-6b72-41ad-88f1-5006c9da1a41> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/d939e0ec-6b72-41ad-88f1-5006c9da1a41> a ovnk:SBAddressSet ;
     ovnk:address "10.96.0.1",
         "10.96.0.10" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a3613486944346402462" ;
     ovnk:uuid "d939e0ec-6b72-41ad-88f1-5006c9da1a41" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/d9778bca-a101-48db-828a-d82dc4f42ade> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/d9778bca-a101-48db-828a-d82dc4f42ade> a ovnk:SBAddressSet ;
     ovnk:address "10.89.1.44",
         "10.89.1.45",
         "10.89.1.46",
@@ -1754,62 +1754,62 @@
     ovnk:name "a1042611113178530741" ;
     ovnk:uuid "d9778bca-a101-48db-828a-d82dc4f42ade" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/dbf99c2e-1643-470e-bb66-5189c0491af7> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/dbf99c2e-1643-470e-bb66-5189c0491af7> a ovnk:SBAddressSet ;
     ovnk:address "10.244.1.3" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a5680351521869907322_ip4" ;
     ovnk:uuid "dbf99c2e-1643-470e-bb66-5189c0491af7" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/dc1e17e8-0162-464f-b65c-4888c2d07c75> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/dc1e17e8-0162-464f-b65c-4888c2d07c75> a ovnk:SBAddressSet ;
     ovnk:address "10.244.1.2" ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a13298398610555951118_ip4" ;
     ovnk:uuid "dc1e17e8-0162-464f-b65c-4888c2d07c75" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/de437ec7-61de-474c-a342-6f69368edc35> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/de437ec7-61de-474c-a342-6f69368edc35> a ovnk:SBAddressSet ;
     ovnk:address "02:fe:88:59:85:59",
         "e6:c5:cd:66:1e:31" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "svc_monitor_mac" ;
     ovnk:uuid "de437ec7-61de-474c-a342-6f69368edc35" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/def951fa-8056-4d4f-b8f3-57ea42102df8> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/def951fa-8056-4d4f-b8f3-57ea42102df8> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a17979049461384756782_ip4" ;
     ovnk:uuid "def951fa-8056-4d4f-b8f3-57ea42102df8" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/e1dc1ae9-b18a-4e3d-8424-72b6b4cd8cbf> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/e1dc1ae9-b18a-4e3d-8424-72b6b4cd8cbf> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a8747502060113802905_ip6" ;
     ovnk:uuid "e1dc1ae9-b18a-4e3d-8424-72b6b4cd8cbf" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/e4d00748-7ad4-483e-8c4b-a150f05722f5> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/e4d00748-7ad4-483e-8c4b-a150f05722f5> a ovnk:SBAddressSet ;
     ovnk:address "10.244.2.5" ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:name "a18276493348748384152_ip4" ;
     ovnk:uuid "e4d00748-7ad4-483e-8c4b-a150f05722f5" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/e571c521-9efd-49d1-8fb7-e8d446e8270e> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/e571c521-9efd-49d1-8fb7-e8d446e8270e> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a8747502060113802905_ip6" ;
     ovnk:uuid "e571c521-9efd-49d1-8fb7-e8d446e8270e" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/e93d6a2c-52ef-4967-abc1-855a79ac92d7> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/e93d6a2c-52ef-4967-abc1-855a79ac92d7> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a7998294412684529464_ip6" ;
     ovnk:uuid "e93d6a2c-52ef-4967-abc1-855a79ac92d7" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/ee401d90-ea8b-4976-8bb1-0daa72c88ce5> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/ee401d90-ea8b-4976-8bb1-0daa72c88ce5> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:name "a4743249366342378346_ip6" ;
     ovnk:uuid "ee401d90-ea8b-4976-8bb1-0daa72c88ce5" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/f7cb6fcc-dcff-48b4-a7fa-cfde99f47e71> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/f7cb6fcc-dcff-48b4-a7fa-cfde99f47e71> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a8519615025667110816" ;
     ovnk:uuid "f7cb6fcc-dcff-48b4-a7fa-cfde99f47e71" .
 
-<http://ovn-kubernetes.io/runtime/ovn/addressset/fbabadc3-d963-424e-9c55-c2b62b069370> a ovnk:AddressSet ;
+<http://ovn-kubernetes.io/runtime/ovn/addressset/fbabadc3-d963-424e-9c55-c2b62b069370> a ovnk:SBAddressSet ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "a7998294412684529464_ip4" ;
     ovnk:uuid "fbabadc3-d963-424e-9c55-c2b62b069370" .
@@ -19254,44 +19254,44 @@
     ovnk:tunnelKey 2 ;
     ovnk:uuid "d57fe411-4f24-49a6-9977-d9c7d83c8437" .
 
-<http://ovn-kubernetes.io/runtime/ovn/portgroup/016b9caa-0360-41ff-98d8-86cdda220a7d> a ovnk:PortGroup ;
+<http://ovn-kubernetes.io/runtime/ovn/portgroup/016b9caa-0360-41ff-98d8-86cdda220a7d> a ovnk:SBPortGroup ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:includesPort "k8s-ovn-worker" ;
     ovnk:name "3_a13298398610555951118" ;
     ovnk:uuid "016b9caa-0360-41ff-98d8-86cdda220a7d" .
 
-<http://ovn-kubernetes.io/runtime/ovn/portgroup/1e0e86d8-c2d7-4449-977e-55ef6db75540> a ovnk:PortGroup ;
+<http://ovn-kubernetes.io/runtime/ovn/portgroup/1e0e86d8-c2d7-4449-977e-55ef6db75540> a ovnk:SBPortGroup ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:includesPort "default_test-pod-worker1" ;
     ovnk:name "3_a5680351521869907322" ;
     ovnk:uuid "1e0e86d8-c2d7-4449-977e-55ef6db75540" .
 
-<http://ovn-kubernetes.io/runtime/ovn/portgroup/3c0b890a-92b1-41b3-9be0-e1f2c4a77644> a ovnk:PortGroup ;
+<http://ovn-kubernetes.io/runtime/ovn/portgroup/3c0b890a-92b1-41b3-9be0-e1f2c4a77644> a ovnk:SBPortGroup ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:includesPort "k8s-ovn-worker2" ;
     ovnk:name "3_a13298398610555951118" ;
     ovnk:uuid "3c0b890a-92b1-41b3-9be0-e1f2c4a77644" .
 
-<http://ovn-kubernetes.io/runtime/ovn/portgroup/6bfb8564-1a50-4954-a458-a1cee1a5eb89> a ovnk:PortGroup ;
+<http://ovn-kubernetes.io/runtime/ovn/portgroup/6bfb8564-1a50-4954-a458-a1cee1a5eb89> a ovnk:SBPortGroup ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:includesPort "local-path-storage_local-path-provisioner-67b8995b4b-h7dcq" ;
     ovnk:name "3_a18276493348748384152" ;
     ovnk:uuid "6bfb8564-1a50-4954-a458-a1cee1a5eb89" .
 
-<http://ovn-kubernetes.io/runtime/ovn/portgroup/a557d746-83b7-4f1b-ac11-14c54d2f71b7> a ovnk:PortGroup ;
+<http://ovn-kubernetes.io/runtime/ovn/portgroup/a557d746-83b7-4f1b-ac11-14c54d2f71b7> a ovnk:SBPortGroup ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:includesPort "k8s-ovn-control-plane" ;
     ovnk:name "3_a13298398610555951118" ;
     ovnk:uuid "a557d746-83b7-4f1b-ac11-14c54d2f71b7" .
 
-<http://ovn-kubernetes.io/runtime/ovn/portgroup/b0da378d-7df7-451c-8089-802166bbe08e> a ovnk:PortGroup ;
+<http://ovn-kubernetes.io/runtime/ovn/portgroup/b0da378d-7df7-451c-8089-802166bbe08e> a ovnk:SBPortGroup ;
     ovnk:discoveredOnNode "ovn-control-plane" ;
     ovnk:includesPort "kube-system_coredns-7d764666f9-96x7j",
         "kube-system_coredns-7d764666f9-kp8hr" ;
     ovnk:name "3_a7532440305922190058" ;
     ovnk:uuid "b0da378d-7df7-451c-8089-802166bbe08e" .
 
-<http://ovn-kubernetes.io/runtime/ovn/portgroup/bfd1972c-52c9-4e86-a6ab-3d6228fe751b> a ovnk:PortGroup ;
+<http://ovn-kubernetes.io/runtime/ovn/portgroup/bfd1972c-52c9-4e86-a6ab-3d6228fe751b> a ovnk:SBPortGroup ;
     ovnk:discoveredOnNode "ovn-worker2" ;
     ovnk:includesPort "default_test-pod-worker2" ;
     ovnk:name "3_a5680351521869907322" ;
@@ -19549,16 +19549,16 @@
     ovnk:hasLabel "app=traffic-test",
         "node=worker1" ;
     ovnk:hostIP "172.18.0.36" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/default> ;
+    ovnk:managedBy ctrl:default-network-controller ;
     ovnk:mappedTo <http://ovn-kubernetes.io/runtime#ovn/lsp/483a9b86-dbf7-4a05-9d59-fa1df12226bd> ;
     ovnk:name "test-pod-worker1" ;
     ovnk:namespace "default" ;
     ovnk:phase "Running" ;
     ovnk:podIP "10.244.0.3" ;
     ovnk:runningOnChassis <http://ovn-kubernetes.io/runtime/ovn/chassis/15beeab7-cec6-4f58-820e-8ea6506d7157> ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
-    runtime:managedBy <http://ovn-kubernetes.io/ontology#controller/pod-zone> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> .
 
 <http://ovn-kubernetes.io/runtime#pod/default/test-pod-worker2> a ovnk:Pod ;
     rdfs:label "default/test-pod-worker2" ;
@@ -19566,16 +19566,16 @@
     ovnk:hasLabel "app=traffic-test",
         "node=worker2" ;
     ovnk:hostIP "172.18.0.35" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/default> ;
+    ovnk:managedBy ctrl:default-network-controller ;
     ovnk:mappedTo <http://ovn-kubernetes.io/runtime#ovn/lsp/339efc03-bf51-4a56-84a4-e3c539d0b097> ;
     ovnk:name "test-pod-worker2" ;
     ovnk:namespace "default" ;
     ovnk:phase "Running" ;
     ovnk:podIP "10.244.1.3" ;
     ovnk:runningOnChassis <http://ovn-kubernetes.io/runtime/ovn/chassis/f1e3b4b4-d947-41d0-9c99-a26d409be782> ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
-    runtime:managedBy <http://ovn-kubernetes.io/ontology#controller/pod-zone> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/coredns-7d764666f9-96x7j> a ovnk:Pod ;
     rdfs:label "kube-system/coredns-7d764666f9-96x7j" ;
@@ -19583,16 +19583,16 @@
     ovnk:hasLabel "k8s-app=kube-dns",
         "pod-template-hash=7d764666f9" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
+    ovnk:managedBy ctrl:default-network-controller ;
     ovnk:mappedTo <http://ovn-kubernetes.io/runtime#ovn/lsp/4beccee3-2015-4fed-afef-fed6fcf6fcfc> ;
     ovnk:name "coredns-7d764666f9-96x7j" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "10.244.2.3" ;
     ovnk:runningOnChassis <http://ovn-kubernetes.io/runtime/ovn/chassis/e6978e5b-f791-47bd-bc31-3950a3d71f6e> ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
-    runtime:managedBy <http://ovn-kubernetes.io/ontology#controller/pod-zone> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/coredns-7d764666f9-kp8hr> a ovnk:Pod ;
     rdfs:label "kube-system/coredns-7d764666f9-kp8hr" ;
@@ -19600,16 +19600,16 @@
     ovnk:hasLabel "k8s-app=kube-dns",
         "pod-template-hash=7d764666f9" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
+    ovnk:managedBy ctrl:default-network-controller ;
     ovnk:mappedTo <http://ovn-kubernetes.io/runtime#ovn/lsp/bdb9f528-4a25-4406-9764-f6cff190789c> ;
     ovnk:name "coredns-7d764666f9-kp8hr" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "10.244.2.4" ;
     ovnk:runningOnChassis <http://ovn-kubernetes.io/runtime/ovn/chassis/e6978e5b-f791-47bd-bc31-3950a3d71f6e> ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
-    runtime:managedBy <http://ovn-kubernetes.io/ontology#controller/pod-zone> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/local-path-storage/local-path-provisioner-67b8995b4b-h7dcq> a ovnk:Pod ;
     rdfs:label "local-path-storage/local-path-provisioner-67b8995b4b-h7dcq" ;
@@ -19617,16 +19617,16 @@
     ovnk:hasLabel "app=local-path-provisioner",
         "pod-template-hash=67b8995b4b" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/local-path-storage> ;
+    ovnk:managedBy ctrl:default-network-controller ;
     ovnk:mappedTo <http://ovn-kubernetes.io/runtime#ovn/lsp/cd48eb02-0567-46ea-a917-8aee9bbe8d03> ;
     ovnk:name "local-path-provisioner-67b8995b4b-h7dcq" ;
     ovnk:namespace "local-path-storage" ;
     ovnk:phase "Running" ;
     ovnk:podIP "10.244.2.5" ;
     ovnk:runningOnChassis <http://ovn-kubernetes.io/runtime/ovn/chassis/e6978e5b-f791-47bd-bc31-3950a3d71f6e> ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
-    runtime:managedBy <http://ovn-kubernetes.io/ontology#controller/pod-zone> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime/ovn/portbinding/05a51370-0f08-4944-b8bf-b1cb5f5c2e57> a ovnk:PortBinding ;
     ovnk:bindsLogicalPort "rtots-ovn-worker" ;
@@ -19921,10 +19921,6 @@
     ovnk:portType "l3gateway" ;
     ovnk:tunnelKey 1 ;
     ovnk:uuid "dcfd895f-0b38-4bd6-b174-8ff901b2c569" .
-
-<http://ovn-kubernetes.io/ontology#controller/udn-enabled-services-zone> a ovnk:Controller ;
-    rdfs:label "Controller: udn-enabled-services-zone" ;
-    ovnk:name "udn-enabled-services-zone" .
 
 <http://ovn-kubernetes.io/runtime#ovn/lr/2ff1da93-2688-4894-adc5-23d3853703c8> a ovnk:LogicalRouter ;
     ovnk:discoveredOnNode "ovn-worker2" ;
@@ -20338,10 +20334,6 @@
     ovnk:tunnelKey 2 ;
     ovnk:uuid "c42f5807-e733-4479-97d6-5e24bc47f82d" .
 
-<http://ovn-kubernetes.io/ontology#controller/pod-zone> a ovnk:Controller ;
-    rdfs:label "Controller: pod-zone" ;
-    ovnk:name "pod-zone" .
-
 <http://ovn-kubernetes.io/runtime#ovn/ls/1be3dd2d-929c-4602-9799-b5385ab510e1> a ovnk:LogicalSwitch ;
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:name "transit_switch" ;
@@ -20453,10 +20445,6 @@
     ovnk:name "ovn-kubernetes" ;
     ovnk:phase "Active" .
 
-<http://ovn-kubernetes.io/ontology#controller/service-zone> a ovnk:Controller ;
-    rdfs:label "Controller: service-zone" ;
-    ovnk:name "service-zone" .
-
 <http://ovn-kubernetes.io/runtime/ovn/chassis/15beeab7-cec6-4f58-820e-8ea6506d7157> a ovnk:Chassis ;
     ovnk:chassisName "764202fe-d816-493f-968c-6cb2b34eb25d" ;
     ovnk:discoveredOnNode "ovn-worker" ;
@@ -20496,10 +20484,6 @@
     ovnk:hostname "ovn-control-plane" ;
     ovnk:uuid "e6978e5b-f791-47bd-bc31-3950a3d71f6e" .
 
-<http://ovn-kubernetes.io/ontology#controller/default-network-controller> a ovnk:Controller ;
-    rdfs:label "Controller: default-network-controller" ;
-    ovnk:name "default-network-controller" .
-
 <http://ovn-kubernetes.io/runtime/ovn/datapath/d2fdcdc6-73b1-4a78-ba5a-a8547104fb88> a ovnk:DatapathBinding ;
     ovnk:datapathOf <http://ovn-kubernetes.io/runtime/ovn/ls/e38ba305-9afd-4315-84fd-5b9814ac67de> ;
     ovnk:datapathType "logical-switch" ;
@@ -20521,10 +20505,6 @@
     ovnk:tunnelKey 5 ;
     ovnk:uuid "f36116dd-d4c5-439b-9e8f-67b025f9466c" .
 
-<http://ovn-kubernetes.io/ontology#controller/network-policy-zone> a ovnk:Controller ;
-    rdfs:label "Controller: network-policy-zone" ;
-    ovnk:name "network-policy-zone" .
-
 <http://ovn-kubernetes.io/runtime/ovn/datapath/4f4b4b84-f3e0-492b-a3d2-ec129f9630f2> a ovnk:DatapathBinding ;
     ovnk:datapathOf <http://ovn-kubernetes.io/runtime/ovn/ls/0d997927-f610-48bf-8958-ec3194339f98> ;
     ovnk:datapathType "logical-switch" ;
@@ -20545,10 +20525,6 @@
     ovnk:discoveredOnNode "ovn-worker" ;
     ovnk:tunnelKey 2 ;
     ovnk:uuid "d10afcae-5960-4949-90a8-74ac1299a10d" .
-
-<http://ovn-kubernetes.io/ontology#controller/default-network-cluster> a ovnk:Controller ;
-    rdfs:label "Controller: default-network-cluster" ;
-    ovnk:name "default-network-cluster" .
 
 <http://ovn-kubernetes.io/runtime/ovn/datapath/2673a136-26a7-4880-b3bb-c29550579c42> a ovnk:DatapathBinding ;
     ovnk:datapathOf <http://ovn-kubernetes.io/runtime/ovn/ls/2b006460-9264-4071-82cb-6edae051bb5c> ;

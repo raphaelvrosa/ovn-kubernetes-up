@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: UserDefinedNetworks without a NetworkAttachmentDefinition
+# ABOUT: of the same name and namespace.
 """
 UDN Must Have NAD Validation
 =============================

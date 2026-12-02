@@ -1,6 +1,6 @@
+@prefix ctrl: <http://ovn-kubernetes.io/ontology/controller#> .
 @prefix ovnk: <http://ovn-kubernetes.io/ontology#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix runtime: <http://ovn-kubernetes.io/runtime#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 
 <http://ovn-kubernetes.io/runtime#extraction/k8s> a ovnk:Extraction ;
@@ -51,14 +51,14 @@
     ovnk:hasLabel "app=traffic-test",
         "node=worker1" ;
     ovnk:hostIP "172.18.0.36" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/default> ;
+    ovnk:managedBy ctrl:default-network-controller ;
     ovnk:name "test-pod-worker1" ;
     ovnk:namespace "default" ;
     ovnk:phase "Running" ;
     ovnk:podIP "10.244.0.3" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
-    runtime:managedBy <http://ovn-kubernetes.io/ontology#controller/pod-zone> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> .
 
 <http://ovn-kubernetes.io/runtime#pod/default/test-pod-worker2> a ovnk:Pod ;
     rdfs:label "default/test-pod-worker2" ;
@@ -66,14 +66,14 @@
     ovnk:hasLabel "app=traffic-test",
         "node=worker2" ;
     ovnk:hostIP "172.18.0.35" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/default> ;
+    ovnk:managedBy ctrl:default-network-controller ;
     ovnk:name "test-pod-worker2" ;
     ovnk:namespace "default" ;
     ovnk:phase "Running" ;
     ovnk:podIP "10.244.1.3" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
-    runtime:managedBy <http://ovn-kubernetes.io/ontology#controller/pod-zone> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/coredns-7d764666f9-96x7j> a ovnk:Pod ;
     rdfs:label "kube-system/coredns-7d764666f9-96x7j" ;
@@ -81,14 +81,14 @@
     ovnk:hasLabel "k8s-app=kube-dns",
         "pod-template-hash=7d764666f9" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
+    ovnk:managedBy ctrl:default-network-controller ;
     ovnk:name "coredns-7d764666f9-96x7j" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "10.244.2.3" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
-    runtime:managedBy <http://ovn-kubernetes.io/ontology#controller/pod-zone> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/coredns-7d764666f9-kp8hr> a ovnk:Pod ;
     rdfs:label "kube-system/coredns-7d764666f9-kp8hr" ;
@@ -96,53 +96,53 @@
     ovnk:hasLabel "k8s-app=kube-dns",
         "pod-template-hash=7d764666f9" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
+    ovnk:managedBy ctrl:default-network-controller ;
     ovnk:name "coredns-7d764666f9-kp8hr" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "10.244.2.4" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
-    runtime:managedBy <http://ovn-kubernetes.io/ontology#controller/pod-zone> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/etcd-ovn-control-plane> a ovnk:Pod ;
     rdfs:label "kube-system/etcd-ovn-control-plane" ;
     ovnk:hasLabel "component=etcd",
         "tier=control-plane" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
     ovnk:name "etcd-ovn-control-plane" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/kube-apiserver-ovn-control-plane> a ovnk:Pod ;
     rdfs:label "kube-system/kube-apiserver-ovn-control-plane" ;
     ovnk:hasLabel "component=kube-apiserver",
         "tier=control-plane" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
     ovnk:name "kube-apiserver-ovn-control-plane" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/kube-controller-manager-ovn-control-plane> a ovnk:Pod ;
     rdfs:label "kube-system/kube-controller-manager-ovn-control-plane" ;
     ovnk:hasLabel "component=kube-controller-manager",
         "tier=control-plane" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
     ovnk:name "kube-controller-manager-ovn-control-plane" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/kube-multus-ds-74k2r> a ovnk:Pod ;
     rdfs:label "kube-system/kube-multus-ds-74k2r" ;
@@ -152,13 +152,13 @@
         "pod-template-generation=1",
         "tier=node" ;
     ovnk:hostIP "172.18.0.35" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
     ovnk:name "kube-multus-ds-74k2r" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.35" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/kube-multus-ds-8jvwq> a ovnk:Pod ;
     rdfs:label "kube-system/kube-multus-ds-8jvwq" ;
@@ -168,13 +168,13 @@
         "pod-template-generation=1",
         "tier=node" ;
     ovnk:hostIP "172.18.0.36" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
     ovnk:name "kube-multus-ds-8jvwq" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.36" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/kube-multus-ds-clpmw> a ovnk:Pod ;
     rdfs:label "kube-system/kube-multus-ds-clpmw" ;
@@ -184,26 +184,26 @@
         "pod-template-generation=1",
         "tier=node" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
     ovnk:name "kube-multus-ds-clpmw" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/kube-system/kube-scheduler-ovn-control-plane> a ovnk:Pod ;
     rdfs:label "kube-system/kube-scheduler-ovn-control-plane" ;
     ovnk:hasLabel "component=kube-scheduler",
         "tier=control-plane" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/kube-system> ;
     ovnk:name "kube-scheduler-ovn-control-plane" ;
     ovnk:namespace "kube-system" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/local-path-storage/local-path-provisioner-67b8995b4b-h7dcq> a ovnk:Pod ;
     rdfs:label "local-path-storage/local-path-provisioner-67b8995b4b-h7dcq" ;
@@ -211,14 +211,14 @@
     ovnk:hasLabel "app=local-path-provisioner",
         "pod-template-hash=67b8995b4b" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/local-path-storage> ;
+    ovnk:managedBy ctrl:default-network-controller ;
     ovnk:name "local-path-provisioner-67b8995b4b-h7dcq" ;
     ovnk:namespace "local-path-storage" ;
     ovnk:phase "Running" ;
     ovnk:podIP "10.244.2.5" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
-    runtime:managedBy <http://ovn-kubernetes.io/ontology#controller/pod-zone> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovnkube-control-plane-d7bc95d8f-qfpwz> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovnkube-control-plane-d7bc95d8f-qfpwz" ;
@@ -228,13 +228,13 @@
         "pod-template-hash=d7bc95d8f",
         "type=infra" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovnkube-control-plane-d7bc95d8f-qfpwz" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovnkube-identity-cmswk> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovnkube-identity-cmswk" ;
@@ -246,13 +246,13 @@
         "pod-template-generation=1",
         "type=infra" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovnkube-identity-cmswk" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovnkube-node-7dvc4> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovnkube-node-7dvc4" ;
@@ -265,13 +265,13 @@
         "pod-template-generation=1",
         "type=infra" ;
     ovnk:hostIP "172.18.0.36" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovnkube-node-7dvc4" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.36" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovnkube-node-k6p2d> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovnkube-node-k6p2d" ;
@@ -284,13 +284,13 @@
         "pod-template-generation=1",
         "type=infra" ;
     ovnk:hostIP "172.18.0.35" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovnkube-node-k6p2d" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.35" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovnkube-node-s9kzz> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovnkube-node-s9kzz" ;
@@ -303,13 +303,13 @@
         "pod-template-generation=1",
         "type=infra" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovnkube-node-s9kzz" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovs-node-dcsbp> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovs-node-dcsbp" ;
@@ -321,13 +321,13 @@
         "pod-template-generation=1",
         "type=infra" ;
     ovnk:hostIP "172.18.0.37" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovs-node-dcsbp" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.37" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-control-plane> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovs-node-pntnd> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovs-node-pntnd" ;
@@ -339,13 +339,13 @@
         "pod-template-generation=1",
         "type=infra" ;
     ovnk:hostIP "172.18.0.36" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovs-node-pntnd" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.36" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker> .
 
 <http://ovn-kubernetes.io/runtime#pod/ovn-kubernetes/ovs-node-qtrrf> a ovnk:Pod ;
     rdfs:label "ovn-kubernetes/ovs-node-qtrrf" ;
@@ -357,13 +357,13 @@
         "pod-template-generation=1",
         "type=infra" ;
     ovnk:hostIP "172.18.0.35" ;
+    ovnk:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> ;
     ovnk:inNamespace <http://ovn-kubernetes.io/runtime#namespace/ovn-kubernetes> ;
     ovnk:name "ovs-node-qtrrf" ;
     ovnk:namespace "ovn-kubernetes" ;
     ovnk:phase "Running" ;
     ovnk:podIP "172.18.0.35" ;
-    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> ;
-    runtime:implementsTrafficFlow <http://ovn-kubernetes.io/ontology/flow#pod-creation> .
+    ovnk:scheduledOn <http://ovn-kubernetes.io/runtime#node/ovn-worker2> .
 
 <http://ovn-kubernetes.io/runtime#service/default/kubernetes> a ovnk:Service ;
     rdfs:label "default/kubernetes" ;

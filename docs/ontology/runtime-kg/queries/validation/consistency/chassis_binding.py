@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: Port_Bindings that reference a chassis UUID with no Chassis row
+# ABOUT: in the Southbound DB.
 """
 Chassis Binding Validation
 ==========================
@@ -37,7 +39,7 @@ class ChassisBindingValidation(ConsistencyValidation):
         MATCH (pb:PortBinding)
         WHERE pb.chassis IS NOT NULL
           AND pb.chassis <> ''
-          AND NOT EXISTS((pb)-[:ON_CHASSIS]->(:Chassis {name: pb.chassis}))
+          AND NOT EXISTS((pb)-[:ON_CHASSIS]->(:Chassis {uuid: pb.chassis}))
         RETURN pb.uuid AS pb_uuid,
                pb.logical_port AS logical_port,
                pb.chassis AS missing_chassis,

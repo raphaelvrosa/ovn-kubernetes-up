@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Reference only: links the live-cluster RDF graphs (K8s, NBDB, SBDB) into one graph
+# ABOUT: (Pod to LSP, LSP to Port_Binding, ...) and adds stub controller nodes.
 """
 Runtime Knowledge Graph Linker
 ================================
@@ -20,7 +22,6 @@ from rdflib.namespace import RDF, RDFS
 
 # Define namespaces
 OVNK = Namespace("http://ovn-kubernetes.io/ontology#")
-RUNTIME = Namespace("http://ovn-kubernetes.io/runtime#")  # Fixed: use # not /
 
 class RuntimeGraphLinker:
     """Links runtime resources across K8s, NBDB, SBDB."""
@@ -28,7 +29,6 @@ class RuntimeGraphLinker:
     def __init__(self):
         self.graph = Graph()
         self.graph.bind('ovnk', OVNK)
-        self.graph.bind('runtime', RUNTIME)
         self.stats = {
             'pod_to_lsp': 0,
             'lsp_to_ls': 0,
@@ -69,7 +69,6 @@ class RuntimeGraphLinker:
         # Query for pods and LSPs, match on name pattern
         query = """
         PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
-        PREFIX runtime: <http://ovn-kubernetes.io/runtime/>
 
         SELECT ?pod ?pod_name ?pod_namespace ?lsp ?lsp_name
         WHERE {
@@ -133,7 +132,6 @@ class RuntimeGraphLinker:
         # Query for LSPs and Port Bindings, match on logical_port name
         query = """
         PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
-        PREFIX runtime: <http://ovn-kubernetes.io/runtime/>
 
         SELECT ?lsp ?lsp_name ?pb ?pb_logical_port
         WHERE {

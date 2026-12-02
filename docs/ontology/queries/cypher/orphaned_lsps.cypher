@@ -1,5 +1,5 @@
-// Orphaned Logical Switch Ports (Neo4j)
-// LSPs not mapped to any pod
+// ABOUT: Orphaned Logical Switch Ports (Neo4j)
+// ABOUT: LSPs not mapped to any pod
 
 MATCH (lsp:LogicalSwitchPort)
 WHERE NOT EXISTS((lsp)<-[:MAPPED_TO]-(:Pod))

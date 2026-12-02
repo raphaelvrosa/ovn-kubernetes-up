@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
+# ABOUT: Library of parameterised Cypher queries for investigating one pod, service or policy
+# ABOUT: in the runtime graph; cluster-wide checks live in queries/validation.
 """
 Debugging Cypher Queries for OVN-Kubernetes Knowledge Graph
 ============================================================
 Library of pre-built queries for troubleshooting connectivity,
-orphaned resources, ACL issues, and more.
+ACL, NAT and policy issues.
 
 Each query is designed to help diagnose common OVN-Kubernetes issues
 by leveraging the runtime knowledge graph.
@@ -73,50 +75,6 @@ class DebugQueries:
                 'pod2_namespace': pod2_namespace,
                 'pod2_name': pod2_name
             }
-        }
-
-    @staticmethod
-    def orphaned_lsps() -> Dict[str, Any]:
-        """
-        Find LogicalSwitchPorts not mapped to any Pod.
-
-        Orphaned LSPs may indicate:
-        - Deleted pods whose LSPs weren't cleaned up
-        - OVN resource leaks
-        - Sync issues between Kubernetes and OVN
-
-        Returns:
-            Query dict with Cypher query
-        """
-        query = """
-        // Find all LogicalSwitchPorts
-        MATCH (lsp:LogicalSwitchPort)
-
-        // Check if mapped to a pod
-        WHERE NOT (lsp)<-[:MAPPED_TO]-(:Pod)
-
-        // Exclude non-pod LSPs (router ports, etc.)
-        AND lsp.type <> 'router'
-        AND lsp.type <> 'localnet'
-        AND lsp.type <> 'external'
-
-        // Get parent switch info
-        OPTIONAL MATCH (lsp)-[:ATTACHED_TO]->(ls:LogicalSwitch)
-
-        RETURN
-            lsp.uuid as lsp_uuid,
-            lsp.name as lsp_name,
-            lsp.addresses as addresses,
-            lsp.type as lsp_type,
-            ls.name as switch_name
-        ORDER BY lsp.name
-        """
-
-        return {
-            'name': 'orphaned_lsps',
-            'description': 'Find LogicalSwitchPorts not mapped to any Pod',
-            'query': query,
-            'params': {}
         }
 
     @staticmethod
@@ -450,66 +408,18 @@ class DebugQueries:
             }
         }
 
-    @staticmethod
-    def nbdb_sbdb_consistency() -> Dict[str, Any]:
-        """
-        Check consistency between NBDB and SBDB.
-
-        Verifies:
-        - Every LogicalSwitchPort has a PortBinding
-        - Every PortBinding references an existing LSP
-        - Chassis assignments are valid
-
-        Returns:
-            Query dict with Cypher query
-        """
-        query = """
-        // Find LSPs without PortBindings
-        MATCH (lsp:LogicalSwitchPort)
-        WHERE NOT (lsp)<-[:BINDS]-(:PortBinding)
-        AND lsp.type <> 'router'
-        AND lsp.type <> 'localnet'
-
-        WITH collect({lsp: lsp.name, type: lsp.type}) as lsps_without_pb
-
-        // Find PortBindings without LSPs
-        MATCH (pb:PortBinding)
-        WHERE NOT (pb)-[:BINDS]->(:LogicalSwitchPort)
-
-        WITH lsps_without_pb, collect({pb: pb.logical_port, chassis: pb.chassis}) as pbs_without_lsp
-
-        // Find PortBindings without valid Chassis
-        MATCH (pb:PortBinding)
-        WHERE pb.chassis IS NOT NULL
-        AND NOT (pb)-[:BOUND_TO]->(:Chassis)
-
-        RETURN
-            lsps_without_pb as lsps_missing_port_binding,
-            pbs_without_lsp as port_bindings_missing_lsp,
-            collect({pb: pb.logical_port, chassis: pb.chassis}) as port_bindings_missing_chassis
-        """
-
-        return {
-            'name': 'nbdb_sbdb_consistency',
-            'description': 'Check NBDB-SBDB consistency',
-            'query': query,
-            'params': {}
-        }
-
     @classmethod
     def list_queries(cls) -> List[str]:
         """List all available query names."""
         return [
             'pod_connectivity_path',
-            'orphaned_lsps',
             'missing_acls_for_pod',
             'nat_rules_for_pod',
             'service_endpoint_mapping',
             'network_policy_impact',
             'egress_ip_assignment',
             'port_group_membership',
-            'router_path_trace',
-            'nbdb_sbdb_consistency'
+            'router_path_trace'
         ]
 
     @classmethod
@@ -517,14 +427,12 @@ class DebugQueries:
         """Get description of a query."""
         descriptions = {
             'pod_connectivity_path': 'Trace network path between two pods through OVN infrastructure',
-            'orphaned_lsps': 'Find LogicalSwitchPorts not mapped to any Pod',
             'missing_acls_for_pod': 'Check if a pod has expected ACLs from NetworkPolicies',
             'nat_rules_for_pod': 'List NAT rules affecting a specific pod',
             'service_endpoint_mapping': 'Show how a Service maps to backend Pods',
             'network_policy_impact': 'Show which pods are affected by a NetworkPolicy',
             'egress_ip_assignment': 'Show EgressIP assignments for a namespace',
             'port_group_membership': 'Show which LogicalSwitchPorts are in a PortGroup',
-            'router_path_trace': 'Trace routing between two namespaces',
-            'nbdb_sbdb_consistency': 'Check consistency between NBDB and SBDB'
+            'router_path_trace': 'Trace routing between two namespaces'
         }
         return descriptions.get(query_name, 'No description available')

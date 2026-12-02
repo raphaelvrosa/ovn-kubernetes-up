@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Unit tests for the parameterised debugging queries in queries/debug_queries.py.
+# ABOUT: Checks query names, descriptions, parameters and Cypher structure.
 """
 Unit tests for debugging queries
 """
@@ -21,20 +23,18 @@ class TestDebugQueries:
         queries = DebugQueries.list_queries()
 
         assert isinstance(queries, list)
-        assert len(queries) == 10
+        assert len(queries) == 8
 
         # Check all expected queries are present
         expected = [
             'pod_connectivity_path',
-            'orphaned_lsps',
             'missing_acls_for_pod',
             'nat_rules_for_pod',
             'service_endpoint_mapping',
             'network_policy_impact',
             'egress_ip_assignment',
             'port_group_membership',
-            'router_path_trace',
-            'nbdb_sbdb_consistency'
+            'router_path_trace'
         ]
 
         for query_name in expected:
@@ -45,7 +45,7 @@ class TestDebugQueries:
         desc = DebugQueries.get_query_description('pod_connectivity_path')
         assert 'network path' in desc.lower()
 
-        desc = DebugQueries.get_query_description('orphaned_lsps')
+        desc = DebugQueries.get_query_description('port_group_membership')
         assert 'logicalswitchport' in desc.lower()
 
     def test_pod_connectivity_path(self):
@@ -78,21 +78,6 @@ class TestDebugQueries:
         assert 'LogicalSwitch' in query
         assert 'LogicalRouter' in query
         assert 'RETURN' in query
-
-    def test_orphaned_lsps(self):
-        """Test orphaned_lsps query generation."""
-        query_dict = DebugQueries.orphaned_lsps()
-
-        # Check structure
-        assert query_dict['name'] == 'orphaned_lsps'
-        assert query_dict['params'] == {}
-
-        # Check query
-        query = query_dict['query']
-        assert 'LogicalSwitchPort' in query
-        assert 'NOT' in query
-        assert 'MAPPED_TO' in query
-        assert 'Pod' in query
 
     def test_missing_acls_for_pod(self):
         """Test missing_acls_for_pod query generation."""
@@ -209,33 +194,17 @@ class TestDebugQueries:
         assert 'LogicalRouterPort' in query
         assert 'path' in query
 
-    def test_nbdb_sbdb_consistency(self):
-        """Test nbdb_sbdb_consistency query generation."""
-        query_dict = DebugQueries.nbdb_sbdb_consistency()
-
-        # Check structure
-        assert query_dict['name'] == 'nbdb_sbdb_consistency'
-        assert query_dict['params'] == {}
-
-        # Check query
-        query = query_dict['query']
-        assert 'LogicalSwitchPort' in query
-        assert 'PortBinding' in query
-        assert 'Chassis' in query
-
     def test_all_queries_have_required_fields(self):
         """Test that all queries return proper structure."""
         queries = [
             DebugQueries.pod_connectivity_path('ns1', 'pod1', 'ns2', 'pod2'),
-            DebugQueries.orphaned_lsps(),
             DebugQueries.missing_acls_for_pod('ns', 'pod'),
             DebugQueries.nat_rules_for_pod('ns', 'pod'),
             DebugQueries.service_endpoint_mapping('ns', 'svc'),
             DebugQueries.network_policy_impact('ns', 'policy'),
             DebugQueries.egress_ip_assignment('ns'),
             DebugQueries.port_group_membership('pg'),
-            DebugQueries.router_path_trace('ns1', 'ns2'),
-            DebugQueries.nbdb_sbdb_consistency()
+            DebugQueries.router_path_trace('ns1', 'ns2')
         ]
 
         for query_dict in queries:

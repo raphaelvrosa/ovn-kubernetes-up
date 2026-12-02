@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Unit tests for the must-gather parser that runs all extractors
+# ABOUT: and validates the must-gather directory layout.
 """
 Unit tests for must-gather parser
 """
@@ -166,6 +168,21 @@ class TestMustGatherParser:
         # Statements should contain Cypher keywords
         all_text = ' '.join(statements)
         assert 'CREATE' in all_text or 'MATCH' in all_text
+
+    def test_parse_all_extracts_udn(self, temp_must_gather):
+        """Test that parse_all runs the UDN extractor."""
+        udn_dir = temp_must_gather / "namespaces" / "blue" / "k8s.ovn.org"
+        udn_dir.mkdir(parents=True)
+        (udn_dir / "userdefinednetworks.yaml").write_text(
+            "kind: UserDefinedNetwork\n"
+            "metadata: {name: blue-network, namespace: blue}\n"
+            "spec: {topology: Layer2, layer2: {role: Primary, subnets: [10.20.0.0/16]}}\n"
+        )
+        parser = MustGatherParser(temp_must_gather)
+        statements = parser.parse_all()
+
+        assert parser.stats['udn']['udns'] == 1
+        assert any('UserDefinedNetwork' in s for s in statements)
 
     def test_parse_all_tracks_errors(self, temp_must_gather):
         """Test that parse_all tracks errors correctly."""

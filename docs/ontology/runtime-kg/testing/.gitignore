@@ -1,4 +1,0 @@
-# Must-gather samples are large cluster dumps and are never committed.
-# See README.md for how to collect and register them locally.
-samples/
-test-results*/

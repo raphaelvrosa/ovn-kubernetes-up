@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: load balancers whose backends match no Pod (disabled: needs a
+# ABOUT: [:BACKEND_FOR] relationship the extractors do not emit).
 """
 LoadBalancer Backend Validation
 ===============================

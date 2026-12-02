@@ -20,16 +20,18 @@
       "timeout_seconds": 10
     },
     "missing_nat_rules_validation": {
-      "enabled": true,
+      "enabled": false,
       "severity": "WARNING",
       "threshold": 0,
-      "timeout_seconds": 45
+      "timeout_seconds": 45,
+      "disabled_reason": "needs (:EgressIP)-[:IN_NAMESPACE]->(:Namespace) and (:LogicalSwitchPort)-[:HAS_NAT]->(:NAT); the extractors emit neither"
     },
     "acl_policy_mismatch_validation": {
-      "enabled": true,
+      "enabled": false,
       "severity": "CRITICAL",
       "threshold": 0,
-      "timeout_seconds": 30
+      "timeout_seconds": 30,
+      "disabled_reason": "needs (:NetworkPolicy)-[:GENERATES]->(:ACL) and NetworkPolicy.spec; the extractors emit neither"
     },
     "nbdb_sbdb_sync_validation": {
       "enabled": true,
@@ -50,46 +52,78 @@
       "timeout_seconds": 30
     },
     "router_port_connectivity_validation": {
-      "enabled": true,
+      "enabled": false,
       "severity": "WARNING",
       "threshold": 0,
-      "timeout_seconds": 20
+      "timeout_seconds": 20,
+      "disabled_reason": "needs LogicalRouterPort.peer and [:CONNECTED_TO]; the extractors emit neither"
     },
     "load_balancer_backend_validation": {
-      "enabled": true,
+      "enabled": false,
       "severity": "WARNING",
       "threshold": 5,
-      "timeout_seconds": 40
+      "timeout_seconds": 40,
+      "disabled_reason": "needs (:LogicalSwitchPort)-[:BACKEND_FOR]->(:LoadBalancer); the extractors do not emit it"
     },
     "egress_ip_assignment_validation": {
+      "enabled": false,
+      "severity": "CRITICAL",
+      "threshold": 0,
+      "timeout_seconds": 20,
+      "disabled_reason": "compares EgressIP.spec and EgressIP.status; the extractor stores egressIPs and statusItems instead"
+    },
+    "service_endpoint_validation": {
+      "enabled": false,
+      "severity": "WARNING",
+      "threshold": 3,
+      "timeout_seconds": 30,
+      "disabled_reason": "needs Service.spec and (:Service)-[:HAS_LOAD_BALANCER]->(:LoadBalancer); the extractors emit neither"
+    },
+    "network_policy_coverage_validation": {
+      "enabled": false,
+      "severity": "WARNING",
+      "threshold": 0,
+      "timeout_seconds": 35,
+      "disabled_reason": "needs (:LogicalSwitchPort)-[:MEMBER_OF]->(:PortGroup); the extractors do not emit it"
+    },
+    "port_group_consistency_validation": {
+      "enabled": false,
+      "severity": "WARNING",
+      "threshold": 10,
+      "timeout_seconds": 50,
+      "disabled_reason": "needs (:LogicalSwitchPort)-[:MEMBER_OF]->(:PortGroup); without it every PortGroup with ACLs is reported"
+    },
+    "chassis_node_mapping_validation": {
+      "enabled": false,
+      "severity": "WARNING",
+      "threshold": 0,
+      "timeout_seconds": 25,
+      "disabled_reason": "needs (:Node) nodes; the Kubernetes extractor does not extract Nodes"
+    },
+    "transit_switch_required_multi_node": {
+      "enabled": false,
+      "severity": "CRITICAL",
+      "threshold": 0,
+      "timeout_seconds": 30,
+      "disabled_reason": "detects node switches by the name pattern '_ip-' (AWS host names only)"
+    },
+    "udn_must_have_nad": {
       "enabled": true,
       "severity": "CRITICAL",
       "threshold": 0,
-      "timeout_seconds": 20
-    },
-    "service_endpoint_validation": {
-      "enabled": true,
-      "severity": "WARNING",
-      "threshold": 3,
       "timeout_seconds": 30
     },
-    "network_policy_coverage_validation": {
+    "udn_subnets_must_not_overlap": {
       "enabled": true,
       "severity": "WARNING",
       "threshold": 0,
-      "timeout_seconds": 35
+      "timeout_seconds": 30
     },
-    "port_group_consistency_validation": {
+    "layer3_udn_must_have_router": {
       "enabled": true,
-      "severity": "WARNING",
-      "threshold": 10,
-      "timeout_seconds": 50
-    },
-    "chassis_node_mapping_validation": {
-      "enabled": true,
-      "severity": "WARNING",
+      "severity": "CRITICAL",
       "threshold": 0,
-      "timeout_seconds": 25
+      "timeout_seconds": 30
     }
   },
   "global": {

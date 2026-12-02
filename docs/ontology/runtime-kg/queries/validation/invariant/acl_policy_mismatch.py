@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ABOUT: Validation: NetworkPolicies without ACLs (disabled: needs a
+# ABOUT: NetworkPolicy to ACL relationship the extractors do not emit).
 """
 ACL/Policy Mismatch Validation
 ==============================

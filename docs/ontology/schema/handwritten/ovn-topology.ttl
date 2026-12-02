@@ -1,0 +1,577 @@
+# ABOUT: Hand-written OVN topology roles: the Northbound objects ovnkube-controller creates, typed by generated table classes.
+# ABOUT: Each role records its name pattern and the Go file that builds it.
+#
+# OVN topology roles: the logical objects ovnkube-controller creates in a zone's
+# Northbound database, typed by their generated table class. Names are those of
+# the cluster default network; a user defined network prefixes them with
+# <prefix> = network name with "-" and "/" replaced by ".", followed by "_"
+# (util.GetUserDefinedNetworkPrefix in go-controller/pkg/util/multi_network.go).
+# Port group and address set names are "a" + FNV-64a hash of the row's primary
+# external ID (util.HashForOVN), so only their owner is recorded here.
+
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix ovnk: <http://ovn-kubernetes.io/ontology#> .
+@prefix ovn:  <http://ovn-kubernetes.io/ontology/ovn#> .
+
+# ---------------------------------------------------------------------------
+# Logical switches
+# ---------------------------------------------------------------------------
+
+ovn:NodeSwitch
+    a ovnk:LogicalSwitch ;
+    rdfs:label "Node switch" ;
+    rdfs:comment "Per-node switch holding the pod ports and the management port; other_config:subnet is the node subnet. Layer3 networks only." ;
+    ovnk:namePattern "<node>" ;
+    ovnk:sourceFile "go-controller/pkg/ovn/base_network_controller.go" .
+
+ovn:JoinSwitch
+    a ovnk:LogicalSwitch ;
+    rdfs:label "Join switch" ;
+    rdfs:comment "Connects the cluster router to the node's gateway router. Default subnet 100.64.0.0/16 and fd98::/64. Default network and primary Layer3 networks." ;
+    ovnk:namePattern "join" ;
+    ovnk:sourceFile "go-controller/pkg/ovn/topology/topologyfactory.go" .
+
+ovn:ExternalSwitch
+    a ovnk:LogicalSwitch ;
+    rdfs:label "External switch" ;
+    rdfs:comment "Connects the gateway router to the external OVS bridge through a localnet port." ;
+    ovnk:namePattern "ext_<node>" ;
+    ovnk:sourceFile "go-controller/pkg/ovn/gateway.go" .
+
+ovn:TransitSwitch
+    a ovnk:LogicalSwitch ;
+    rdfs:label "Transit switch" ;
+    rdfs:comment "Carries traffic between zones; other nodes appear on it as remote ports. Default subnet 100.88.0.0/16 and fd97::/64. Default network and Layer3 networks." ;
+    ovnk:namePattern "transit_switch" ;
+    ovnk:sourceFile "go-controller/pkg/ovn/zone_interconnect/zone_ic_handler.go" .
+
+ovn:Layer2Switch
+    a ovnk:LogicalSwitch ;
+    rdfs:label "Layer2 network switch" ;
+    rdfs:comment "The single switch of a Layer2 user defined network; other_config:subnet is the whole network subnet." ;
+    ovnk:namePattern "<prefix>ovn_layer2_switch" ;
+    ovnk:sourceFile "go-controller/pkg/ovn/base_secondary_layer2_network_controller.go" .
+
+ovn:LocalnetSwitch
+    a ovnk:LogicalSwitch ;
+    rdfs:label "Localnet network switch" ;
+    rdfs:comment "The single switch of a Localnet user defined network, bridged to a physical network." ;
+    ovnk:namePattern "<prefix>ovn_localnet_switch" ;
+    ovnk:sourceFile "go-controller/pkg/ovn/localnet_user_defined_network_controller.go" .
+
+# ---------------------------------------------------------------------------
+# Logical routers
+# ---------------------------------------------------------------------------
+
+ovn:ClusterRouter
+    a ovnk:LogicalRouter ;
+    rdfs:label "Cluster router" ;
+    rdfs:comment "Routes between the node switch, the join switch and the transit switch. One instance per zone. Default network and Layer3 networks." ;
+    ovnk:namePattern "ovn_cluster_router" ;
+    ovnk:sourceFile "go-controller/pkg/ovn/topology/topologyfactory.go" .
+
+ovn:GatewayRouter
+    a ovnk:LogicalRouter ;
+    rdfs:label "Gateway router" ;
+    rdfs:comment "Per-node router for north-south traffic, bound to the node's chassis. Default network and primary user defined networks; the UDN form is GR_<prefix><node>." ;
+    ovnk:namePattern "GR_<node>" ;
+    ovnk:sourceFile "go-controller/pkg/ovn/gateway.go" .
+
+ovn:TransitRouter
+    a ovnk:LogicalRouter ;
+    rdfs:label "Transit router" ;
+    rdfs:comment "Router of a primary Layer2 user defined network: holds the network's gateway address and has a point-to-point link to the gateway router of each node." ;
+    ovnk:namePattern "<prefix>transit_router" ;
+    ovnk:sourceFile "go-controller/pkg/ovn/layer2_user_defined_network_controller.go" .
+
+ovn:ConnectRouter
+    a ovnk:LogicalRouter ;
+    rdfs:label "Connect router" ;
+    rdfs:comment "One per ClusterNetworkConnect; linked to the router of every connected primary network. options:requested-tnl-key comes from the CNC annotation, so the key is identical in every zone." ;
+    ovnk:namePattern "connect_router_<cnc>" ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/networkconnect/topology.go" .
+
+# ---------------------------------------------------------------------------
+# Logical router ports and their peer switch ports
+# ---------------------------------------------------------------------------
+
+ovn:RouterToSwitchPort
+    a ovnk:LogicalRouterPort ;
+    rdfs:label "Cluster router to node switch port" ;
+    rdfs:comment "On the cluster router; holds the first address of the node subnet, the pods' gateway." ;
+    ovnk:namePattern "rtos-<node>" ;
+    ovnk:attachedTo ovn:ClusterRouter ;
+    ovnk:connectedTo ovn:SwitchToRouterPort ;
+    ovnk:sourceFile "go-controller/pkg/util/multi_network.go" .
+
+ovn:SwitchToRouterPort
+    a ovnk:LogicalSwitchPort ;
+    rdfs:label "Node switch to cluster router port" ;
+    ovnk:namePattern "stor-<node>" ;
+    ovnk:attachedTo ovn:NodeSwitch ;
+    ovnk:connectedTo ovn:RouterToSwitchPort ;
+    ovnk:sourceFile "go-controller/pkg/util/multi_network.go" .
+
+ovn:ClusterRouterToJoinPort
+    a ovnk:LogicalRouterPort ;
+    rdfs:label "Cluster router to join switch port" ;
+    ovnk:namePattern "rtoj-ovn_cluster_router" ;
+    ovnk:attachedTo ovn:ClusterRouter ;
+    ovnk:connectedTo ovn:JoinToClusterRouterPort ;
+    ovnk:sourceFile "go-controller/pkg/ovn/topology/topologyfactory.go" .
+
+ovn:JoinToClusterRouterPort
+    a ovnk:LogicalSwitchPort ;
+    rdfs:label "Join switch to cluster router port" ;
+    ovnk:namePattern "jtor-ovn_cluster_router" ;
+    ovnk:attachedTo ovn:JoinSwitch ;
+    ovnk:connectedTo ovn:ClusterRouterToJoinPort ;
+    ovnk:sourceFile "go-controller/pkg/ovn/topology/topologyfactory.go" .
+
+ovn:GatewayRouterToJoinPort
+    a ovnk:LogicalRouterPort ;
+    rdfs:label "Gateway router to join switch port" ;
+    rdfs:comment "Address from the join subnet, published in the node annotation k8s.ovn.org/node-gateway-router-lrp-ifaddrs." ;
+    ovnk:namePattern "rtoj-GR_<node>" ;
+    ovnk:attachedTo ovn:GatewayRouter ;
+    ovnk:connectedTo ovn:JoinToGatewayRouterPort ;
+    ovnk:sourceFile "go-controller/pkg/ovn/gateway.go" .
+
+ovn:JoinToGatewayRouterPort
+    a ovnk:LogicalSwitchPort ;
+    rdfs:label "Join switch to gateway router port" ;
+    ovnk:namePattern "jtor-GR_<node>" ;
+    ovnk:attachedTo ovn:JoinSwitch ;
+    ovnk:connectedTo ovn:GatewayRouterToJoinPort ;
+    ovnk:sourceFile "go-controller/pkg/ovn/gateway.go" .
+
+ovn:GatewayRouterToExternalPort
+    a ovnk:LogicalRouterPort ;
+    rdfs:label "Gateway router to external switch port" ;
+    rdfs:comment "Carries the node IP and the MAC of the external bridge." ;
+    ovnk:namePattern "rtoe-GR_<node>" ;
+    ovnk:attachedTo ovn:GatewayRouter ;
+    ovnk:connectedTo ovn:ExternalToGatewayRouterPort ;
+    ovnk:sourceFile "go-controller/pkg/ovn/gateway.go" .
+
+ovn:ExternalToGatewayRouterPort
+    a ovnk:LogicalSwitchPort ;
+    rdfs:label "External switch to gateway router port" ;
+    rdfs:comment "Configured with nat-addresses=router, so OVN sends gratuitous ARPs for the gateway router's NAT external IPs." ;
+    ovnk:namePattern "etor-GR_<node>" ;
+    ovnk:attachedTo ovn:ExternalSwitch ;
+    ovnk:connectedTo ovn:GatewayRouterToExternalPort ;
+    ovnk:sourceFile "go-controller/pkg/ovn/gateway.go" .
+
+ovn:RouterToTransitSwitchPort
+    a ovnk:LogicalRouterPort ;
+    rdfs:label "Cluster router to transit switch port" ;
+    rdfs:comment "Address from the transit subnet, published in the node annotation k8s.ovn.org/node-transit-switch-port-ifaddr." ;
+    ovnk:namePattern "rtots-<node>" ;
+    ovnk:attachedTo ovn:ClusterRouter ;
+    ovnk:connectedTo ovn:TransitSwitchToRouterPort ;
+    ovnk:sourceFile "go-controller/pkg/ovn/zone_interconnect/zone_ic_handler.go" .
+
+ovn:TransitSwitchToRouterPort
+    a ovnk:LogicalSwitchPort ;
+    rdfs:label "Transit switch port of the local node" ;
+    rdfs:comment "Type router; requests the node ID (annotation k8s.ovn.org/node-id) as tunnel key." ;
+    ovnk:namePattern "tstor-<node>" ;
+    ovnk:attachedTo ovn:TransitSwitch ;
+    ovnk:connectedTo ovn:RouterToTransitSwitchPort ;
+    ovnk:sourceFile "go-controller/pkg/ovn/zone_interconnect/zone_ic_handler.go" .
+
+ovn:TransitSwitchRemotePort
+    a ovnk:LogicalSwitchPort ;
+    rdfs:label "Transit switch port of a remote node" ;
+    rdfs:comment "Type remote, one per other node; options:requested-chassis is that node's chassis ID and the tunnel key is that node's ID." ;
+    ovnk:namePattern "tstor-<other-node>" ;
+    ovnk:attachedTo ovn:TransitSwitch ;
+    ovnk:sourceFile "go-controller/pkg/ovn/zone_interconnect/zone_ic_handler.go" .
+
+ovn:TransitRouterToSwitchPort
+    a ovnk:LogicalRouterPort ;
+    rdfs:label "Transit router to Layer2 switch port" ;
+    rdfs:comment "Holds the gateway address of a primary Layer2 network." ;
+    ovnk:namePattern "trtos-<prefix>ovn_layer2_switch" ;
+    ovnk:attachedTo ovn:TransitRouter ;
+    ovnk:connectedTo ovn:SwitchToTransitRouterPort ;
+    ovnk:sourceFile "go-controller/pkg/util/multi_network.go" .
+
+ovn:SwitchToTransitRouterPort
+    a ovnk:LogicalSwitchPort ;
+    rdfs:label "Layer2 switch to transit router port" ;
+    ovnk:namePattern "stotr-<prefix>ovn_layer2_switch" ;
+    ovnk:attachedTo ovn:Layer2Switch ;
+    ovnk:connectedTo ovn:TransitRouterToSwitchPort ;
+    ovnk:sourceFile "go-controller/pkg/util/multi_network.go" .
+
+ovn:TransitRouterToGatewayRouterPort
+    a ovnk:LogicalRouterPort ;
+    rdfs:label "Transit router to gateway router port" ;
+    ovnk:namePattern "trtor-GR_<prefix><node>" ;
+    ovnk:attachedTo ovn:TransitRouter ;
+    ovnk:connectedTo ovn:GatewayRouterToTransitRouterPort ;
+    ovnk:sourceFile "go-controller/pkg/ovn/layer2_user_defined_network_controller.go" .
+
+ovn:GatewayRouterToTransitRouterPort
+    a ovnk:LogicalRouterPort ;
+    rdfs:label "Gateway router to transit router port" ;
+    ovnk:namePattern "rtotr-GR_<prefix><node>" ;
+    ovnk:attachedTo ovn:GatewayRouter ;
+    ovnk:connectedTo ovn:TransitRouterToGatewayRouterPort ;
+    ovnk:sourceFile "go-controller/pkg/ovn/gateway.go" .
+
+ovn:ConnectRouterPort
+    a ovnk:LogicalRouterPort ;
+    rdfs:label "Connect router to network router port" ;
+    rdfs:comment "On the connect router. Layer3: one per node, crtor-<cnc>_<network>_<node>; for a remote node it has no peer and is bound with options:requested-chassis. Layer2: one per network, crtor-<cnc>_<network>." ;
+    ovnk:namePattern "crtor-<cnc>_<network>_<node>" ;
+    ovnk:attachedTo ovn:ConnectRouter ;
+    ovnk:connectedTo ovn:NetworkRouterToConnectRouterPort ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/networkconnect/topology.go" .
+
+ovn:NetworkRouterToConnectRouterPort
+    a ovnk:LogicalRouterPort ;
+    rdfs:label "Network router to connect router port" ;
+    rdfs:comment "On the network's cluster router (Layer3, local node only, rtocr-<network>_<node>_<cnc>) or transit router (Layer2, rtocr-<network>_<cnc>)." ;
+    ovnk:namePattern "rtocr-<network>_<node>_<cnc>" ;
+    ovnk:attachedTo ovn:ClusterRouter , ovn:TransitRouter ;
+    ovnk:connectedTo ovn:ConnectRouterPort ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/networkconnect/topology.go" .
+
+# ---------------------------------------------------------------------------
+# Other logical switch ports
+# ---------------------------------------------------------------------------
+
+ovn:PodLogicalSwitchPort
+    a ovnk:LogicalSwitchPort ;
+    rdfs:label "Pod port" ;
+    rdfs:comment "One per pod on the node; port_security is the pod MAC and IPs, external_ids carry pod=true and namespace. On a user defined network the name is prefixed with the NAD key prefix (util.GetUserDefinedNetworkLogicalPortName)." ;
+    ovnk:namePattern "<namespace>_<pod>" ;
+    ovnk:attachedTo ovn:NodeSwitch , ovn:Layer2Switch , ovn:LocalnetSwitch ;
+    ovnk:sourceFile "go-controller/pkg/util/util.go" .
+
+ovn:ManagementPort
+    a ovnk:LogicalSwitchPort ;
+    rdfs:label "Management port" ;
+    rdfs:comment "Second address of the node subnet; bound to the host interface ovn-k8s-mp0 (ovn-k8s-mp<network ID> for a user defined network)." ;
+    ovnk:namePattern "k8s-<node>" ;
+    ovnk:attachedTo ovn:NodeSwitch , ovn:Layer2Switch ;
+    ovnk:sourceFile "go-controller/pkg/util/util.go" .
+
+ovn:ExternalLocalnetPort
+    a ovnk:LogicalSwitchPort ;
+    rdfs:label "External bridge localnet port" ;
+    rdfs:comment "Type localnet, options:network_name=physnet, addresses unknown; <bridge> is the external OVS bridge, e.g. breth0." ;
+    ovnk:namePattern "<bridge>_<node>" ;
+    ovnk:attachedTo ovn:ExternalSwitch ;
+    ovnk:sourceFile "go-controller/pkg/util/util.go" .
+
+ovn:LocalnetPort
+    a ovnk:LogicalSwitchPort ;
+    rdfs:label "Localnet network port" ;
+    rdfs:comment "Type localnet; bridges a Localnet user defined network to its physical network." ;
+    ovnk:namePattern "<prefix>ovn_localnet_port" ;
+    ovnk:attachedTo ovn:LocalnetSwitch ;
+    ovnk:sourceFile "go-controller/pkg/ovn/localnet_user_defined_network_controller.go" .
+
+# ---------------------------------------------------------------------------
+# Load balancers and load balancer groups
+# ---------------------------------------------------------------------------
+
+ovn:ClusterLBGroup
+    a ovnk:LoadBalancerGroup ;
+    rdfs:label "Cluster load balancer group" ;
+    rdfs:comment "Referenced by every node switch and gateway router; holds the cluster-wide Service load balancers." ;
+    ovnk:namePattern "clusterLBGroup" ;
+    ovnk:attachedTo ovn:NodeSwitch , ovn:Layer2Switch , ovn:GatewayRouter ;
+    ovnk:sourceFile "go-controller/pkg/ovn/base_network_controller.go" .
+
+ovn:ClusterSwitchLBGroup
+    a ovnk:LoadBalancerGroup ;
+    rdfs:label "Cluster switch load balancer group" ;
+    rdfs:comment "Referenced by every node switch." ;
+    ovnk:namePattern "clusterSwitchLBGroup" ;
+    ovnk:attachedTo ovn:NodeSwitch , ovn:Layer2Switch ;
+    ovnk:sourceFile "go-controller/pkg/ovn/base_network_controller.go" .
+
+ovn:ClusterRouterLBGroup
+    a ovnk:LoadBalancerGroup ;
+    rdfs:label "Cluster router load balancer group" ;
+    rdfs:comment "Referenced by the gateway router only when NodePort is enabled on the node." ;
+    ovnk:namePattern "clusterRouterLBGroup" ;
+    ovnk:attachedTo ovn:GatewayRouter ;
+    ovnk:sourceFile "go-controller/pkg/ovn/base_network_controller.go" .
+
+ovn:NetworkConnectServiceLBGroup
+    a ovnk:LoadBalancerGroup ;
+    rdfs:label "ClusterNetworkConnect service load balancer group" ;
+    rdfs:comment "One per ClusterNetworkConnect whose connectivity includes ServiceNetwork." ;
+    ovnk:namePattern "cnc_svc_<cnc>" ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/networkconnect/topology.go" .
+
+ovn:ServiceClusterLoadBalancer
+    a ovnk:LoadBalancer ;
+    rdfs:label "Cluster-wide Service load balancer" ;
+    rdfs:comment "One per Service and protocol when all endpoints are pod-network endpoints and internalTrafficPolicy is Cluster; reached only through clusterLBGroup. Other layouts use per-node load balancers (_node_router+switch_<node>, _node_switch_<node>, _node_router_<node>) or template load balancers." ;
+    ovnk:namePattern "Service_<namespace>/<name>_<PROTO>_cluster" ;
+    ovnk:attachedTo ovn:ClusterLBGroup ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/services/lb_config.go" .
+
+# ---------------------------------------------------------------------------
+# NAT
+# ---------------------------------------------------------------------------
+
+ovn:GatewayRouterSNAT
+    a ovnk:NAT ;
+    rdfs:label "Gateway router SNAT" ;
+    rdfs:comment "SNAT of the cluster subnets and of the gateway router's join address to the node IP. With --disable-snat-multiple-gws the cluster-subnet SNAT is replaced by one SNAT per pod. For an advertised network it only matches destinations in the cluster node IPs address set." ;
+    ovnk:attachedTo ovn:GatewayRouter ;
+    ovnk:sourceFile "go-controller/pkg/ovn/gateway.go" .
+
+ovn:EgressIPSNAT
+    a ovnk:NAT ;
+    rdfs:label "EgressIP SNAT" ;
+    rdfs:comment "Type snat on the egress node's gateway router: logical_ip is the pod IP, external_ip the EgressIP, logical_port k8s-<egress node>. Only for EgressIPs on the node's primary network of the default network." ;
+    ovnk:attachedTo ovn:GatewayRouter ;
+    ovnk:sourceFile "go-controller/pkg/ovn/egressip.go" .
+
+# ---------------------------------------------------------------------------
+# Port groups (names are hashed, see header)
+# ---------------------------------------------------------------------------
+
+ovn:ClusterPortGroup
+    a ovnk:PortGroup ;
+    rdfs:label "Cluster port group" ;
+    rdfs:comment "All logical switch ports of the network; object name clusterPortGroup." ;
+    ovnk:sourceFile "go-controller/pkg/ovn/base_network_controller.go" .
+
+ovn:ClusterRouterPortGroup
+    a ovnk:PortGroup ;
+    rdfs:label "Cluster router port group" ;
+    rdfs:comment "Node switch ports towards the cluster router; object name clusterRtrPortGroup. Used by multicast." ;
+    ovnk:sourceFile "go-controller/pkg/ovn/base_network_controller.go" .
+
+ovn:NamespacePortGroup
+    a ovnk:PortGroup ;
+    rdfs:label "Namespace port group" ;
+    rdfs:comment "Pod ports of one namespace; created by the network controller's namespace handling." ;
+    ovnk:sourceFile "go-controller/pkg/ovn/base_network_controller_namespace.go" .
+
+ovn:NetworkPolicyPortGroup
+    a ovnk:PortGroup ;
+    rdfs:label "NetworkPolicy port group" ;
+    rdfs:comment "Pods selected by one NetworkPolicy; object name <namespace>_<policy>." ;
+    ovnk:sourceFile "go-controller/pkg/ovn/base_network_controller_policy.go" .
+
+ovn:NetworkPolicyDefaultDenyPortGroup
+    a ovnk:PortGroup ;
+    rdfs:label "NetworkPolicy default deny port group" ;
+    rdfs:comment "Per namespace and direction, shared by all NetworkPolicies of the namespace; holds the default deny ACLs." ;
+    ovnk:sourceFile "go-controller/pkg/ovn/base_network_controller_policy.go" .
+
+ovn:AdminNetworkPolicyPortGroup
+    a ovnk:PortGroup ;
+    rdfs:label "AdminNetworkPolicy subject port group" ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/admin_network_policy/admin_network_policy_controller.go" .
+
+ovn:BaselineAdminNetworkPolicyPortGroup
+    a ovnk:PortGroup ;
+    rdfs:label "BaselineAdminNetworkPolicy subject port group" ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/admin_network_policy/admin_network_policy_controller.go" .
+
+# ---------------------------------------------------------------------------
+# ACLs
+# ---------------------------------------------------------------------------
+
+ovn:NetworkPolicyAllowACL
+    a ovnk:ACL ;
+    rdfs:label "NetworkPolicy allow ACL" ;
+    rdfs:comment "Allow ACL of a NetworkPolicy rule, tier 2 (DefaultACLTier), priority types.DefaultAllowPriority." ;
+    ovnk:priority 1001 ;
+    ovnk:attachedTo ovn:NetworkPolicyPortGroup ;
+    ovnk:sourceFile "go-controller/pkg/ovn/gress_policy.go" .
+
+ovn:NetworkPolicyDefaultDenyACL
+    a ovnk:ACL ;
+    rdfs:label "NetworkPolicy default deny ACL" ;
+    rdfs:comment "Drop ACL for pods isolated by a NetworkPolicy, tier 2, priority types.DefaultDenyPriority." ;
+    ovnk:priority 1000 ;
+    ovnk:attachedTo ovn:NetworkPolicyDefaultDenyPortGroup ;
+    ovnk:sourceFile "go-controller/pkg/ovn/base_network_controller_policy.go" .
+
+ovn:EgressFirewallACL
+    a ovnk:ACL ;
+    rdfs:label "EgressFirewall ACL" ;
+    rdfs:comment "One per EgressFirewall rule on the namespace port group; priority 10000 (types.EgressFirewallStartPriority) minus the rule index. More than 8000 rules are rejected." ;
+    ovnk:attachedTo ovn:NamespacePortGroup ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/egressfirewall/egressfirewall.go" .
+
+ovn:AdminNetworkPolicyACL
+    a ovnk:ACL ;
+    rdfs:label "AdminNetworkPolicy ACL" ;
+    rdfs:comment "Tier 1 (DefaultANPACLTier); priority 30000 - spec.priority * 100 - rule index (ANPFlowStartPriority, ANPMaxRulesPerObject)." ;
+    ovnk:attachedTo ovn:AdminNetworkPolicyPortGroup ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/admin_network_policy/types.go" .
+
+ovn:BaselineAdminNetworkPolicyACL
+    a ovnk:ACL ;
+    rdfs:label "BaselineAdminNetworkPolicy ACL" ;
+    rdfs:comment "Tier 3 (DefaultBANPACLTier); priority 1750 - rule index (BANPFlowPriority)." ;
+    ovnk:attachedTo ovn:BaselineAdminNetworkPolicyPortGroup ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/admin_network_policy/types.go" .
+
+# ---------------------------------------------------------------------------
+# QoS
+# ---------------------------------------------------------------------------
+
+ovn:EgressQoSRule
+    a ovnk:QoS ;
+    rdfs:label "EgressQoS rule" ;
+    rdfs:comment "DSCP marking for one rule of a namespace's EgressQoS, on the node switch; priority 1000 (EgressQoSFlowStartPriority) minus the rule index." ;
+    ovnk:attachedTo ovn:NodeSwitch ;
+    ovnk:sourceFile "go-controller/pkg/ovn/egressqos.go" .
+
+ovn:NetworkQoSRule
+    a ovnk:QoS ;
+    rdfs:label "NetworkQoS rule" ;
+    rdfs:comment "DSCP marking and rate limiting, direction to-lport, on the logical switches of the network; priority 10000 + spec.priority * 10 + rule index." ;
+    ovnk:attachedTo ovn:NodeSwitch , ovn:Layer2Switch , ovn:LocalnetSwitch ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/network_qos/types.go" .
+
+ovn:EgressIPReplyMarkQoS
+    a ovnk:QoS ;
+    rdfs:label "EgressIP reply mark QoS" ;
+    rdfs:comment "Direction from-lport on the node switches; marks replies of EgressIP-served pods (mark=42) so the priority 102 pkt.mark allow policy skips rerouting them." ;
+    ovnk:priority 103 ;
+    ovnk:attachedTo ovn:NodeSwitch ;
+    ovnk:sourceFile "go-controller/pkg/ovn/egressip.go" .
+
+# ---------------------------------------------------------------------------
+# Address sets (names are hashed, see header)
+# ---------------------------------------------------------------------------
+
+ovn:EgressIPServedPodsAddressSet
+    a ovnk:AddressSet ;
+    rdfs:label "EgressIP served pods address set" ;
+    rdfs:comment "IPs of the local pods served by any EgressIP of the network; object name egressip-served-pods." ;
+    ovnk:sourceFile "go-controller/pkg/ovn/egressip.go" .
+
+ovn:EgressServiceServedPodsAddressSet
+    a ovnk:AddressSet ;
+    rdfs:label "EgressService served pods address set" ;
+    rdfs:comment "IPs of local EgressService endpoints; object name egresssvc-served-pods." ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/egressservice/egressservice_zone_service.go" .
+
+ovn:ClusterNodeIPsAddressSet
+    a ovnk:AddressSet ;
+    rdfs:label "Cluster node IPs address set" ;
+    rdfs:comment "Node IPs of the cluster; object name node-ips." ;
+    ovnk:sourceFile "go-controller/pkg/ovn/addresssetmanager/addressset_manager.go" .
+
+# ---------------------------------------------------------------------------
+# Logical router policies (on the network's cluster router)
+# ---------------------------------------------------------------------------
+
+ovn:NodeIPReroutePolicy
+    a ovnk:LogicalRouterPolicy ;
+    rdfs:label "Same-node host IP reroute policy" ;
+    rdfs:comment "inport == rtos-<node> && ip dst == <node IP>, reroute to the management port IP (types.NodeSubnetPolicyPriority); installed by AddSameNodeIPPolicy." ;
+    ovnk:priority 1004 ;
+    ovnk:attachedTo ovn:ClusterRouter ;
+    ovnk:sourceFile "go-controller/pkg/ovn/gatewayrouter/policybasedroutes.go" .
+
+ovn:DefaultNoReroutePolicy
+    a ovnk:LogicalRouterPolicy ;
+    rdfs:label "Default no-reroute policy" ;
+    rdfs:comment "Allow policies (types.DefaultNoRereoutePriority) that exempt pod-to-pod, pod-to-join-subnet, pkt.mark == 42 replies and served-pod-to-node-IP traffic from EgressIP and EgressService rerouting." ;
+    ovnk:priority 102 ;
+    ovnk:attachedTo ovn:ClusterRouter ;
+    ovnk:sourceFile "go-controller/pkg/ovn/egressip.go" .
+
+ovn:EgressServiceReroutePolicy
+    a ovnk:LogicalRouterPolicy ;
+    rdfs:label "EgressService reroute policy" ;
+    rdfs:comment "ip src == <endpoint IP>, reroute to the selected node's management port IP or transit switch IP (types.EgressSVCReroutePriority)." ;
+    ovnk:priority 101 ;
+    ovnk:attachedTo ovn:ClusterRouter ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/egressservice/egressservice_zone_service.go" .
+
+ovn:EgressIPReroutePolicy
+    a ovnk:LogicalRouterPolicy ;
+    rdfs:label "EgressIP reroute policy" ;
+    rdfs:comment "ip src == <pod IP>, reroute with one next hop per assigned egress IP towards the egress node (types.EgressIPReroutePriority)." ;
+    ovnk:priority 100 ;
+    ovnk:attachedTo ovn:ClusterRouter , ovn:TransitRouter ;
+    ovnk:sourceFile "go-controller/pkg/ovn/egressip.go" .
+
+ovn:NetworkConnectReroutePolicy
+    a ovnk:LogicalRouterPolicy ;
+    rdfs:label "ClusterNetworkConnect reroute policy" ;
+    rdfs:comment "On the router of each connected network, one per destination network and IP family; reroutes traffic for the other network's subnets to the connect router (types.NetworkConnectPolicyPriority)." ;
+    ovnk:priority 9001 ;
+    ovnk:attachedTo ovn:ClusterRouter , ovn:TransitRouter ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/networkconnect/topology.go" .
+
+# ---------------------------------------------------------------------------
+# Logical router static routes
+# ---------------------------------------------------------------------------
+
+ovn:RemoteNodeRoute
+    a ovnk:LogicalRouterStaticRoute ;
+    rdfs:label "Remote node route" ;
+    rdfs:comment "On the cluster router, tagged external_ids:ic-node=<other-node>: the other node's subnet, and for the default network its gateway router join address, via its transit switch address." ;
+    ovnk:attachedTo ovn:ClusterRouter ;
+    ovnk:sourceFile "go-controller/pkg/ovn/zone_interconnect/zone_ic_handler.go" .
+
+ovn:SharedGatewayEgressRoute
+    a ovnk:LogicalRouterStaticRoute ;
+    rdfs:label "Shared gateway default egress route" ;
+    rdfs:comment "Shared gateway mode: 0.0.0.0/0 and ::/0 dst-ip via the join address of GR_<node> (GatewayManager.createDefaultEgressRoute)." ;
+    ovnk:attachedTo ovn:ClusterRouter ;
+    ovnk:sourceFile "go-controller/pkg/ovn/gateway.go" .
+
+ovn:LocalGatewayEgressRoute
+    a ovnk:LogicalRouterStaticRoute ;
+    rdfs:label "Local gateway egress route" ;
+    rdfs:comment "Local gateway mode: src-ip route for the node subnet via the management port address (BaseNetworkController.syncNodeManagementPort)." ;
+    ovnk:attachedTo ovn:ClusterRouter ;
+    ovnk:sourceFile "go-controller/pkg/ovn/base_network_controller.go" .
+
+ovn:ImportedBGPRoute
+    a ovnk:LogicalRouterStaticRoute ;
+    rdfs:label "Imported BGP route" ;
+    rdfs:comment "Copy of a kernel route with protocol bgp on the network's gateway router of the local node, external_ids k8s.ovn.org/owner-controller=RouteImport." ;
+    ovnk:attachedTo ovn:GatewayRouter ;
+    ovnk:sourceFile "go-controller/pkg/ovn/routeimport/route_import.go" .
+
+ovn:ExternalGatewayRoute
+    a ovnk:LogicalRouterStaticRoute ;
+    rdfs:label "External gateway route" ;
+    rdfs:comment "Per local pod IP and gateway, on the pod node's gateway router with output port rtoe-GR_<node>; optionally references a BFD row (AdminPolicyBasedExternalRoute)." ;
+    ovnk:attachedTo ovn:GatewayRouter ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/apbroute/network_client.go" .
+
+ovn:ConnectRouterRoute
+    a ovnk:LogicalRouterStaticRoute ;
+    rdfs:label "Connect router route" ;
+    rdfs:comment "On the connect router, one per node host subnet (Layer3) or per network subnet (Layer2), via the network router address of the link." ;
+    ovnk:attachedTo ovn:ConnectRouter ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/networkconnect/topology.go" .
+
+ovn:ExternalGatewayBFD
+    a ovnk:BFD ;
+    rdfs:label "External gateway BFD session" ;
+    rdfs:comment "dst_ip is the external gateway, logical_port rtoe-GR_<node>; created when the AdminPolicyBasedExternalRoute hop has BFD enabled." ;
+    ovnk:sourceFile "go-controller/pkg/ovn/controller/apbroute/network_client.go" .
+
+# ---------------------------------------------------------------------------
+# Southbound
+# ---------------------------------------------------------------------------
+
+ovn:RemoteChassis
+    a ovnk:Chassis ;
+    rdfs:label "Remote node chassis" ;
+    rdfs:comment "Chassis row for every other node in the local Southbound database, with that node's Geneve encap IP (ZoneChassisHandler.AddRemoteZoneNode)." ;
+    ovnk:sourceFile "go-controller/pkg/ovn/zone_interconnect/chassis_handler.go" .

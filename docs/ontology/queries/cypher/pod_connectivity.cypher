@@ -1,5 +1,5 @@
-// Pod Connectivity Analysis (Neo4j)
-// Finds network paths between pods
+// ABOUT: Pod Connectivity Analysis (Neo4j)
+// ABOUT: Finds network paths between pods
 
 MATCH (pod1:Pod)-[:MAPPED_TO]->(lsp1:LogicalSwitchPort)
       -[:ATTACHED_TO]->(ls:LogicalSwitch)

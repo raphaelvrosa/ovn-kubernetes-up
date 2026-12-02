@@ -1,5 +1,5 @@
-# Pod to Node Mapping
-# Shows which pods run on which nodes
+# ABOUT: Pod to Node Mapping
+# ABOUT: Shows which pods run on which nodes
 
 PREFIX ovnk: <http://ovn-kubernetes.io/ontology#>
 

@@ -1,27 +1,23 @@
 #!/usr/bin/env python3
+# ABOUT: Loads Cypher statements (from a .cql file or from the extractors) into Neo4j,
+# ABOUT: node statements first, then relationship statements; --dry-run only parses.
 """
 Neo4j Loader - Load Cypher statements into Neo4j
 =================================================
 Loads Cypher statements from file or list into Neo4j database.
 
 Usage:
-    python3 load_to_neo4j.py --input runtime_graph.cql --neo4j-url bolt://localhost:7687
+    python3 load_to_neo4j.py --input runtime_graph.cql --dry-run
+    python3 load_to_neo4j.py --input runtime_graph.cql --neo4j-url bolt://localhost:7687 \\
+        --neo4j-password password
 """
 
 import argparse
 import logging
 import sys
-import time
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Tuple
 from tqdm import tqdm
-
-try:
-    from neo4j import GraphDatabase
-    from neo4j.exceptions import ServiceUnavailable, AuthError
-except ImportError:
-    print("ERROR: neo4j package not installed. Install with: pip install neo4j")
-    sys.exit(1)
 
 # Configure logging
 logging.basicConfig(
@@ -31,13 +27,74 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-class Neo4jLoader:
-    """Loads Cypher statements into Neo4j database."""
+def split_cypher_statements(text: str) -> List[str]:
+    """
+    Split Cypher text into single statements.
 
-    def __init__(self, uri: str, user: str, password: str):
-        self.uri = uri
-        self.user = user
-        self.driver = None
+    Blank lines and lines starting with '//' are dropped. A statement ends at a
+    line ending with ';'. Lines are joined with single spaces, so a statement
+    must not rely on line breaks inside string literals. Text after the last
+    ';' is kept as a final statement.
+    """
+    statements = []
+    current_statement = []
+
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith('//'):
+            continue
+
+        current_statement.append(line)
+        if line.endswith(';'):
+            statements.append(' '.join(current_statement))
+            current_statement = []
+
+    if current_statement:
+        statements.append(' '.join(current_statement))
+
+    return statements
+
+
+def parse_cypher_file(file_path: Path) -> List[str]:
+    """Read a .cql file and return its statements."""
+    if not file_path.exists():
+        raise FileNotFoundError(f"File not found: {file_path}")
+    return split_cypher_statements(file_path.read_text())
+
+
+def order_statements(statements: List[str]) -> Tuple[List[str], List[str]]:
+    """
+    Split statements into (node statements, relationship statements).
+
+    Relationship statements MATCH nodes created by node statements, so they
+    must run afterwards. Each input string is split first, because the
+    extractors emit their cross-references as one string holding several
+    statements, and Neo4j runs only one statement per call.
+    """
+    node_statements = []
+    relationship_statements = []
+
+    for text in statements:
+        for stmt in split_cypher_statements(text):
+            if stmt.startswith('MATCH') or stmt.startswith('MERGE'):
+                relationship_statements.append(stmt)
+            else:
+                # CREATE and any other statement type run with the nodes
+                node_statements.append(stmt)
+
+    return node_statements, relationship_statements
+
+
+class Neo4jLoader:
+    """Loads Cypher statements into Neo4j through a neo4j driver."""
+
+    def __init__(self, driver):
+        """
+        Args:
+            driver: an open neo4j driver (see connect()); the loader owns it
+                    and closes it in close().
+        """
+        self.driver = driver
         self.stats = {
             'nodes_created': 0,
             'relationships_created': 0,
@@ -45,26 +102,31 @@ class Neo4jLoader:
             'errors': 0
         }
 
+    @classmethod
+    def connect(cls, uri: str, user: str, password: str) -> 'Neo4jLoader':
+        """Open a driver to Neo4j, verify connectivity and return a loader."""
+        # Imported here so that parsing and --dry-run work without the driver package.
+        from neo4j import GraphDatabase
+        from neo4j.exceptions import ServiceUnavailable, AuthError
+
+        driver = GraphDatabase.driver(uri, auth=(user, password))
         try:
-            self.driver = GraphDatabase.driver(uri, auth=(user, password))
-            # Test connection
-            self.driver.verify_connectivity()
-            logger.info(f"Connected to Neo4j at {uri}")
+            driver.verify_connectivity()
         except AuthError:
             logger.error("Authentication failed. Check username and password.")
+            driver.close()
             raise
         except ServiceUnavailable:
             logger.error(f"Cannot connect to Neo4j at {uri}. Is Neo4j running?")
+            driver.close()
             raise
-        except Exception as e:
-            logger.error(f"Failed to connect to Neo4j: {e}")
-            raise
+        logger.info(f"Connected to Neo4j at {uri}")
+        return cls(driver)
 
     def close(self):
         """Close Neo4j driver connection."""
-        if self.driver:
-            self.driver.close()
-            logger.debug("Neo4j connection closed")
+        self.driver.close()
+        logger.debug("Neo4j connection closed")
 
     def clear_database(self):
         """Clear all nodes and relationships from database."""
@@ -108,16 +170,9 @@ class Neo4jLoader:
 
         logger.info(f"✓ Created {len(indexes)} indexes")
 
-    def load_cypher_file(self, file_path: Path, batch_size: int = 100, create_indexes: bool = True):
+    def load_cypher_file(self, file_path: Path, batch_size: int = 100):
         """
         Load Cypher statements from file.
-
-        Args:
-            file_path: Path to Cypher file
-            batch_size: Number of statements to execute per batch
-            create_indexes: Whether to auto-create indexes before loading (default: True)
-                           Set to False when loading schema files that define their own
-                           constraints, as Neo4j 5.x constraints implicitly create indexes
 
         Note on Neo4j 5.x Index/Constraint Behavior:
             In Neo4j 5.x, creating a UNIQUE constraint automatically creates a backing index.
@@ -126,72 +181,34 @@ class Neo4jLoader:
             "There already exists an index. A constraint cannot be created until the
              index has been dropped."
 
-            Therefore:
-            - Use create_indexes=True (default) for runtime data files
-            - Use create_indexes=False for schema files containing UNIQUE constraints
+            Therefore call create_indexes() only for runtime data files, not before
+            loading schema files containing UNIQUE constraints.
         """
         logger.info(f"Loading Cypher from file: {file_path}")
-
-        if not file_path.exists():
-            logger.error(f"File not found: {file_path}")
-            raise FileNotFoundError(f"File not found: {file_path}")
-
-        # Read and parse Cypher statements
-        statements = []
-        current_statement = []
-
-        with open(file_path, 'r') as f:
-            for line in f:
-                line = line.strip()
-
-                # Skip comments and empty lines
-                if not line or line.startswith('//'):
-                    continue
-
-                current_statement.append(line)
-
-                # Statement ends with semicolon
-                if line.endswith(';'):
-                    statement = ' '.join(current_statement)
-                    statements.append(statement)
-                    current_statement = []
-
+        statements = parse_cypher_file(file_path)
         logger.info(f"Parsed {len(statements)} Cypher statements from file")
-
-        # Load statements
         self.load_cypher_statements(statements, batch_size)
 
     def load_cypher_statements(self, statements: List[str], batch_size: int = 100):
-        """Load list of Cypher statements into Neo4j."""
-        logger.info(f"Loading {len(statements)} Cypher statements...")
+        """Load a list of Cypher statements (or multi-statement strings) into Neo4j."""
+        node_statements, relationship_statements = order_statements(statements)
 
-        # Split into CREATE and MATCH statements
-        create_statements = []
-        match_statements = []
+        logger.info(f"  Node statements: {len(node_statements)}")
+        logger.info(f"  Relationship statements: {len(relationship_statements)}")
 
-        for stmt in statements:
-            if stmt.strip().startswith('CREATE'):
-                create_statements.append(stmt)
-            elif stmt.strip().startswith('MATCH') or stmt.strip().startswith('MERGE'):
-                match_statements.append(stmt)
-            else:
-                # Unknown statement type - treat as CREATE
-                create_statements.append(stmt)
+        self._execute_batch(node_statements, "Creating nodes", batch_size)
+        self._execute_batch(relationship_statements, "Creating relationships", batch_size)
 
-        logger.info(f"  CREATE statements: {len(create_statements)}")
-        logger.info(f"  MATCH/MERGE statements: {len(match_statements)}")
-
-        # Execute CREATE statements first (nodes)
-        self._execute_batch(create_statements, "Creating nodes", batch_size)
-
-        # Execute MATCH/MERGE statements (relationships)
-        self._execute_batch(match_statements, "Creating relationships", batch_size)
-
-        logger.info(f"✓ Loaded {len(statements)} statements")
+        logger.info(f"✓ Loaded {len(node_statements) + len(relationship_statements)} statements")
         self._log_stats()
 
     def _execute_batch(self, statements: List[str], description: str, batch_size: int):
-        """Execute statements in batches."""
+        """
+        Execute statements in one session, one auto-commit call each.
+
+        batch_size only sets the progress bar step. A failing statement is
+        logged and counted in stats['errors']; the remaining statements still run.
+        """
         if not statements:
             return
 
@@ -225,7 +242,7 @@ class Neo4jLoader:
         logger.info("=" * 60)
 
     def validate_graph(self):
-        """Run validation queries to check graph consistency."""
+        """Run count queries to check graph consistency."""
         logger.info("Validating knowledge graph...")
 
         validations = [
@@ -258,6 +275,9 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
+  # Parse only: report statement counts, do not connect
+  python3 load_to_neo4j.py --input runtime_data.cql --dry-run
+
   # Load schema file (with UNIQUE constraints) - SKIP auto-indexes
   python3 load_to_neo4j.py --input neo4j_schema.cql --skip-auto-indexes \\
     --neo4j-url bolt://localhost:7687 --neo4j-user neo4j --neo4j-password password
@@ -266,12 +286,8 @@ Examples:
   python3 load_to_neo4j.py --input runtime_data.cql \\
     --neo4j-url bolt://localhost:7687 --neo4j-user neo4j --neo4j-password password
 
-  # Clear database first, then load
-  python3 load_to_neo4j.py --input runtime_graph.cql --clear-first \\
-    --neo4j-url bolt://localhost:7687 --neo4j-user neo4j --neo4j-password password
-
-  # Load and validate
-  python3 load_to_neo4j.py --input runtime_graph.cql --validate \\
+  # Clear database first (asks for confirmation), then load and validate
+  python3 load_to_neo4j.py --input runtime_graph.cql --clear-first --validate \\
     --neo4j-url bolt://localhost:7687 --neo4j-user neo4j --neo4j-password password
 
 Note on Neo4j 5.x:
@@ -280,43 +296,18 @@ Note on Neo4j 5.x:
   are created first, constraint creation will fail with "index already exists" error.
 """
     )
-    parser.add_argument(
-        '--input',
-        required=True,
-        type=Path,
-        help='Input Cypher file (.cql)'
-    )
-    parser.add_argument(
-        '--neo4j-url',
-        default='bolt://localhost:7687',
-        help='Neo4j connection URL (default: bolt://localhost:7687)'
-    )
-    parser.add_argument(
-        '--neo4j-user',
-        default='neo4j',
-        help='Neo4j username (default: neo4j)'
-    )
-    parser.add_argument(
-        '--neo4j-password',
-        required=True,
-        help='Neo4j password'
-    )
-    parser.add_argument(
-        '--batch-size',
-        type=int,
-        default=100,
-        help='Batch size for loading statements (default: 100)'
-    )
-    parser.add_argument(
-        '--clear-first',
-        action='store_true',
-        help='Clear database before loading (DESTRUCTIVE!)'
-    )
-    parser.add_argument(
-        '--validate',
-        action='store_true',
-        help='Run validation queries after loading'
-    )
+    parser.add_argument('--input', required=True, type=Path, help='Input Cypher file (.cql)')
+    parser.add_argument('--dry-run', action='store_true',
+                        help='Parse the file and report statement counts without connecting to Neo4j')
+    parser.add_argument('--neo4j-url', default='bolt://localhost:7687',
+                        help='Neo4j connection URL (default: bolt://localhost:7687)')
+    parser.add_argument('--neo4j-user', default='neo4j', help='Neo4j username (default: neo4j)')
+    parser.add_argument('--neo4j-password', help='Neo4j password (required unless --dry-run)')
+    parser.add_argument('--batch-size', type=int, default=100,
+                        help='Statements per progress-bar step (default: 100)')
+    parser.add_argument('--clear-first', action='store_true',
+                        help='Clear database before loading (DESTRUCTIVE, asks for confirmation)')
+    parser.add_argument('--validate', action='store_true', help='Run count queries after loading')
     parser.add_argument(
         '--skip-auto-indexes',
         action='store_true',
@@ -324,25 +315,31 @@ Note on Neo4j 5.x:
              'In Neo4j 5.x, UNIQUE constraints implicitly create indexes, so pre-creating regular '
              'indexes will cause constraint creation to fail.'
     )
-    parser.add_argument(
-        '--verbose',
-        action='store_true',
-        help='Enable verbose logging'
-    )
+    parser.add_argument('--verbose', action='store_true', help='Enable verbose logging')
 
     args = parser.parse_args()
 
     if args.verbose:
         logger.setLevel(logging.DEBUG)
 
-    # Create loader
+    if args.dry_run:
+        try:
+            statements = parse_cypher_file(args.input)
+        except FileNotFoundError as e:
+            logger.error(str(e))
+            sys.exit(1)
+        node_statements, relationship_statements = order_statements(statements)
+        print(f"{args.input}: {len(node_statements)} node statements, "
+              f"{len(relationship_statements)} relationship statements (dry run, nothing loaded)")
+        return
+
+    if not args.neo4j_password:
+        parser.error("--neo4j-password is required unless --dry-run is given")
+
     try:
-        loader = Neo4jLoader(
-            uri=args.neo4j_url,
-            user=args.neo4j_user,
-            password=args.neo4j_password
-        )
-    except Exception:
+        loader = Neo4jLoader.connect(args.neo4j_url, args.neo4j_user, args.neo4j_password)
+    except Exception as e:
+        logger.error(f"Failed to connect to Neo4j: {e}")
         sys.exit(1)
 
     try:
@@ -359,21 +356,20 @@ Note on Neo4j 5.x:
             loader.create_indexes()
         else:
             logger.info("Skipping automatic index creation (--skip-auto-indexes specified)")
-            logger.info("Note: Schema file should define its own constraints/indexes")
 
-        # Load Cypher file
-        loader.load_cypher_file(args.input, batch_size=args.batch_size, create_indexes=not args.skip_auto_indexes)
+        try:
+            loader.load_cypher_file(args.input, batch_size=args.batch_size)
+        except FileNotFoundError as e:
+            logger.error(str(e))
+            sys.exit(1)
 
-        # Validate if requested
         if args.validate:
             loader.validate_graph()
 
-        # Check for errors
         if loader.stats['errors'] > 0:
             logger.warning(f"⚠ Completed with {loader.stats['errors']} errors")
             sys.exit(1)
-        else:
-            logger.info("✓ Loading completed successfully")
+        logger.info("✓ Loading completed successfully")
 
     finally:
         loader.close()

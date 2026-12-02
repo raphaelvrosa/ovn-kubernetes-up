@@ -7,6 +7,12 @@
 #   also    - further (source, symbol) pairs the same page covers
 #   tests   - unit test files that live outside the controller's package or are not named after its source
 #   e2e_features - feature labels from test/e2e/feature that exercise it (used by generate-coverage-matrix.py)
+#   runs_in - processes the controller is started in, when that is more than the one its tier
+#             implies: a non-empty list of cluster-manager, zone, node, identity (the
+#             ovnkube-identity binary). Without it, tier cluster-manager, zone and node map
+#             to that one process and tier network-manager to cluster-manager, zone and node.
+#             "not_documented" entries of kind reconciler or helper have no tier and must
+#             give it. docs/ontology/scripts/generate_controllers.py reads it.
 # Every controller type found in the code must appear here, either under
 # "controllers" or under "not_documented" with the reason it has no page.
 
@@ -202,6 +208,7 @@ controllers:
     source: go-controller/pkg/ovn/controller/apbroute/external_controller.go
     symbol: externalPolicyManager
     purpose: Policy, namespace and pod processing shared by the APB route controllers
+    runs_in: [zone, node]
   - name: Unidling Controller
     tier: zone
     page: ovn-controller/unidling-controller.md
@@ -254,6 +261,7 @@ controllers:
     source: go-controller/pkg/controllers/node/node_controller.go
     symbol: NodeController
     purpose: Shared Node watcher that fans each node event out to one reconcile per registered network; the cluster manager runs a second instance
+    runs_in: [zone, cluster-manager]
   - name: Route Import Controller
     tier: zone
     page: ovn-controller/routeimport-controller.md
@@ -369,6 +377,7 @@ controllers:
       - {source: go-controller/pkg/networkmanager/pod_tracker.go, symbol: PodTrackerController}
       - {source: go-controller/pkg/networkmanager/egressip_tracker.go, symbol: EgressIPTrackerController}
     purpose: Turns NetworkAttachmentDefinitions into network configurations
+    runs_in: [cluster-manager, zone, node]
   - name: Network Controller
     tier: network-manager
     page: networkmanager/network-controller.md
@@ -377,6 +386,7 @@ controllers:
     also:
       - {source: go-controller/pkg/networkmanager/network_controller.go, symbol: networkControllerState}
     purpose: Starts, reconciles and stops the per-network controllers
+    runs_in: [cluster-manager, zone, node]
 
 # Controller types in the code that have no page of their own, and why.
 #   kind - what the type is, so that consumers such as the ontology can decide
@@ -386,15 +396,15 @@ controllers:
 not_documented:
   - {source: go-controller/pkg/controllermanager/controller_manager.go, symbol: ControllerManager, kind: wiring, reason: "Process wiring that starts the zone controllers, not a reconciler"}
   - {source: go-controller/pkg/controllermanager/node_controller_manager.go, symbol: NodeControllerManager, kind: wiring, reason: "Process wiring that starts the node controllers, not a reconciler"}
-  - {source: go-controller/pkg/csrapprover/approver.go, symbol: OVNKubeCSRController, kind: reconciler, reason: "Approves node certificate requests and touches no network state; covered for users by docs/features/infrastructure-security-controls/node-identity.md"}
-  - {source: go-controller/pkg/node/iprulemanager/ip_rule_manager.go, symbol: Controller, kind: helper, reason: "Node helper that owns ip rules for other controllers"}
-  - {source: go-controller/pkg/node/linkmanager/link_network_manager.go, symbol: Controller, kind: helper, reason: "Node helper that owns link addresses for other controllers"}
-  - {source: go-controller/pkg/node/managementport/port_linux.go, symbol: managementPortController, kind: helper, reason: "Part of the default node network controller"}
-  - {source: go-controller/pkg/node/managementport/port_udn_linux.go, symbol: UDNManagementPortController, kind: helper, reason: "Part of the user defined node network controller"}
-  - {source: go-controller/pkg/node/netlinkdevicemanager/controller.go, symbol: Controller, kind: helper, reason: "Node helper that owns netlink devices for other controllers"}
-  - {source: go-controller/pkg/node/nftelementmanager/nft_element_manager.go, symbol: Controller, kind: helper, reason: "Node helper that owns nftables set elements for other controllers"}
-  - {source: go-controller/pkg/node/routemanager/route_manager.go, symbol: Controller, kind: helper, reason: "Node helper that owns routes for other controllers"}
-  - {source: go-controller/pkg/node/vrfmanager/vrf_manager.go, symbol: Controller, kind: helper, reason: "Node helper that owns VRF devices for other controllers"}
+  - {source: go-controller/pkg/csrapprover/approver.go, symbol: OVNKubeCSRController, kind: reconciler, runs_in: [identity], reason: "Approves node certificate requests and touches no network state; covered for users by docs/features/infrastructure-security-controls/node-identity.md"}
+  - {source: go-controller/pkg/node/iprulemanager/ip_rule_manager.go, symbol: Controller, kind: helper, runs_in: [node], reason: "Node helper that owns ip rules for other controllers"}
+  - {source: go-controller/pkg/node/linkmanager/link_network_manager.go, symbol: Controller, kind: helper, runs_in: [node], reason: "Node helper that owns link addresses for other controllers"}
+  - {source: go-controller/pkg/node/managementport/port_linux.go, symbol: managementPortController, kind: helper, runs_in: [node], reason: "Part of the default node network controller"}
+  - {source: go-controller/pkg/node/managementport/port_udn_linux.go, symbol: UDNManagementPortController, kind: helper, runs_in: [node], reason: "Part of the user defined node network controller"}
+  - {source: go-controller/pkg/node/netlinkdevicemanager/controller.go, symbol: Controller, kind: helper, runs_in: [node], reason: "Node helper that owns netlink devices for other controllers"}
+  - {source: go-controller/pkg/node/nftelementmanager/nft_element_manager.go, symbol: Controller, kind: helper, runs_in: [node], reason: "Node helper that owns nftables set elements for other controllers"}
+  - {source: go-controller/pkg/node/routemanager/route_manager.go, symbol: Controller, kind: helper, runs_in: [node], reason: "Node helper that owns routes for other controllers"}
+  - {source: go-controller/pkg/node/vrfmanager/vrf_manager.go, symbol: Controller, kind: helper, runs_in: [node], reason: "Node helper that owns VRF devices for other controllers"}
   - {source: go-controller/pkg/sbdb/controller_event.go, symbol: ControllerEvent, kind: database-model, reason: "Southbound database model, not a controller"}
   - {source: go-controller/pkg/util/kube.go, symbol: OVNKubeControllerClientset, kind: client, reason: "Client set, not a controller"}
   - {source: go-controller/pkg/vswitchd/controller.go, symbol: Controller, kind: database-model, reason: "Open vSwitch database model, not a controller"}

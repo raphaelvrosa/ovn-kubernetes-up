@@ -38,6 +38,7 @@ CONTROLLER_TYPE = re.compile(r'^type\s+([A-Za-z0-9_]*[cC]ontroller[A-Za-z0-9_]*)
 SKIP_PARTS = ('vendor', 'mocks', 'testing')
 PAGES_OUTSIDE_REGISTRY = {'index.md', 'CROSS_REFERENCE_MATRIX.md'}
 KINDS = ('reconciler', 'helper', 'wiring', 'client', 'database-model')
+PROCESSES = ('cluster-manager', 'zone', 'node', 'identity')
 
 TIERS = [
     ('cluster-manager', 'Cluster-Level Controllers (ovnkube-cluster-manager)',
@@ -87,6 +88,17 @@ def anchors(entry: Dict) -> List[Tuple[str, str]]:
     return pairs
 
 
+def check_runs_in(name: str, runs_in) -> List[str]:
+    """Return the problems with one entry's runs_in list."""
+    if not isinstance(runs_in, list) or not runs_in:
+        return [f"{name}: runs_in must be a non-empty list"]
+    problems = [f"{name}: runs_in value {process!r} is not one of {', '.join(PROCESSES)}"
+                for process in runs_in if process not in PROCESSES]
+    if len(set(runs_in)) != len(runs_in):
+        problems.append(f"{name}: runs_in lists a process more than once")
+    return problems
+
+
 def validate(registry: Dict) -> List[str]:
     problems: List[str] = []
     accounted: Set[Tuple[str, str]] = set()
@@ -101,6 +113,8 @@ def validate(registry: Dict) -> List[str]:
             problems.append(f"{entry['name']}: page does not exist: docs/controllers/{page}")
         if entry['tier'] not in {tier for tier, _, _ in TIERS}:
             problems.append(f"{entry['name']}: unknown tier {entry['tier']}")
+        if 'runs_in' in entry:
+            problems += check_runs_in(entry['name'], entry['runs_in'])
         for test in entry.get('tests', []):
             if not (REPO_ROOT / test).is_file():
                 problems.append(f"{entry['name']}: test file does not exist: {test}")
@@ -114,6 +128,10 @@ def validate(registry: Dict) -> List[str]:
             problems.append(f"not_documented: {entry['source']} does not define {entry['symbol']}")
         if entry.get('kind') not in KINDS:
             problems.append(f"not_documented: {entry['symbol']} in {entry['source']}: kind must be one of {', '.join(KINDS)}")
+        if entry.get('kind') in ('reconciler', 'helper'):
+            # Reason: the ontology models these and needs the process they run in.
+            problems += check_runs_in(f"not_documented: {entry['symbol']} in {entry['source']}",
+                                      entry.get('runs_in'))
         accounted.add((entry['source'], entry['symbol']))
 
     for source, symbol in sorted(discover_controller_types() - accounted):

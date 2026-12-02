@@ -1,6 +1,12 @@
 # OWL Ontology to Neo4j Schema Importer
 
-Converts OWL ontology (Turtle format) to Neo4j schema constraints and indexes.
+Converts the merged OWL ontology (`docs/ontology/schema/merged/ovnk-merged.ttl`, all
+terms in the `ovnk:` namespace) to Neo4j schema constraints and indexes. The committed
+output is `neo4j_schema.cql`; regenerate it after the ontology is rebuilt:
+
+```bash
+python3 import_ontology_schema.py --output neo4j_schema.cql
+```
 
 ## Overview
 
@@ -47,8 +53,8 @@ python3 import_ontology_schema.py \
 
 ```bash
 python3 import_ontology_schema.py \
-  --ontology-file ../../schema/handwritten/base.ttl \
-  --output base_schema.cql
+  --ontology-file ../../schema/core.ttl \
+  --output core_schema.cql
 ```
 
 ## OWL to Neo4j Mapping
@@ -233,9 +239,9 @@ cypher-shell -u neo4j -p password < runtime_data.cql
 **Alternative: Use Loader**
 
 ```bash
-# Load schema
+# Load schema (constraints create their own indexes)
 python3 ../loader/load_to_neo4j.py \
-  --input neo4j_schema.cql \
+  --input neo4j_schema.cql --skip-auto-indexes \
   --neo4j-url bolt://localhost:7687 \
   --neo4j-user neo4j \
   --neo4j-password password
@@ -359,7 +365,7 @@ EXPLAIN MATCH (p:Pod {namespace: 'default'}) RETURN p
 - **Merged Ontology**: `../../schema/merged/ovnk-merged.ttl`
 - **Neo4j Loader**: `../loader/load_to_neo4j.py`
 - **Test Suite**: `../tests/test_schema_importer.py`
-- **Implementation Plan**: `../RUNTIME_KG_IMPLEMENTATION_PLAN.md`
+- **Implementation Plan**: `../../RUNTIME_KG_IMPLEMENTATION_PLAN.md`
 
 ## References
 
