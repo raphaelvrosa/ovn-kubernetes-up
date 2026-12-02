@@ -1,0 +1,1599 @@
+_uuid               : 4c5956c0-f53b-41b3-8a8f-cf35127bb4f1
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : f359c53f-3005-4ded-8ca8-eb893c3e60d7
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : 9fa3f2e2-69c6-48a0-8a4a-864ea06190bb
+logical_port        : cr-rtos-ovn-worker
+mac                 : ["0a:58:0a:f4:02:01 10.244.2.1/24"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {always-redirect="true", distributed-port=rtos-ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 4
+type                : chassisredirect
+up                  : true
+virtual_parent      : []
+
+_uuid               : f7770a81-8569-4435-9a8d-8e09d49a37dc
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : 336c6a8d-f0c5-47f0-8ee6-40a3244cc297
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : trtos-cluster_udn_red_ovn_layer2_switch
+mac                 : ["0a:58:0a:3c:00:01 10.60.0.1/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {chassis-redirect-port=cr-trtos-cluster_udn_red_ovn_layer2_switch, peer=stotr-cluster_udn_red_ovn_layer2_switch}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : e447d8c2-f70d-411d-b694-941d25ec21b8
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 963b2f47-fbcc-4c1c-b582-d2514de34d01
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : etor-GR_cluster_udn_green_ovn-worker
+mac                 : ["6e:d0:ee:45:53:d9"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : ["6e:d0:ee:45:53:d9 169.254.0.13 172.18.0.3"]
+options             : {l3gateway-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca", peer=rtoe-GR_cluster_udn_green_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : l3gateway
+up                  : true
+virtual_parent      : []
+
+_uuid               : 3c2bd542-b1cd-44d1-8f6f-78d5146a6273
+additional_chassis  : []
+additional_encap    : []
+chassis             : d6484284-b583-476f-ac63-0c66577117c6
+datapath            : c654d7f9-b776-4864-9768-ee9472b73e1f
+encap               : []
+external_ids        : {node=ovn-worker2}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : tstor-ovn-worker2
+mac                 : ["0a:58:64:58:00:04 100.88.0.4/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {is-remote-nb-bound="true", requested-chassis="48318b4f-7fde-4d9d-aadd-a2fc5f1a7251", requested-tnl-key="4"}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : d6484284-b583-476f-ac63-0c66577117c6
+tag                 : []
+tunnel_key          : 4
+type                : remote
+up                  : false
+virtual_parent      : []
+
+_uuid               : 81c17243-93c4-4423-9feb-89984a01e9ac
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 6978832c-c2cc-4b07-bfe6-6b3dc63e87b7
+encap               : []
+external_ids        : {"k8s.ovn.org/nad"="tenant-red/red", "k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2, namespace=tenant-red, pod="true"}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : tenant.red.red_tenant-red_red-a
+mac                 : ["0a:58:0a:3c:00:04 10.60.0.4"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {iface-id-ver="6e695763-c18b-4265-bfcd-c05fa687ad7d", requested-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca"}
+parent_port         : []
+port_security       : ["0a:58:0a:3c:00:04 10.60.0.4"]
+requested_additional_chassis: []
+requested_chassis   : 32bd7703-7531-48a7-90bb-44537af008df
+tag                 : []
+tunnel_key          : 5
+type                : ""
+up                  : true
+virtual_parent      : []
+
+_uuid               : a05f22c4-aae0-4735-81f0-2330fd1555ff
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : f8bd1228-d631-46a1-b286-acb4fca98ddf
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : rtoj-GR_ovn-worker
+mac                 : ["0a:58:64:40:00:03 100.64.0.3/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {l3gateway-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca", peer=jtor-GR_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : l3gateway
+up                  : true
+virtual_parent      : []
+
+_uuid               : 3374fb87-a363-4296-9638-2318334eaa97
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : 72cfb0da-9207-41d2-8110-6f8e022e569d
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : rtos-cluster_udn_green_ovn-worker
+mac                 : ["0a:58:0a:28:00:01 10.40.0.1/24"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {chassis-redirect-port=cr-rtos-cluster_udn_green_ovn-worker, peer=stor-cluster_udn_green_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : 4de8c287-bd30-4a55-9337-50027f7e3235
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 14470cbb-d746-48f0-8501-3e72a4d42677
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : k8s-ovn-worker
+mac                 : ["0a:58:0a:f4:02:02 10.244.2.2"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : ""
+up                  : true
+virtual_parent      : []
+
+_uuid               : be652307-f7b6-4527-9a45-418d1a12b8e1
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : 14470cbb-d746-48f0-8501-3e72a4d42677
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : stor-ovn-worker
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : ["0a:58:0a:f4:02:01 10.244.2.1 is_chassis_resident(\"cr-rtos-ovn-worker\")"]
+options             : {peer=rtos-ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : 749ef7c8-92a6-4ba5-9e00-0830cbcf99c8
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 20d71824-fc37-4e49-b180-0c5500674b2e
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : rtotr-GR_cluster_udn_red_ovn-worker
+mac                 : ["0a:58:64:41:00:03 100.65.0.3/16 100.88.0.7/31"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {l3gateway-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca", peer=trtor-GR_cluster_udn_red_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : l3gateway
+up                  : true
+virtual_parent      : []
+
+_uuid               : 7de7b408-cb90-4305-878b-80ace24a308d
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : f1a673f8-1d11-4aa4-bcdf-9670bf809e4e
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : rtoe-GR_tenant.blue_blue_ovn-worker
+mac                 : ["6e:d0:ee:45:53:d9 169.254.0.11/32 172.18.0.3/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {l3gateway-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca", peer=etor-GR_tenant.blue_blue_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : l3gateway
+up                  : true
+virtual_parent      : []
+
+_uuid               : f5252fc9-59bb-489f-8b9f-becd8b869ed8
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 14470cbb-d746-48f0-8501-3e72a4d42677
+encap               : []
+external_ids        : {namespace=tenant-blue, pod="true"}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : tenant-blue_blue-a
+mac                 : ["0a:58:0a:f4:02:04 10.244.2.4"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {iface-id-ver="4d93a172-8d63-46c9-938e-8ca865644cff", requested-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca"}
+parent_port         : []
+port_security       : ["0a:58:0a:f4:02:04 10.244.2.4"]
+requested_additional_chassis: []
+requested_chassis   : 32bd7703-7531-48a7-90bb-44537af008df
+tag                 : []
+tunnel_key          : 5
+type                : ""
+up                  : true
+virtual_parent      : []
+
+_uuid               : 085a1fc9-576e-466d-9ee6-45ab80b52eff
+additional_chassis  : []
+additional_encap    : []
+chassis             : d6484284-b583-476f-ac63-0c66577117c6
+datapath            : 9580263c-d43b-4cd8-a996-ba529886e0aa
+encap               : []
+external_ids        : {node=ovn-worker2}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : cluster_udn_green_tstor-ovn-worker2
+mac                 : ["0a:58:64:58:00:04 100.88.0.4/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {is-remote-nb-bound="true", requested-chassis="48318b4f-7fde-4d9d-aadd-a2fc5f1a7251", requested-tnl-key="4"}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : d6484284-b583-476f-ac63-0c66577117c6
+tag                 : []
+tunnel_key          : 4
+type                : remote
+up                  : false
+virtual_parent      : []
+
+_uuid               : 09bd4e89-724d-4993-81ef-ae5674b5306d
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : fd59a458-09fb-4282-bcb8-a55851c711ee
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : jtor-GR_ovn-worker
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {l3gateway-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca", peer=rtoj-GR_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : l3gateway
+up                  : true
+virtual_parent      : []
+
+_uuid               : 83351f0a-4626-4bb6-926a-500a8ad6dddc
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 41b486d5-cc46-4dff-9b39-31ca81f41947
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : jtor-GR_tenant.blue_blue_ovn-worker
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {l3gateway-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca", peer=rtoj-GR_tenant.blue_blue_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : l3gateway
+up                  : true
+virtual_parent      : []
+
+_uuid               : 5b5d4aca-ed3e-4bf9-a277-e33cc0ad357e
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 72cfb0da-9207-41d2-8110-6f8e022e569d
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : 00c5314b-0656-49af-8924-e4e3307a673c
+logical_port        : cr-rtos-cluster_udn_green_ovn-worker
+mac                 : ["0a:58:0a:28:00:01 10.40.0.1/24"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {always-redirect="true", distributed-port=rtos-cluster_udn_green_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 3
+type                : chassisredirect
+up                  : true
+virtual_parent      : []
+
+_uuid               : 467d148b-5eb7-4bb0-9fe0-fa7121b48192
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : 336c6a8d-f0c5-47f0-8ee6-40a3244cc297
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : trtor-GR_cluster_udn_red_ovn-worker
+mac                 : ["0a:58:64:58:00:06 100.88.0.6/31"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {peer=rtotr-GR_cluster_udn_red_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 13
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : cf6b1dcb-75da-4b54-a73d-17ff01edd258
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : fd59a458-09fb-4282-bcb8-a55851c711ee
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : jtor-ovn_cluster_router
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {peer=rtoj-ovn_cluster_router}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : 7a03ba8e-6158-4399-8f6a-959fdffe3a60
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 66546a1e-dcf1-4fe9-9ed0-7936167e1547
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : etor-GR_ovn-worker
+mac                 : ["6e:d0:ee:45:53:d9"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : ["6e:d0:ee:45:53:d9 172.18.0.3"]
+options             : {l3gateway-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca", peer=rtoe-GR_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : l3gateway
+up                  : true
+virtual_parent      : []
+
+_uuid               : 4c35b0cf-ded2-4aeb-a8a2-3d33cdf57d94
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : 41b486d5-cc46-4dff-9b39-31ca81f41947
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : jtor-tenant.blue_blue_ovn_cluster_router
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {peer=rtoj-tenant.blue_blue_ovn_cluster_router}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : 7250890f-9c21-453e-a02d-71466d93e463
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : df41c929-f47c-4ef0-9a90-d107dd17adce
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : 7f58fb45-2d3e-4b33-9325-509051bc696e
+logical_port        : cr-stor-tenant.blue_blue_ovn-worker
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {distributed-port=stor-tenant.blue_blue_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 3
+type                : chassisredirect
+up                  : true
+virtual_parent      : []
+
+_uuid               : 0b98c8cf-76a8-4745-befb-605b69c9d62e
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : fa350032-b304-4270-8f2d-8c25e13c4790
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : rtos-tenant.blue_blue_ovn-worker
+mac                 : ["0a:58:0a:14:02:01 10.20.2.1/24"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {chassis-redirect-port=cr-rtos-tenant.blue_blue_ovn-worker, peer=stor-tenant.blue_blue_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : 4e2b1410-8f6b-41f7-931b-1fc3e984bffc
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : f359c53f-3005-4ded-8ca8-eb893c3e60d7
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : rtoj-ovn_cluster_router
+mac                 : ["0a:58:64:40:00:01 100.64.0.1/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {peer=jtor-ovn_cluster_router}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : 0201dc50-57ea-4404-ba69-29fb85d14f96
+additional_chassis  : []
+additional_encap    : []
+chassis             : d6484284-b583-476f-ac63-0c66577117c6
+datapath            : 7dee8bc0-54bb-4e72-8ffd-a10a785c55a5
+encap               : []
+external_ids        : {node=ovn-worker2}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : tenant.blue_blue_tstor-ovn-worker2
+mac                 : ["0a:58:64:58:00:04 100.88.0.4/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {is-remote-nb-bound="true", requested-chassis="48318b4f-7fde-4d9d-aadd-a2fc5f1a7251", requested-tnl-key="4"}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : d6484284-b583-476f-ac63-0c66577117c6
+tag                 : []
+tunnel_key          : 4
+type                : remote
+up                  : false
+virtual_parent      : []
+
+_uuid               : 6cfb5c52-930a-4df9-9efc-3cbaf81509c1
+additional_chassis  : []
+additional_encap    : []
+chassis             : e6427cbb-670a-4c75-a4d7-a4ae642e1e08
+datapath            : 9580263c-d43b-4cd8-a996-ba529886e0aa
+encap               : []
+external_ids        : {node=ovn-control-plane}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : cluster_udn_green_tstor-ovn-control-plane
+mac                 : ["0a:58:64:58:00:02 100.88.0.2/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {is-remote-nb-bound="true", requested-chassis="75c14725-76fd-4d09-a528-95df8e0f8047", requested-tnl-key="2"}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : e6427cbb-670a-4c75-a4d7-a4ae642e1e08
+tag                 : []
+tunnel_key          : 2
+type                : remote
+up                  : false
+virtual_parent      : []
+
+_uuid               : 5b010093-a653-4da2-846e-e4d6831abf6c
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 4b5976f2-9b8f-4213-8c3e-87774838cd3e
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : 00c5314b-0656-49af-8924-e4e3307a673c
+logical_port        : cr-stor-cluster_udn_green_ovn-worker
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {distributed-port=stor-cluster_udn_green_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 3
+type                : chassisredirect
+up                  : true
+virtual_parent      : []
+
+_uuid               : 97d73154-c6f0-4c72-8716-ae6cecb24c06
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 14470cbb-d746-48f0-8501-3e72a4d42677
+encap               : []
+external_ids        : {namespace=tenant-red, pod="true"}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : tenant-red_red-a
+mac                 : ["0a:58:0a:f4:02:05 10.244.2.5"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {iface-id-ver="6e695763-c18b-4265-bfcd-c05fa687ad7d", requested-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca"}
+parent_port         : []
+port_security       : ["0a:58:0a:f4:02:05 10.244.2.5"]
+requested_additional_chassis: []
+requested_chassis   : 32bd7703-7531-48a7-90bb-44537af008df
+tag                 : []
+tunnel_key          : 6
+type                : ""
+up                  : true
+virtual_parent      : []
+
+_uuid               : 1605a595-a7b2-4dd7-945f-ceb5c0f80669
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : f359c53f-3005-4ded-8ca8-eb893c3e60d7
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : rtots-ovn-worker
+mac                 : ["0a:58:64:58:00:03 100.88.0.3/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {peer=tstor-ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : 7dcbf1d5-9cca-4da1-85e3-54a32370f410
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 08ab74cb-dc64-4c9b-9d4f-761347f49a83
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : jtor-GR_cluster_udn_green_ovn-worker
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {l3gateway-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca", peer=rtoj-GR_cluster_udn_green_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : l3gateway
+up                  : true
+virtual_parent      : []
+
+_uuid               : 86010955-77b7-4df4-a2ad-e09dbe07fbfb
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : aae64921-dc83-4559-910f-72ba8162d3c8
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : etor-GR_cluster_udn_red_ovn-worker
+mac                 : ["6e:d0:ee:45:53:d9"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : ["6e:d0:ee:45:53:d9 169.254.0.15 172.18.0.3"]
+options             : {l3gateway-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca", peer=rtoe-GR_cluster_udn_red_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : l3gateway
+up                  : true
+virtual_parent      : []
+
+_uuid               : 252f3797-540a-4a8f-a0ea-c3b73cf09b0e
+additional_chassis  : []
+additional_encap    : []
+chassis             : e6427cbb-670a-4c75-a4d7-a4ae642e1e08
+datapath            : c654d7f9-b776-4864-9768-ee9472b73e1f
+encap               : []
+external_ids        : {node=ovn-control-plane}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : tstor-ovn-control-plane
+mac                 : ["0a:58:64:58:00:02 100.88.0.2/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {is-remote-nb-bound="true", requested-chassis="75c14725-76fd-4d09-a528-95df8e0f8047", requested-tnl-key="2"}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : e6427cbb-670a-4c75-a4d7-a4ae642e1e08
+tag                 : []
+tunnel_key          : 2
+type                : remote
+up                  : false
+virtual_parent      : []
+
+_uuid               : ea873559-0cc0-46b8-8fd2-62d495777e2b
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : 72cfb0da-9207-41d2-8110-6f8e022e569d
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : rtoj-cluster_udn_green_ovn_cluster_router
+mac                 : ["0a:58:64:41:00:01 100.65.0.1/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {peer=jtor-cluster_udn_green_ovn_cluster_router}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : d401f699-d2b6-4e92-8770-5ee17b5e0b17
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 20cf8b58-06d7-407b-b443-5882d1d08bb2
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : etor-GR_tenant.blue_blue_ovn-worker
+mac                 : ["6e:d0:ee:45:53:d9"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : ["6e:d0:ee:45:53:d9 169.254.0.11 172.18.0.3"]
+options             : {l3gateway-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca", peer=rtoe-GR_tenant.blue_blue_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : l3gateway
+up                  : true
+virtual_parent      : []
+
+_uuid               : 607b8159-0e76-4a9e-8d84-6ef0211283c8
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : fa350032-b304-4270-8f2d-8c25e13c4790
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : tenant.blue_blue_rtots-ovn-worker
+mac                 : ["0a:58:64:58:00:03 100.88.0.3/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {peer=tenant.blue_blue_tstor-ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 4
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : 9198341c-0504-485c-b2f5-a6c0b1353bc5
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 6978832c-c2cc-4b07-bfe6-6b3dc63e87b7
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+gateway_chassis     : []
+ha_chassis_group    : 09c8a758-ca9e-4ea1-905f-f0d8b0b1664b
+logical_port        : cr-stotr-cluster_udn_red_ovn_layer2_switch
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {distributed-port=stotr-cluster_udn_red_ovn_layer2_switch}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 3
+type                : chassisredirect
+up                  : true
+virtual_parent      : []
+
+_uuid               : 5e87fedd-09ae-492b-8b33-b98cd841bb4b
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : 4b5976f2-9b8f-4213-8c3e-87774838cd3e
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : stor-cluster_udn_green_ovn-worker
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : ["0a:58:0a:28:00:01 10.40.0.1 is_chassis_resident(\"cr-rtos-cluster_udn_green_ovn-worker\")"]
+options             : {peer=rtos-cluster_udn_green_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : ac0fd7dd-81c9-47bc-abf6-755bddf4b428
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : 963b2f47-fbcc-4c1c-b582-d2514de34d01
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : breth0_cluster_udn_green_ovn-worker
+mac                 : [unknown]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {network_name=physnet}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : localnet
+up                  : false
+virtual_parent      : []
+
+_uuid               : 00d43a1d-2653-4bef-95c7-ce5cd4c7cbdc
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : c654d7f9-b776-4864-9768-ee9472b73e1f
+encap               : []
+external_ids        : {node=ovn-worker}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : tstor-ovn-worker
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {peer=rtots-ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 3
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : a59a9fdf-f362-479f-ac7a-f6bdb4f66aef
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : df41c929-f47c-4ef0-9a90-d107dd17adce
+encap               : []
+external_ids        : {"k8s.ovn.org/nad"="tenant-blue/blue", "k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3, namespace=tenant-blue, pod="true"}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : tenant.blue.blue_tenant-blue_blue-a
+mac                 : ["0a:58:0a:14:02:03 10.20.2.3"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {iface-id-ver="4d93a172-8d63-46c9-938e-8ca865644cff", requested-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca"}
+parent_port         : []
+port_security       : ["0a:58:0a:14:02:03 10.20.2.3"]
+requested_additional_chassis: []
+requested_chassis   : 32bd7703-7531-48a7-90bb-44537af008df
+tag                 : []
+tunnel_key          : 4
+type                : ""
+up                  : true
+virtual_parent      : []
+
+_uuid               : 3400ce60-6d34-44a9-aaf1-a5e76ed72993
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : f359c53f-3005-4ded-8ca8-eb893c3e60d7
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : rtos-ovn-worker
+mac                 : ["0a:58:0a:f4:02:01 10.244.2.1/24"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {chassis-redirect-port=cr-rtos-ovn-worker, peer=stor-ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 3
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : 9bed0660-76a8-4fdc-8fe8-5271179c1c44
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : c72f9931-52be-4a29-bd2e-39f9a89d7457
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : rtoj-GR_cluster_udn_green_ovn-worker
+mac                 : ["0a:58:64:41:00:03 100.65.0.3/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {l3gateway-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca", peer=jtor-GR_cluster_udn_green_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : l3gateway
+up                  : true
+virtual_parent      : []
+
+_uuid               : bd14f5e1-ef70-45b3-b944-6dff097555e5
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 6978832c-c2cc-4b07-bfe6-6b3dc63e87b7
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : macvrf-cluster_udn_red_ovn_layer2_switch
+mac                 : [unknown]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : ""
+up                  : true
+virtual_parent      : []
+
+_uuid               : 1b4f6e61-7ccf-47f1-8e87-65569ea6348b
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : c72f9931-52be-4a29-bd2e-39f9a89d7457
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : rtoe-GR_cluster_udn_green_ovn-worker
+mac                 : ["6e:d0:ee:45:53:d9 169.254.0.13/32 172.18.0.3/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {l3gateway-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca", peer=etor-GR_cluster_udn_green_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : l3gateway
+up                  : true
+virtual_parent      : []
+
+_uuid               : e5a621e2-97df-4ff0-b7dc-1f524bfa90c3
+additional_chassis  : []
+additional_encap    : []
+chassis             : e6427cbb-670a-4c75-a4d7-a4ae642e1e08
+datapath            : 7dee8bc0-54bb-4e72-8ffd-a10a785c55a5
+encap               : []
+external_ids        : {node=ovn-control-plane}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : tenant.blue_blue_tstor-ovn-control-plane
+mac                 : ["0a:58:64:58:00:02 100.88.0.2/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {is-remote-nb-bound="true", requested-chassis="75c14725-76fd-4d09-a528-95df8e0f8047", requested-tnl-key="2"}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : e6427cbb-670a-4c75-a4d7-a4ae642e1e08
+tag                 : []
+tunnel_key          : 2
+type                : remote
+up                  : false
+virtual_parent      : []
+
+_uuid               : b0cabc27-ca9b-4bee-a6d5-ed1c45916b64
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : 08ab74cb-dc64-4c9b-9d4f-761347f49a83
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : jtor-cluster_udn_green_ovn_cluster_router
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {peer=rtoj-cluster_udn_green_ovn_cluster_router}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : 0a589328-268e-4bd3-8bf7-bbbe22dbb3b2
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 6978832c-c2cc-4b07-bfe6-6b3dc63e87b7
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : k8s-cluster_udn_red_ovn-worker
+mac                 : ["0a:58:0a:3c:00:02 10.60.0.2"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 4
+type                : ""
+up                  : true
+virtual_parent      : []
+
+_uuid               : ace839ea-d233-42e3-a7c6-699d2b5496fb
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : 7dee8bc0-54bb-4e72-8ffd-a10a785c55a5
+encap               : []
+external_ids        : {node=ovn-worker}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : tenant.blue_blue_tstor-ovn-worker
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {peer=tenant.blue_blue_rtots-ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 3
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : b3ba592a-9cab-4f78-904c-a0d40232484e
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : aae64921-dc83-4559-910f-72ba8162d3c8
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : breth0_cluster_udn_red_ovn-worker
+mac                 : [unknown]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {network_name=physnet}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : localnet
+up                  : false
+virtual_parent      : []
+
+_uuid               : fc4a492b-a790-4219-b621-50d0cd54699a
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : f1a673f8-1d11-4aa4-bcdf-9670bf809e4e
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : rtoj-GR_tenant.blue_blue_ovn-worker
+mac                 : ["0a:58:64:41:00:03 100.65.0.3/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {l3gateway-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca", peer=jtor-GR_tenant.blue_blue_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : l3gateway
+up                  : true
+virtual_parent      : []
+
+_uuid               : 4cf4d5ed-c3f0-4d48-b09c-21037d4c4fbf
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 336c6a8d-f0c5-47f0-8ee6-40a3244cc297
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : 09c8a758-ca9e-4ea1-905f-f0d8b0b1664b
+logical_port        : cr-trtos-cluster_udn_red_ovn_layer2_switch
+mac                 : ["0a:58:0a:3c:00:01 10.60.0.1/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {always-redirect="true", distributed-port=trtos-cluster_udn_red_ovn_layer2_switch}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 14
+type                : chassisredirect
+up                  : true
+virtual_parent      : []
+
+_uuid               : c4981e2f-36b5-4b9a-a3f4-dbc53863e61f
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : 72cfb0da-9207-41d2-8110-6f8e022e569d
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : cluster_udn_green_rtots-ovn-worker
+mac                 : ["0a:58:64:58:00:03 100.88.0.3/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {peer=cluster_udn_green_tstor-ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 4
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : 059b92ef-3043-4f06-b405-630ed257ffbd
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : fa350032-b304-4270-8f2d-8c25e13c4790
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : rtoj-tenant.blue_blue_ovn_cluster_router
+mac                 : ["0a:58:64:41:00:01 100.65.0.1/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {peer=jtor-tenant.blue_blue_ovn_cluster_router}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : 060b0230-74e7-430a-84ea-b0d7024df972
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 4b5976f2-9b8f-4213-8c3e-87774838cd3e
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : k8s-cluster_udn_green_ovn-worker
+mac                 : ["0a:58:0a:28:00:02 10.40.0.2"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : ""
+up                  : true
+virtual_parent      : []
+
+_uuid               : c71c1e70-9527-4285-9fe8-7f73256ba204
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : 66546a1e-dcf1-4fe9-9ed0-7936167e1547
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : breth0_ovn-worker
+mac                 : [unknown]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {network_name=physnet}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : localnet
+up                  : false
+virtual_parent      : []
+
+_uuid               : 6f0cb931-0d61-42d1-8233-faa8a5b8f59a
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : f8bd1228-d631-46a1-b286-acb4fca98ddf
+encap               : []
+external_ids        : {gateway-physical-ip=yes}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : rtoe-GR_ovn-worker
+mac                 : ["6e:d0:ee:45:53:d9 172.18.0.3/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {l3gateway-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca", peer=etor-GR_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : l3gateway
+up                  : true
+virtual_parent      : []
+
+_uuid               : 6cc8d6b1-8cdf-4a4b-b42b-3f42c2539383
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : 9580263c-d43b-4cd8-a996-ba529886e0aa
+encap               : []
+external_ids        : {node=ovn-worker}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : cluster_udn_green_tstor-ovn-worker
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {peer=cluster_udn_green_rtots-ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 3
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : a84ed172-eb9e-409b-8f09-2fd457aac69d
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 20d71824-fc37-4e49-b180-0c5500674b2e
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : rtoe-GR_cluster_udn_red_ovn-worker
+mac                 : ["6e:d0:ee:45:53:d9 169.254.0.15/32 172.18.0.3/16"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {l3gateway-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca", peer=etor-GR_cluster_udn_red_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : l3gateway
+up                  : true
+virtual_parent      : []
+
+_uuid               : 5b63df73-2fdd-4951-bad3-1fc563ea4b80
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : fa350032-b304-4270-8f2d-8c25e13c4790
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : 7f58fb45-2d3e-4b33-9325-509051bc696e
+logical_port        : cr-rtos-tenant.blue_blue_ovn-worker
+mac                 : ["0a:58:0a:14:02:01 10.20.2.1/24"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {always-redirect="true", distributed-port=rtos-tenant.blue_blue_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 3
+type                : chassisredirect
+up                  : true
+virtual_parent      : []
+
+_uuid               : 93438ef3-de68-40d0-9a32-43a633164102
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : df41c929-f47c-4ef0-9a90-d107dd17adce
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : k8s-tenant.blue_blue_ovn-worker
+mac                 : ["0a:58:0a:14:02:02 10.20.2.2"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : ""
+up                  : true
+virtual_parent      : []
+
+_uuid               : badf44f6-20aa-464b-945a-8b13011cb56e
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : df41c929-f47c-4ef0-9a90-d107dd17adce
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : stor-tenant.blue_blue_ovn-worker
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : ["0a:58:0a:14:02:01 10.20.2.1 is_chassis_resident(\"cr-rtos-tenant.blue_blue_ovn-worker\")"]
+options             : {peer=rtos-tenant.blue_blue_ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : patch
+up                  : false
+virtual_parent      : []
+
+_uuid               : 4f34a2b7-d21b-450b-9c4b-18842bc03dc0
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : 20cf8b58-06d7-407b-b443-5882d1d08bb2
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : breth0_tenant.blue_blue_ovn-worker
+mac                 : [unknown]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {network_name=physnet}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 2
+type                : localnet
+up                  : false
+virtual_parent      : []
+
+_uuid               : 30f763b7-f9cc-4dd1-8a0b-7ec277d5768d
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 14470cbb-d746-48f0-8501-3e72a4d42677
+encap               : []
+external_ids        : {namespace=demo, pod="true"}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : demo_web-a
+mac                 : ["0a:58:0a:f4:02:03 10.244.2.3"]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {iface-id-ver="abb942a1-3638-4252-ba68-4828f58fac20", requested-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca"}
+parent_port         : []
+port_security       : ["0a:58:0a:f4:02:03 10.244.2.3"]
+requested_additional_chassis: []
+requested_chassis   : 32bd7703-7531-48a7-90bb-44537af008df
+tag                 : []
+tunnel_key          : 4
+type                : ""
+up                  : true
+virtual_parent      : []
+
+_uuid               : b9b38f7a-393b-4bbf-a82a-ac0ff6fc692c
+additional_chassis  : []
+additional_encap    : []
+chassis             : 32bd7703-7531-48a7-90bb-44537af008df
+datapath            : 14470cbb-d746-48f0-8501-3e72a4d42677
+encap               : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : 9fa3f2e2-69c6-48a0-8a4a-864ea06190bb
+logical_port        : cr-stor-ovn-worker
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : []
+options             : {distributed-port=stor-ovn-worker}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 3
+type                : chassisredirect
+up                  : true
+virtual_parent      : []
+
+_uuid               : bfd2f3fd-bf96-4641-a4f2-7be968baad55
+additional_chassis  : []
+additional_encap    : []
+chassis             : []
+datapath            : 6978832c-c2cc-4b07-bfe6-6b3dc63e87b7
+encap               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+gateway_chassis     : []
+ha_chassis_group    : []
+logical_port        : stotr-cluster_udn_red_ovn_layer2_switch
+mac                 : [router]
+mirror_port         : []
+mirror_rules        : []
+nat_addresses       : ["0a:58:0a:3c:00:01 10.60.0.1 is_chassis_resident(\"cr-trtos-cluster_udn_red_ovn_layer2_switch\")"]
+options             : {peer=trtos-cluster_udn_red_ovn_layer2_switch}
+parent_port         : []
+port_security       : []
+requested_additional_chassis: []
+requested_chassis   : []
+tag                 : []
+tunnel_key          : 1
+type                : patch
+up                  : false
+virtual_parent      : []

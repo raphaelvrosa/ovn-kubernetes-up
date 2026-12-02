@@ -7,14 +7,18 @@ OVN Northbound DB Extractor for Runtime Knowledge Graph
 Extracts OVN NBDB resources from must-gather and generates Neo4j Cypher statements.
 
 Extracts:
-- Logical_Switch (uuid, name, ports, other_config, external_ids)
-- Logical_Switch_Port (uuid, name, addresses, type, options, external_ids)
-- Logical_Router (uuid, name, ports, policies, external_ids)
-- Logical_Router_Port (uuid, name, mac, networks, options)
-- NAT (uuid, type, logical_ip, external_ip, external_mac)
-- ACL (uuid, action, direction, match, priority, log)
-- Load_Balancer (uuid, name, vips, protocol, external_ids)
-- Port_Group (uuid, name, ports, acls, external_ids)
+- Logical_Switch (uuid, name, ports, load_balancer, load_balancer_group, qos_rules, other_config, external_ids)
+- Logical_Switch_Port (uuid, name, addresses, ips, type, options, router_port, external_ids)
+- Logical_Router (uuid, name, ports, load_balancer, load_balancer_group, nat, policies, static_routes,
+  external_ids)
+- Logical_Router_Port (uuid, name, mac, networks, options, peer)
+- NAT (uuid, type, logical_ip, external_ip, external_mac, owner_type, owner_name, owner_controller)
+- ACL (uuid, action, direction, match, priority, log, owner_type, owner_name, owner_controller,
+  address_sets)
+- Load_Balancer (uuid, name, vips, backend_ips, protocol, owner, kind, external_ids)
+- Port_Group (uuid, name, ports, acls, owner_type, owner_name, owner_controller, external_ids)
+- Logical_Router_Policy, Logical_Router_Static_Route, Address_Set, QoS and
+  Load_Balancer_Group (ovn_nbdb_tables.py)
 
 Generates Neo4j Cypher CREATE statements with relationships.
 
@@ -31,7 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from extractors.cli import run_extractor_cli
 from extractors.ovn_cross_references import NBDB_CROSS_REFERENCES
-from extractors.ovn_dump import OVNDumpExtractor
+from extractors.ovn_dump import LB_KIND_KEY, LB_OWNER_KEY, OVNDumpExtractor, lb_backend_ips, lsp_ips
+from extractors.ovn_nbdb_tables import OVNNBDBTablesMixin, address_sets
 
 # Configure logging
 logging.basicConfig(
@@ -41,7 +46,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-class OVNNBDBExtractor(OVNDumpExtractor):
+class OVNNBDBExtractor(OVNNBDBTablesMixin, OVNDumpExtractor):
     """Extracts OVN Northbound DB resources and generates Cypher statements."""
 
     DB_NAME = 'NBDB'
@@ -62,6 +67,11 @@ class OVNNBDBExtractor(OVNDumpExtractor):
             'acls': 0,
             'load_balancers': 0,
             'port_groups': 0,
+            'router_policies': 0,
+            'static_routes': 0,
+            'address_sets': 0,
+            'qos_rules': 0,
+            'load_balancer_groups': 0,
             'relationships': 0,
             'errors': 0
         }
@@ -79,6 +89,11 @@ class OVNNBDBExtractor(OVNDumpExtractor):
         self.extract_acls()
         self.extract_load_balancers()
         self.extract_port_groups()
+        self.extract_router_policies()
+        self.extract_static_routes()
+        self.extract_address_sets()
+        self.extract_qos()
+        self.extract_load_balancer_groups()
 
         # Create cross-references (LSP → Pod, etc.)
         self.create_cross_references()
@@ -99,6 +114,7 @@ class OVNNBDBExtractor(OVNDumpExtractor):
         for file_path in nbdb_files:
             try:
                 content = file_path.read_text()
+                zone = self._zone(file_path)
                 switches = self._parse_ovn_list_output(content, "Logical_Switch")
 
                 for switch in switches:
@@ -117,8 +133,12 @@ class OVNNBDBExtractor(OVNDumpExtractor):
 
                     cypher = f"""CREATE (ls:LogicalSwitch {{
   uuid: '{self._escape_string(uuid)}',
+  zone: '{self._escape_string(zone)}',
   name: '{self._escape_string(name)}',
   ports: '{self._escape_string(ports)}',
+  load_balancer: {self._cypher_list(self._uuid_list(switch.get('load_balancer', [])))},
+  load_balancer_group: {self._cypher_list(self._uuid_list(switch.get('load_balancer_group', [])))},
+  qos_rules: {self._cypher_list(self._uuid_list(switch.get('qos_rules', [])))},
   other_config: '{self._escape_string(other_config)}',
   external_ids: '{self._escape_string(external_ids)}'
 }});"""
@@ -139,6 +159,7 @@ class OVNNBDBExtractor(OVNDumpExtractor):
         for file_path in nbdb_files:
             try:
                 content = file_path.read_text()
+                zone = self._zone(file_path)
                 ports = self._parse_ovn_list_output(content, "Logical_Switch_Port")
 
                 for port in ports:
@@ -156,13 +177,17 @@ class OVNNBDBExtractor(OVNDumpExtractor):
                     options = self._json_string(port.get('options', {}))
                     external_ids = self._json_string(port.get('external_ids', {}))
                     enabled = port.get('enabled', True)
+                    router_port = self._parse_map(port.get('options', {})).get('router-port', '')
 
                     cypher = f"""CREATE (lsp:LogicalSwitchPort {{
   uuid: '{self._escape_string(uuid)}',
+  zone: '{self._escape_string(zone)}',
   name: '{self._escape_string(name)}',
   addresses: '{self._escape_string(addresses)}',
+  ips: {self._cypher_list(lsp_ips(port.get('addresses', [])))},
   type: '{self._escape_string(port_type)}',
   options: '{self._escape_string(options)}',
+  router_port: '{self._escape_string(router_port)}',
   external_ids: '{self._escape_string(external_ids)}',
   enabled: {str(enabled).lower()}
 }});"""
@@ -183,6 +208,7 @@ class OVNNBDBExtractor(OVNDumpExtractor):
         for file_path in nbdb_files:
             try:
                 content = file_path.read_text()
+                zone = self._zone(file_path)
                 routers = self._parse_ovn_list_output(content, "Logical_Router")
 
                 for router in routers:
@@ -196,15 +222,19 @@ class OVNNBDBExtractor(OVNDumpExtractor):
                         continue
 
                     ports = self._json_string(router.get('ports', []))
-                    policies = self._json_string(router.get('policies', []))
                     external_ids = self._json_string(router.get('external_ids', {}))
                     options = self._json_string(router.get('options', {}))
 
                     cypher = f"""CREATE (lr:LogicalRouter {{
   uuid: '{self._escape_string(uuid)}',
+  zone: '{self._escape_string(zone)}',
   name: '{self._escape_string(name)}',
   ports: '{self._escape_string(ports)}',
-  policies: '{self._escape_string(policies)}',
+  load_balancer: {self._cypher_list(self._uuid_list(router.get('load_balancer', [])))},
+  nat: {self._cypher_list(self._uuid_list(router.get('nat', [])))},
+  load_balancer_group: {self._cypher_list(self._uuid_list(router.get('load_balancer_group', [])))},
+  policies: {self._cypher_list(self._uuid_list(router.get('policies', [])))},
+  static_routes: {self._cypher_list(self._uuid_list(router.get('static_routes', [])))},
   external_ids: '{self._escape_string(external_ids)}',
   options: '{self._escape_string(options)}'
 }});"""
@@ -225,6 +255,7 @@ class OVNNBDBExtractor(OVNDumpExtractor):
         for file_path in nbdb_files:
             try:
                 content = file_path.read_text()
+                zone = self._zone(file_path)
                 ports = self._parse_ovn_list_output(content, "Logical_Router_Port")
 
                 for port in ports:
@@ -241,13 +272,16 @@ class OVNNBDBExtractor(OVNDumpExtractor):
                     networks = self._json_string(port.get('networks', []))
                     options = self._json_string(port.get('options', {}))
                     external_ids = self._json_string(port.get('external_ids', {}))
+                    peer = self._reference(port.get('peer', ''))
 
                     cypher = f"""CREATE (lrp:LogicalRouterPort {{
   uuid: '{self._escape_string(uuid)}',
+  zone: '{self._escape_string(zone)}',
   name: '{self._escape_string(name)}',
   mac: '{self._escape_string(mac)}',
   networks: '{self._escape_string(networks)}',
   options: '{self._escape_string(options)}',
+  peer: '{self._escape_string(peer)}',
   external_ids: '{self._escape_string(external_ids)}'
 }});"""
 
@@ -267,6 +301,7 @@ class OVNNBDBExtractor(OVNDumpExtractor):
         for file_path in nbdb_files:
             try:
                 content = file_path.read_text()
+                zone = self._zone(file_path)
                 nats = self._parse_ovn_list_output(content, "NAT")
 
                 for nat in nats:
@@ -280,14 +315,19 @@ class OVNNBDBExtractor(OVNDumpExtractor):
                     external_mac = nat.get('external_mac', '')
                     logical_port = nat.get('logical_port', '')
                     external_ids = self._json_string(nat.get('external_ids', {}))
+                    owner = self._owner(nat)
 
                     cypher = f"""CREATE (nat:NAT {{
   uuid: '{self._escape_string(uuid)}',
+  zone: '{self._escape_string(zone)}',
   type: '{self._escape_string(nat_type)}',
   logical_ip: '{self._escape_string(logical_ip)}',
   external_ip: '{self._escape_string(external_ip)}',
   external_mac: '{self._escape_string(external_mac)}',
   logical_port: '{self._escape_string(logical_port)}',
+  owner_type: '{self._escape_string(owner['owner_type'])}',
+  owner_name: '{self._escape_string(owner['owner_name'])}',
+  owner_controller: '{self._escape_string(owner['owner_controller'])}',
   external_ids: '{self._escape_string(external_ids)}'
 }});"""
 
@@ -307,6 +347,7 @@ class OVNNBDBExtractor(OVNDumpExtractor):
         for file_path in nbdb_files:
             try:
                 content = file_path.read_text()
+                zone = self._zone(file_path)
                 acls = self._parse_ovn_list_output(content, "ACL")
 
                 for acl in acls:
@@ -321,15 +362,21 @@ class OVNNBDBExtractor(OVNDumpExtractor):
                     log = acl.get('log', False)
                     severity = acl.get('severity', '')
                     external_ids = self._json_string(acl.get('external_ids', {}))
+                    owner = self._owner(acl)
 
                     cypher = f"""CREATE (acl:ACL {{
   uuid: '{self._escape_string(uuid)}',
+  zone: '{self._escape_string(zone)}',
   action: '{self._escape_string(action)}',
   direction: '{self._escape_string(direction)}',
   match: '{self._escape_string(match)}',
   priority: {priority},
   log: {str(log).lower()},
   severity: '{self._escape_string(severity)}',
+  owner_type: '{self._escape_string(owner['owner_type'])}',
+  owner_name: '{self._escape_string(owner['owner_name'])}',
+  owner_controller: '{self._escape_string(owner['owner_controller'])}',
+  address_sets: {self._cypher_list(address_sets(match))},
   external_ids: '{self._escape_string(external_ids)}'
 }});"""
 
@@ -349,6 +396,7 @@ class OVNNBDBExtractor(OVNDumpExtractor):
         for file_path in nbdb_files:
             try:
                 content = file_path.read_text()
+                zone = self._zone(file_path)
                 lbs = self._parse_ovn_list_output(content, "Load_Balancer")
 
                 for lb in lbs:
@@ -361,12 +409,18 @@ class OVNNBDBExtractor(OVNDumpExtractor):
                     protocol = lb.get('protocol', '')
                     external_ids = self._json_string(lb.get('external_ids', {}))
                     options = self._json_string(lb.get('options', {}))
+                    lb_ids = self._parse_map(lb.get('external_ids', {}))
+                    backend_ips = lb_backend_ips(self._parse_map(lb.get('vips', {})))
 
                     cypher = f"""CREATE (lb:LoadBalancer {{
   uuid: '{self._escape_string(uuid)}',
+  zone: '{self._escape_string(zone)}',
   name: '{self._escape_string(name)}',
   vips: '{self._escape_string(vips)}',
+  backend_ips: {self._cypher_list(backend_ips)},
   protocol: '{self._escape_string(protocol)}',
+  owner: '{self._escape_string(lb_ids.get(LB_OWNER_KEY, ''))}',
+  kind: '{self._escape_string(lb_ids.get(LB_KIND_KEY, ''))}',
   external_ids: '{self._escape_string(external_ids)}',
   options: '{self._escape_string(options)}'
 }});"""
@@ -387,6 +441,7 @@ class OVNNBDBExtractor(OVNDumpExtractor):
         for file_path in nbdb_files:
             try:
                 content = file_path.read_text()
+                zone = self._zone(file_path)
                 port_groups = self._parse_ovn_list_output(content, "Port_Group")
 
                 for pg in port_groups:
@@ -398,12 +453,17 @@ class OVNNBDBExtractor(OVNDumpExtractor):
                     ports = self._json_string(pg.get('ports', []))
                     acls = self._json_string(pg.get('acls', []))
                     external_ids = self._json_string(pg.get('external_ids', {}))
+                    owner = self._owner(pg)
 
                     cypher = f"""CREATE (pg:PortGroup {{
   uuid: '{self._escape_string(uuid)}',
+  zone: '{self._escape_string(zone)}',
   name: '{self._escape_string(name)}',
   ports: '{self._escape_string(ports)}',
   acls: '{self._escape_string(acls)}',
+  owner_type: '{self._escape_string(owner['owner_type'])}',
+  owner_name: '{self._escape_string(owner['owner_name'])}',
+  owner_controller: '{self._escape_string(owner['owner_controller'])}',
   external_ids: '{self._escape_string(external_ids)}'
 }});"""
 

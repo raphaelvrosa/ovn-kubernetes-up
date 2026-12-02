@@ -40,7 +40,8 @@ class DatapathBindingValidation(ConsistencyValidation):
         WHERE NOT EXISTS((ls)<-[:BINDS]-(:DatapathBinding))
         RETURN ls.uuid AS ls_uuid,
                ls.name AS ls_name,
-               ls.external_ids AS external_ids
+               ls.external_ids AS external_ids,
+               ls.zone AS zone
         """
 
     def parse_results(self, cypher_results) -> List[ViolationDetail]:
@@ -59,17 +60,12 @@ class DatapathBindingValidation(ConsistencyValidation):
                 resource_uuid=ls_uuid,
                 remediation=f"""LogicalSwitch '{ls_name}' has no datapath - traffic will not work.
 
-Investigation:
-1. Check if DatapathBinding exists in SBDB:
-   oc exec ovnkube-master-xxxxx -- ovn-sbctl find Datapath_Binding external_ids:logical-switch={ls_uuid}
-
-2. Check ovn-northd logs for errors:
-   oc logs -n ovn-kubernetes ovnkube-master-xxxxx | grep "northd.*{ls_name}"
-
-3. Verify SBDB is accessible:
-   oc exec ovnkube-master-xxxxx -- ovn-sbctl show
-
-4. This is usually caused by ovn-northd failure. Check ovn-northd status.
+1. Find the ovnkube-node pod of zone {record.get("zone", "")}:
+   kubectl -n ovn-kubernetes get pods -l app=ovnkube-node --field-selector spec.nodeName={record.get("zone", "")}
+2. Check for the datapath in that zone's SBDB:
+   kubectl -n ovn-kubernetes exec <pod> -c nb-ovsdb -- ovn-sbctl find Datapath_Binding external_ids:logical-switch={ls_uuid}
+3. ovn-northd of that zone creates it; check its log:
+   kubectl -n ovn-kubernetes logs <pod> -c ovn-northd
 """,
                 metadata={
                     "external_ids": external_ids

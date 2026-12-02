@@ -1,0 +1,79 @@
+_uuid               : b637b7a2-a48f-4358-8412-e82a92a25fed
+external_ids        : {"k8s.ovn.org/kind"=Service, "k8s.ovn.org/owner"="demo/web"}
+health_check        : []
+ip_port_mappings    : {}
+name                : "Service_demo/web_TCP_cluster"
+options             : {event="false", hairpin_snat_ip="169.254.0.5 fd69::5", neighbor_responder=none, reject="true", skip_snat="false"}
+protocol            : tcp
+selection_fields    : []
+vips                : {"10.96.37.202:80"="10.244.0.6:8080,10.244.2.3:8080"}
+
+_uuid               : 2989e42a-9c5e-482a-8aa1-267e7d9240e8
+external_ids        : {"k8s.ovn.org/kind"=Service, "k8s.ovn.org/owner"="kube-system/kube-dns"}
+health_check        : []
+ip_port_mappings    : {}
+name                : "Service_kube-system/kube-dns_UDP_cluster"
+options             : {event="false", hairpin_snat_ip="169.254.0.5 fd69::5", neighbor_responder=none, reject="true", skip_snat="false"}
+protocol            : udp
+selection_fields    : []
+vips                : {"10.96.0.10:53"="10.244.0.3:53,10.244.0.4:53"}
+
+_uuid               : b9011f4a-749a-485b-9c4c-f449ded6f636
+external_ids        : {"k8s.ovn.org/kind"=Service, "k8s.ovn.org/owner"="frr-k8s-system/frr-k8s-webhook-service"}
+health_check        : []
+ip_port_mappings    : {}
+name                : "Service_frr-k8s-system/frr-k8s-webhook-service_TCP_node_router_ovn-worker2"
+options             : {event="false", hairpin_snat_ip="169.254.0.5 fd69::5", neighbor_responder=none, reject="true", skip_snat="false"}
+protocol            : tcp
+selection_fields    : []
+vips                : {"10.96.128.17:443"="169.254.0.2:19443"}
+
+_uuid               : 7057ba63-5163-43da-bef9-5b9575dc97f4
+external_ids        : {"k8s.ovn.org/kind"=Service, "k8s.ovn.org/owner"="kube-system/kube-dns"}
+health_check        : []
+ip_port_mappings    : {}
+name                : "Service_kube-system/kube-dns_TCP_cluster"
+options             : {event="false", hairpin_snat_ip="169.254.0.5 fd69::5", neighbor_responder=none, reject="true", skip_snat="false"}
+protocol            : tcp
+selection_fields    : []
+vips                : {"10.96.0.10:53"="10.244.0.3:53,10.244.0.4:53", "10.96.0.10:9153"="10.244.0.3:9153,10.244.0.4:9153"}
+
+_uuid               : a1bede93-3e61-45a7-8da7-23997625072b
+external_ids        : {"k8s.ovn.org/kind"=Service, "k8s.ovn.org/owner"="frr-k8s-system/frr-k8s-webhook-service"}
+health_check        : []
+ip_port_mappings    : {}
+name                : "Service_frr-k8s-system/frr-k8s-webhook-service_TCP_node_switch_ovn-worker2"
+options             : {event="false", hairpin_snat_ip="169.254.0.5 fd69::5", neighbor_responder=none, reject="true", skip_snat="false"}
+protocol            : tcp
+selection_fields    : []
+vips                : {"10.96.128.17:443"="172.18.0.2:19443"}
+
+_uuid               : 9568cad4-bbe2-4647-8cee-de7510b56fcc
+external_ids        : {"k8s.ovn.org/kind"=Service, "k8s.ovn.org/owner"="frr-k8s-system/frr-k8s-metrics-service"}
+health_check        : []
+ip_port_mappings    : {}
+name                : "Service_frr-k8s-system/frr-k8s-metrics-service_TCP_node_switch_ovn-worker2"
+options             : {event="false", hairpin_snat_ip="169.254.0.5 fd69::5", neighbor_responder=none, reject="true", skip_snat="false"}
+protocol            : tcp
+selection_fields    : []
+vips                : {"10.96.28.17:9140"="172.18.0.2:9140,172.18.0.3:9140,172.18.0.4:9140", "10.96.28.17:9141"="172.18.0.2:9141,172.18.0.3:9141,172.18.0.4:9141"}
+
+_uuid               : 352ce51d-0aa2-478e-8185-c1c0bcf7603e
+external_ids        : {"k8s.ovn.org/kind"=Service, "k8s.ovn.org/owner"="frr-k8s-system/frr-k8s-metrics-service"}
+health_check        : []
+ip_port_mappings    : {}
+name                : "Service_frr-k8s-system/frr-k8s-metrics-service_TCP_node_router_ovn-worker2"
+options             : {event="false", hairpin_snat_ip="169.254.0.5 fd69::5", neighbor_responder=none, reject="true", skip_snat="false"}
+protocol            : tcp
+selection_fields    : []
+vips                : {"10.96.28.17:9140"="169.254.0.2:9140,172.18.0.3:9140,172.18.0.4:9140", "10.96.28.17:9141"="169.254.0.2:9141,172.18.0.3:9141,172.18.0.4:9141"}
+
+_uuid               : 1b39577f-d73e-455f-8201-4fb77ad55f49
+external_ids        : {"k8s.ovn.org/kind"=Service, "k8s.ovn.org/owner"="default/kubernetes"}
+health_check        : []
+ip_port_mappings    : {}
+name                : "Service_default/kubernetes_TCP_node_router+switch_ovn-worker2"
+options             : {event="false", hairpin_snat_ip="169.254.0.5 fd69::5", neighbor_responder=none, reject="true", skip_snat="false"}
+protocol            : tcp
+selection_fields    : []
+vips                : {"10.96.0.1:443"="172.18.0.4:6443"}

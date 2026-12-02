@@ -1,0 +1,97 @@
+_uuid               : 63153019-acb2-46ba-9877-963f8b3f0831
+datapath            : e3d72f91-170d-4f14-9087-749dbe50c7bd
+ip                  : "172.18.0.5"
+logical_port        : rtoe-GR_cluster_udn_red_ovn-control-plane
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252086427
+
+_uuid               : 60bb6781-3175-4d84-b033-2a6024fcdcb1
+datapath            : 82f9ac49-44e4-4d4c-be95-17a5189ee7e9
+ip                  : "fe80::44cf:e4ff:fe78:15a7"
+logical_port        : rtoe-GR_tenant.blue_blue_ovn-control-plane
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252086427
+
+_uuid               : 99899ed1-bec8-4b34-8848-6823af6435bd
+datapath            : 5bbe96a5-46ff-473d-9747-8da817137c01
+ip                  : "172.18.0.5"
+logical_port        : rtoe-GR_cluster_udn_green_ovn-control-plane
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252086427
+
+_uuid               : fe4409f1-a4f5-4b34-b87e-0cc115f69d39
+datapath            : 132e2c1f-a074-4b09-84c7-880c81b5f387
+ip                  : "172.18.0.5"
+logical_port        : rtoe-GR_ovn-control-plane
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252086427
+
+_uuid               : 9f26c2db-ad6f-463a-8d82-dcc400a15b0a
+datapath            : e3d72f91-170d-4f14-9087-749dbe50c7bd
+ip                  : "fe80::44cf:e4ff:fe78:15a7"
+logical_port        : rtoe-GR_cluster_udn_red_ovn-control-plane
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252086427
+
+_uuid               : e0156bd4-d5f0-4cb8-8ea9-ef19f9279d2b
+datapath            : 82f9ac49-44e4-4d4c-be95-17a5189ee7e9
+ip                  : "172.18.0.5"
+logical_port        : rtoe-GR_tenant.blue_blue_ovn-control-plane
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252086427
+
+_uuid               : ab5bc0d4-209a-4cc2-a43d-a0b86866db67
+datapath            : 132e2c1f-a074-4b09-84c7-880c81b5f387
+ip                  : "172.18.0.2"
+logical_port        : rtoe-GR_ovn-control-plane
+mac                 : "16:00:e2:97:f2:f9"
+timestamp           : 1796252086427
+
+_uuid               : 3683492d-ed67-4f32-ac54-ada716b3838f
+datapath            : 132e2c1f-a074-4b09-84c7-880c81b5f387
+ip                  : "fe80::44cf:e4ff:fe78:15a7"
+logical_port        : rtoe-GR_ovn-control-plane
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252086427
+
+_uuid               : c538106d-7b06-414a-a4f0-b521d1a845b0
+datapath            : 5bbe96a5-46ff-473d-9747-8da817137c01
+ip                  : "fe80::44cf:e4ff:fe78:15a7"
+logical_port        : rtoe-GR_cluster_udn_green_ovn-control-plane
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252086427
+
+_uuid               : 11c96565-e683-466e-90be-df1055436094
+datapath            : 5bbe96a5-46ff-473d-9747-8da817137c01
+ip                  : "fc00:f853:ccd:e793::5"
+logical_port        : rtoe-GR_cluster_udn_green_ovn-control-plane
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252086427
+
+_uuid               : 1f77ba85-17ef-44b0-b36a-1e668c59d7bf
+datapath            : e3d72f91-170d-4f14-9087-749dbe50c7bd
+ip                  : "fc00:f853:ccd:e793::5"
+logical_port        : rtoe-GR_cluster_udn_red_ovn-control-plane
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252086427
+
+_uuid               : 820765fe-e304-403e-9205-20e3dd97fd8a
+datapath            : 132e2c1f-a074-4b09-84c7-880c81b5f387
+ip                  : "172.18.0.3"
+logical_port        : rtoe-GR_ovn-control-plane
+mac                 : "6e:d0:ee:45:53:d9"
+timestamp           : 1796252086427
+
+_uuid               : 799721f6-3770-4061-b71b-3ecfc2cecd32
+datapath            : 132e2c1f-a074-4b09-84c7-880c81b5f387
+ip                  : "fc00:f853:ccd:e793::5"
+logical_port        : rtoe-GR_ovn-control-plane
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252086427
+
+_uuid               : 78bc3bff-7397-4caa-ad40-f296d809d84d
+datapath            : 82f9ac49-44e4-4d4c-be95-17a5189ee7e9
+ip                  : "fc00:f853:ccd:e793::5"
+logical_port        : rtoe-GR_tenant.blue_blue_ovn-control-plane
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252086427

@@ -340,8 +340,7 @@ SHOW CONSTRAINTS
 
 - `loader/load_to_neo4j.py` - Implementation with comments
 - `loader/README.md` - Usage guide
-- `DEPLOYMENT_GUIDE.md` - Step-by-step deployment
-- `INTEGRATION_TEST_REPORT.md` - Test results
+- [`TROUBLESHOOTING_GUIDE.md`](TROUBLESHOOTING_GUIDE.md) - Setup, loading and checking a load
 
 ---
 

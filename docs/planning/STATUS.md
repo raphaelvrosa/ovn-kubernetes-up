@@ -1,14 +1,13 @@
 # Documentation, Ontology and Knowledge Graph Initiative: Status
 
-**Last updated**: 2026-12-02
+**Last updated**: 2026-12-03
 
 This file is the single source of status for the initiative. The earlier plans
 ([documentation roadmap](roadmap/DOCUMENTATION_ROADMAP.md),
 [documentation schedule](roadmap/DOCUMENTATION_SCHEDULE.md),
 [revision roadmap](revision/REVISION_ROADMAP.md),
-[revision schedule](revision/REVISION_SCHEDULE.md) and the
-[runtime knowledge graph plan](../ontology/RUNTIME_KG_IMPLEMENTATION_PLAN.md))
-are superseded and kept for history only. The evidence behind this status and the
+[revision schedule](revision/REVISION_SCHEDULE.md) and the runtime knowledge
+graph plan, deleted in R4) are superseded and kept for history only. The evidence behind this status and the
 full roadmap are in [STATUS_GAPS_AND_ROADMAP.md](STATUS_GAPS_AND_ROADMAP.md).
 
 Update this file in the same change that moves any item below. Do not add new
@@ -18,12 +17,16 @@ status reports elsewhere.
 
 | Phase | Dates | Status | Gate |
 | --- | --- | --- | --- |
-| R0 Mergeable | 2026-12-01 to 2026-12-11 | Done except the commit split | G0: safe to open pull requests |
-| R1 Truthful | 2026-12-14 to 2027-01-22 | Done locally, not pushed | G1: validators report 0 errors locally |
-| R2 Complete | 2027-01-25 to 2027-03-05 | Done locally, not pushed | G2: every feature and CRD has a page |
-| R3 One ontology | 2027-01-25 to 2027-03-05 | Done locally, not committed | G3: ontology rebuilt from code, drift check runs locally |
-| R4 Runtime KG | 2027-03-08 to 2027-04-16 | Not started | G4: KIND must-gather import works, LLM go or no-go |
-| CI integration | After G4 | Deferred | Checks run in `docs.yml` |
+| R0 Mergeable | 2026-12-01 to 2026-12-11 | Done, pushed | G0: safe to open pull requests |
+| R1 Truthful | 2026-12-14 to 2027-01-22 | Done, pushed | G1: validators report 0 errors locally |
+| R2 Complete | 2027-01-25 to 2027-03-05 | Done, pushed | G2: every feature and CRD has a page |
+| R3 One ontology | 2027-01-25 to 2027-03-05 | Done, pushed | G3: ontology rebuilt from code, drift check runs locally |
+| R4 Runtime KG | 2027-03-08 to 2027-04-16 | Done, pushed (LLM: no-go) | G4: KIND must-gather import works, LLM go or no-go |
+| CI integration | Not scheduled | Future goal (decided 2026-12-03) | Checks run in `docs.yml` |
+
+Decided 2026-12-03: CI integration is a future goal, not part of this work.
+The branch is pushed as one commit per phase (R0 to R4). The `make -C docs/ontology` targets and the `docs/scripts` validators
+run locally.
 
 ## R0 work
 
@@ -35,9 +38,8 @@ status reports elsewhere.
       with this cleanup and force-pushed to the fork.
 - [x] Delete the 19 intermediate graph files at the ontology root that nothing
       references.
-- [ ] Decide on the 15 graph files at the ontology root that only status reports
-      reference. The reports stay, so these stay for now; R3 moves or drops them
-      when it consolidates the pipelines.
+- [x] The 15 graph files at the ontology root that only status reports
+      referenced: deleted in R3 when the pipelines were consolidated.
 - [x] Delete the 6 one-off link and heading fix scripts.
 - [x] Add `--output-dir` and `--help` to `generate-coverage-matrix.py` and
       `generate-e2e-catalog.py`, so that no invocation overwrites committed files
@@ -47,8 +49,8 @@ status reports elsewhere.
       validate them; the duplicate `ci/ci-docs.md` is deleted; three links from
       published pages now point at the generated API reference.
 - [x] Mark the old plans superseded and create this file.
-- [ ] Split the single import commit into reviewable commits on this branch
-      (see below). Done last, once the content has stopped moving.
+- [x] Split the single import commit: decided against (2026-12-03). The
+      branch is one commit per phase (R0 to R4), with the R0 import whole.
 - [x] `mkdocs build --strict` passes locally with the CI toolchain. Confirming it
       in CI is deferred with the rest of the CI work (see decisions).
 
@@ -100,7 +102,7 @@ python3 docs/scripts/stamp-validated.py --commit <code commit> --dry-run docs/ar
       `python3 -m venv --without-pip --system-site-packages <dir>` and
       `<dir>/bin/python -m pip install ...`.
 - [x] Create the local commit.
-- [ ] Push, when asked.
+- [x] Pushed 2026-12-03.
 
 ## R2 work
 
@@ -213,7 +215,7 @@ python3 docs/scripts/check-feature-coverage.py
       this repository's code, is under "Known wrong content" below.
 - [x] `traffic-flows/ovn_kubernetes_traffic_flows.md` (the MicroShift walk) deleted with
       its nav entry; `design/traffic-flows.md` covers the subject.
-- [ ] Push, when asked.
+- [x] Pushed 2026-12-03.
 
 ### Noticed while writing the R2 pages
 
@@ -239,6 +241,9 @@ Documented as coded; each needs a maintainer's look.
   not that a CI lane runs it.
 
 ### Possible product bugs noticed while reading the code
+
+All of these, re-checked against the code on 2026-12-03 with impact,
+candidate fixes and tests, are in [BUG_REPORT.md](BUG_REPORT.md).
 
 Documented as coded; nothing in `go-controller/` was changed. Each needs a
 maintainer's look and, if confirmed, its own issue.
@@ -407,6 +412,126 @@ Open after R3, for R4 or a decision:
   `testing/` and `deployment/` hold only orphaned guides.
 - The 12 reference queries in `runtime-kg/validation-queries/` have no
   `ABOUT:` lines; R4 ports or drops them.
+
+## R4 work
+
+Started 2026-12-02. Gate G4: a must-gather from a KIND cluster, small enough
+to commit, loads into Neo4j with its NBDB and SBDB rows, and every pod is
+linked to its logical switch port; each validation query has a passing and a
+failing fixture; the LLM decision is recorded.
+
+Decided 2026-12-02: Neo4j runs in a container; the cluster is a local KIND
+cluster from `contrib/kind.sh`; there is no separate `ovnk-validate` CLI, its
+purpose is folded into the existing loader and validation runner.
+
+- [x] KIND cluster (`contrib/kind.sh -mne -nse`, three nodes) and
+      `runtime-kg/collector/collect_must_gather.py`, which writes the
+      Kubernetes objects and one NBDB and SBDB dump per node (per zone), never
+      secrets or config maps.
+- [x] Committed sample `runtime-kg/samples/kind/must-gather` (76 files,
+      860 KB) from `samples/kind/workload.yaml`; scanned for host names, user
+      names and addresses outside the KIND, docker and OVN ranges.
+- [x] Import into Neo4j 5.26 (container): 463 nodes, 0 errors. Every
+      pod-network pod is linked to its port in its node's zone, and the port
+      to that node's chassis; the primary UDN pod also to its UDN port. Fixed
+      on the way: OVN rows now carry their zone and name-based links stay in
+      one zone (before, ports present in every zone were bound across
+      zones); pods carry `hostNetwork`; the pod link matches
+      `external_ids` `pod="true"` and UDN port names. One load reported a
+      single failed statement that did not reproduce in three later runs.
+- [x] The 9 enabled validation checks run against Neo4j with fixtures
+      (`make -C docs/ontology test-neo4j`, 19 tests): each reports nothing on
+      the healthy KIND graph and finds the defect a rolled-back mutation
+      plants. `chassis_binding` reported 42 false positives on real data
+      (patch, chassisredirect and l3gateway bindings have no chassis); fixed
+      in the extractor, which stored an empty reference as `'[]'`.
+- [x] All 19 validation checks enabled, each with a passing and a failing
+      fixture against Neo4j. The extractors now produce Node objects
+      (internal IPs, readiness, chassis ID), port group membership, router
+      port peers, load balancer backends and owners, ACL, NAT and port group
+      owners, NetworkPolicy and EgressIP selections, and EgressIP assignments;
+      the sample gained an EgressIP (172.18.0.200 on `ovn-worker2`) and was
+      rescanned. `port_group_consistency` was rewritten: its old rules flagged
+      states that are normal in OVN-Kubernetes. Remediation text uses
+      `kubectl` and this repository's containers; no `oc`, no
+      `ovnkube-master`.
+- [x] Switch, router to load balancer and router to NAT links follow the
+      `load_balancer` and `nat` columns inside a zone (before, they matched
+      `external_ids` and produced nothing). Load_Balancer_Group is not
+      collected, so cluster-wide Service load balancers have no switch link.
+- [x] Debug queries rewritten to the graph that exists, with Neo4j tests;
+      `router_path_trace` removed (it ignored the pods it was asked about).
+- [x] Guides: six that described only deleted code removed; the deployment
+      and troubleshooting guides merged; the query, extractor, loader, schema
+      and SPARQL guides rewritten short and checked against the code.
+- [x] The intermittent load failure was Neo4j planning `ENDS WITH` on the
+      range index of `LogicalSwitchPort.name`; the pod link compares with
+      `right()` instead. Three consecutive runs pass.
+- [x] Feature coverage of EgressIP, route advertisements and EVPN traced in
+      the Go code: [R4_FEATURE_COVERAGE.md](R4_FEATURE_COVERAGE.md). Decided
+      2026-12-02: the graph is built from a must-gather or a live cluster
+      (snapshot in R4, streaming later); Kubernetes API objects and OVN tables
+      are in R4 scope, node-level dumps are not yet decided.
+- [x] KIND cluster rebuilt with `-mne -nse -rae -evpn -gm local -adv`; the
+      workload gained an EgressIP on the primary UDN, a BGP-advertised CUDN
+      and an EVPN CUDN on an Unmanaged VTEP. Sample regenerated (117 files,
+      1.4 MB) and rescanned.
+- [x] Collector and `extract_routing.py`: RouteAdvertisements, FRRConfiguration,
+      FRRNodeState, BGPSessionState and VTEP, linked to nodes, NADs and CUDNs;
+      node labels, the EgressIP mark and the CUDN and NAD EVPN fields stored.
+- [x] Controller attribution: `controller-relations.ttl` records which
+      controllers write each OVN owner type (`ovnk:writesOwnerType`), and
+      `check_ontology.py` fails when an owner type in `db_object_types.go`
+      has no controller. `extract_controllers.py` adds the ontology's
+      controllers to the graph and links rows to them (`MANAGED_BY`), keeping
+      default and UDN network rows apart by `k8s.ovn.org/owner-controller`.
+      New check `unattributed_ovn_rows_validation` (20 checks).
+      `orphaned_lsps` now skips ports without a pod key in `external_ids`; it
+      flagged the EVPN MAC-VRF port.
+- [x] Decided 2026-12-02: R4 collects ovn-kubernetes state only (Kubernetes
+      API and OVN databases); node dataplane dumps (`ip`, `nft`, `vtysh`)
+      come later.
+- [x] OVN tables: the collector dumps NB Logical_Router_Policy,
+      Logical_Router_Static_Route, Address_Set, QoS and Load_Balancer_Group;
+      SB Logical_Flow and Logical_DP_Group only with `--logical-flows` (about
+      800 KB per zone, so not in the committed sample). Rows carry owner,
+      network and the address sets their match names; routers, switches and
+      groups link to them inside a zone. Sample regenerated (132 files,
+      1.6 MB) and rescanned.
+- [x] Feature checks (24 checks): `egress_ip_reroute`, `route_advertisements`,
+      `bgp_sessions`, `evpn_vtep`, each with a passing and a failing fixture.
+      The service debug query shows load balancers attached through a
+      Load_Balancer_Group. The Neo4j schema generator names relationships
+      from `ovnk:neo4jRelationship` (it printed `HAS_QO_S`).
+- Checks: `make -C docs/ontology check` 0 problems, `test` 340 passed,
+  `test-neo4j` 84 passed, all with warnings as errors.
+- Decided 2026-12-02: `MERGE` on stable keys and deletes belong to the
+  streaming phase, after R4; a live snapshot clears and reloads the graph.
+- [x] Live RDF reference set deleted (`link_runtime_graph.py`, the three live
+      extractors, `controller_inference*.py`, the four `runtime-kg-*.ttl`
+      graphs), which retires the `runtime#` instance IRIs. Checked first for
+      anything unique: SB Encap (chassis tunnel endpoints) was ported
+      (`HAS_ENCAP`); SB Multicast_Group, Port_Group and Address_Set, which
+      northd derives from NB rows the graph holds, are not collected. Also
+      deleted: the query library `docs/ontology/queries` (its SPARQL ran only
+      on those graphs, its two Cypher queries duplicated a check and a debug
+      query, and its unread metadata proposed `ovn-nbctl lsp-del` as a fix),
+      45 `core.ttl` terms and the extraction-record section that only those
+      graphs used, and 70 old phase, week and fix reports under
+      `docs/ontology` and `runtime-kg`.
+      `RUNTIME_KG_USER_GUIDE.md` describes the one pipeline.
+- [x] `runtime-kg/validation-queries/` deleted (decided 2026-12-02): no runner,
+      written for the old graph, and covered by `MANAGED_BY` and the feature
+      checks. Its one idea without a check is logical switch IP exhaustion,
+      left for a later check.
+- [x] LLM retrieval spike: no-go (2026-12-02), see
+      [R4_LLM_SPIKE.md](R4_LLM_SPIKE.md). On the KIND sample with five planted
+      faults, the same model scored 40 of 40 with the raw must-gather and 40
+      of 40 with the read-only graph tool (`queries/run_cypher_readonly.py`);
+      the graph cut tokens by 39% and tool calls by 25% but did not improve
+      accuracy, which the criteria fixed before the run required. No LLM
+      integration work after R4; revisit only with a large must-gather or a
+      smaller model.
 
 ## R3 inputs decided during R2
 

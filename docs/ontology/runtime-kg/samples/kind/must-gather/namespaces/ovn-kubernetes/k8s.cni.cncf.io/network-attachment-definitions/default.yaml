@@ -1,0 +1,14 @@
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  annotations:
+    k8s.ovn.org/route-advertisements: '["default"]'
+    k8s.ovn.org/route-advertisements-intent: '{"default":{"uid":"1313f364-db55-4630-b1e0-940761074990","generation":1,"targetVRF":""}}'
+  creationTimestamp: '2026-12-02T22:10:39Z'
+  generation: 1
+  name: default
+  namespace: ovn-kubernetes
+  resourceVersion: '2167'
+  uid: f31e8b5c-2fa8-4a02-851e-871c1b9f027e
+spec:
+  config: '{"cniVersion": "1.1.0", "name": "ovn-kubernetes", "type": "ovn-k8s-cni-overlay"}'

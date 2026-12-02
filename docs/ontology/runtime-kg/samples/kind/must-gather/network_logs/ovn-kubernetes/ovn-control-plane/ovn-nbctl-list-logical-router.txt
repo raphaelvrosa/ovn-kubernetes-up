@@ -1,0 +1,103 @@
+_uuid               : cb4e0949-ae79-4fa6-97fd-7bfd2ec2c48b
+copp                : 83adab03-c5bb-4ed7-a3ec-af580eb0be3d
+enabled             : []
+external_ids        : {k8s-cluster-router=yes}
+load_balancer       : []
+load_balancer_group : []
+name                : ovn_cluster_router
+nat                 : []
+options             : {always_learn_from_arp_request="false"}
+policies            : [1791e3ce-dfc5-4fb6-a9df-d44804f46c1a, 2afbcc00-c4e0-4306-b663-7834f6b25059, 396aa0d1-76a2-4ca5-82c9-05886fa46909, 7ae7c743-35c7-4b63-a2e5-f860756fb841, efa1bb08-3d05-4f22-9a2a-54fd28e9c2ee]
+ports               : [2b36663a-7e88-4627-9e3d-1e88ccb9ad5b, 9c6d59ab-b903-4a53-a601-d638dbe8ea21, d9ac6e76-7155-424c-940c-ad30f4f30911]
+static_routes       : [57aeec7e-e9a6-4359-a25b-d03ecd3acdce, 5bcc1ce9-b344-4a30-acfe-39be47082110, 6f90dcb0-4e00-4801-b0cb-f1ab60a42929, 79233e49-c65a-4930-90f3-7d56a0a77dcc, c99155d3-4092-421e-a270-34f306ca4764, dba6e81d-6c55-4679-a9bd-44e747fccefa, dd4e5f47-6f66-4524-98e9-9ffa4d83ba87]
+
+_uuid               : 372eb37a-6e43-4b94-9972-b4814bc9a1e9
+copp                : 83adab03-c5bb-4ed7-a3ec-af580eb0be3d
+enabled             : []
+external_ids        : {physical_ip="172.18.0.4", physical_ips="172.18.0.4"}
+load_balancer       : [1d79f410-a159-4360-871b-72d5d451ef12, 88cb556d-768b-4c9f-b2d4-cb77e447abf9, fdaf4cc8-2242-48b5-93c8-663dc55994c7]
+load_balancer_group : [5f045205-e306-436e-a0d3-7e27f0bac27e, e1756d02-469b-4942-946e-fa1011794c63]
+name                : GR_ovn-control-plane
+nat                 : [ae2115d3-6194-4f17-93e2-5336a4bd4877, af326601-cc29-499e-a9f6-c6136426cb46]
+options             : {always_learn_from_arp_request="false", chassis="75c14725-76fd-4d09-a528-95df8e0f8047", dynamic_neigh_routers="false", lb_force_snat_ip=router_ip, mac_binding_age_threshold="300", snat-ct-zone="0"}
+policies            : []
+ports               : [0ca7a4e7-a1fb-4728-8ec4-237178672f10, f85b8146-fff0-45eb-8090-e3f9cd726352]
+static_routes       : [04c25a36-c215-4770-bae9-29d6e2003a1f, 130f8f0a-77ef-46ac-9eac-d17c82bfe99d, 1ec6657f-e844-4693-9273-4c722ca7b6f5, 4d903723-48f0-4353-9c91-1b143a9455b3, 5590bf15-97ce-4663-9ab2-dfd9e866383f, 7eb1f9d7-a74c-40d6-be07-4be4a9e234d3]
+
+_uuid               : 83eed053-b1ab-4fa4-a1a8-49465c8b39bb
+copp                : 83adab03-c5bb-4ed7-a3ec-af580eb0be3d
+enabled             : []
+external_ids        : {k8s-cluster-router=yes, "k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+load_balancer       : []
+load_balancer_group : []
+name                : cluster_udn_green_ovn_cluster_router
+nat                 : [433e0988-db14-4423-94ba-f9e99076bb18]
+options             : {always_learn_from_arp_request="false", ct-commit-all="true"}
+policies            : [0d6a5f22-ff11-49b3-84a6-a6a5c4655bb2, 21a08b6a-6d62-4bc4-8f82-8e92d25d4281, 2f5f3740-b827-42b3-aa24-78da3ad45f6b, 48109d8a-ea5b-4993-97a6-6b1202ef3a0f, 75265e93-7639-405e-bea8-172d02936de0, dbfcd95a-556b-466e-8cc7-8ce96dbb7737, f025ecde-8ba9-4919-9333-aeba0c4e83f0]
+ports               : [6f3770b4-ac44-4a65-a597-007365343c6c, 9bb4349f-0fbb-44f3-b64c-a96359838749, ff345869-2992-4068-a346-c1ab37ded6b7]
+static_routes       : [2e0eacf9-0bde-4b80-95ed-d003af705b15, 4e9a75d6-a330-40b6-b7a9-6af77e20ff2f, 566ada3a-b532-48cf-8a55-dd78ad25b647, 5e438988-eaaa-4392-ad1f-b0a0a55789bd, d863936d-797d-4c74-9ba6-433e32fdf474, f3ce92b9-abb0-45eb-bc94-5c1f0872cc65, fdf62697-83f3-430d-966f-049d8b16e7a1]
+
+_uuid               : 075029e4-612c-4110-a9ba-66f3a1fd5efd
+copp                : 83adab03-c5bb-4ed7-a3ec-af580eb0be3d
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/role"=primary, "k8s.ovn.org/topology"=layer3, physical_ip="172.18.0.4", physical_ips="172.18.0.4,169.254.0.13"}
+load_balancer       : []
+load_balancer_group : [510d5ddd-6058-45f5-8901-81433c7cb3da, 7041feee-8124-4ccf-a643-42c950b0f281]
+name                : GR_cluster_udn_green_ovn-control-plane
+nat                 : [9980e25c-3486-44d7-a338-2b3257c8f562, d23665fc-e010-47da-8364-34260ac289be]
+options             : {always_learn_from_arp_request="false", chassis="75c14725-76fd-4d09-a528-95df8e0f8047", disable_garp_rarp="true", dynamic_neigh_routers="false", lb_force_snat_ip=router_ip, mac_binding_age_threshold="300"}
+policies            : []
+ports               : [538d3e97-7454-47d2-98da-0ff22c58a6b7, f9c35f37-3abc-4c10-b5d4-6678dcd5a25e]
+static_routes       : [317ea97b-fb07-4dac-b670-c824e7335a4e, 7acaf0e7-34ff-450b-bdc4-c111b99cbb2c, 7c3e4609-e26c-434c-8aef-d122d73c1854, 8f4aaaad-5268-4a96-aa41-4b35eb6fdd33, cb42ac42-0f9e-4b11-ba7d-7c2c7a449726, e08016cd-8abe-4471-869d-fbc1bf52717a]
+
+_uuid               : bf24629d-6287-4a4c-a9d3-751eb74dba27
+copp                : 83adab03-c5bb-4ed7-a3ec-af580eb0be3d
+enabled             : []
+external_ids        : {k8s-cluster-router=yes, "k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+load_balancer       : []
+load_balancer_group : []
+name                : cluster_udn_red_transit_router
+nat                 : [acc28eaa-d785-4ec5-b318-4a8f8e1c0799]
+options             : {always_learn_from_arp_request="false", ct-commit-all="true"}
+policies            : [11cb6e9d-6f5a-4bcd-822e-fceca22de706, 978ca3cb-9b8a-4f93-958b-260380405d3c, c4e47f43-a8a3-470e-a64a-c550227727e0, cb9bd7f1-3437-4784-ae4b-f830dff0f4c2, e89e2f94-62d2-4488-a8c9-6a2fb5a85342, efa3152c-4415-4667-80a3-2325e68160a3]
+ports               : [14a43868-9924-4db6-8376-0dfdee455e22, c96f55b2-e8f8-4f2a-a9b6-0e42363f942e]
+static_routes       : [4607ad84-bb74-4c00-adce-d393b9c21d8f, 48bc819a-8e08-446e-91e5-040bfaf26f5c]
+
+_uuid               : 31fd227d-3876-4001-aed9-1d5894eb2d3c
+copp                : 83adab03-c5bb-4ed7-a3ec-af580eb0be3d
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/role"=primary, "k8s.ovn.org/topology"=layer3, physical_ip="172.18.0.4", physical_ips="172.18.0.4,169.254.0.11"}
+load_balancer       : []
+load_balancer_group : [992e3440-b278-467e-8234-879ea0722513, a1c16d17-4c72-4687-b83e-da7b4bb207fa]
+name                : GR_tenant.blue_blue_ovn-control-plane
+nat                 : [146b5d72-cf35-42b8-9d49-cf60b33e169e, b60bc617-2320-4bb5-b2c0-4474fcecb444]
+options             : {always_learn_from_arp_request="false", chassis="75c14725-76fd-4d09-a528-95df8e0f8047", disable_garp_rarp="true", dynamic_neigh_routers="false", lb_force_snat_ip=router_ip, mac_binding_age_threshold="300"}
+policies            : []
+ports               : [3ad5553f-a0cf-417e-b31b-a3360d274077, c56afc3f-ee1f-4032-b999-398625fb01d4]
+static_routes       : [307f6aa2-e658-4cd8-85c4-511312938f72, 993f760c-f664-4e24-ad4f-96acc320a0fa, f231c977-2d57-4a83-b177-2cb439aad6ae]
+
+_uuid               : 919c12fe-316f-4dd0-b1d8-c0db35488c1d
+copp                : 83adab03-c5bb-4ed7-a3ec-af580eb0be3d
+enabled             : []
+external_ids        : {k8s-cluster-router=yes, "k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+load_balancer       : []
+load_balancer_group : []
+name                : tenant.blue_blue_ovn_cluster_router
+nat                 : [3ea487a5-4dcb-48d3-8c64-87c76a8cb9b3]
+options             : {always_learn_from_arp_request="false", ct-commit-all="true"}
+policies            : [2d17ffba-03f2-45ba-a899-ddda28381964, 81e1a927-3792-4117-bdd5-aab647f6dbe5, 89895708-ae66-4c65-9bee-477dd74ffdf6, 9066d4c4-decf-4e90-93c0-96a3f53d6003, d75682dc-1c69-4867-956d-008e54be20c0, e3b40b21-8243-4026-bb32-997f8cbd5bb5, ea3b6ed9-ee91-4c70-a725-7fa4c3ef968a]
+ports               : [1c053b52-1119-451f-b475-3cf842030723, bc99494c-7b69-411c-8315-7da314be6cf1, c16db6c8-08ea-42c2-9ff5-ae1d251c0af1]
+static_routes       : [195bf9bb-b7a5-4fdf-b6e7-e953c47978d1, 3c1d12f0-d719-4211-b9da-3ae39fa60afb, 462f0d6f-5c36-497f-bbea-6cc1ddd0e609, 6647215a-0f27-4ea2-bc19-b2859553c602, 6fae8260-ca0f-4748-b0c0-fd31f61318ec, f1d71adc-0f3f-44a4-bda5-63e92f1dbe4d, fef1a02b-5f50-4c29-b050-dda0c4937e27]
+
+_uuid               : 192b61a6-3190-4e52-bcd7-b613b89d447f
+copp                : 83adab03-c5bb-4ed7-a3ec-af580eb0be3d
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/role"=primary, "k8s.ovn.org/topology"=layer2, physical_ip="172.18.0.4", physical_ips="172.18.0.4,169.254.0.15"}
+load_balancer       : []
+load_balancer_group : [be46092c-b1a7-440d-92b9-9eb1e8cb19e5, c0f34f91-8273-4725-a19b-24a10f95d5f6]
+name                : GR_cluster_udn_red_ovn-control-plane
+nat                 : [5a0a2df4-b660-4169-8e69-47b4b59f5f4e, 914caa09-be2c-4e6c-8db9-f6ee5297933e]
+options             : {always_learn_from_arp_request="false", chassis="75c14725-76fd-4d09-a528-95df8e0f8047", disable_garp_rarp="true", dynamic_neigh_routers="false", lb_force_snat_ip="100.65.0.2", mac_binding_age_threshold="300"}
+policies            : []
+ports               : [024861e4-1823-49fb-9939-f4ba04deff1c, 7335a6dc-0b55-45ec-978b-def4b694841f]
+static_routes       : [03872e46-2f4d-4948-b4b4-eaf61c0fb6fb, 4677cb58-f3bc-425e-bfa0-e3f23f0ec365, a8a9a29c-8d6e-4470-88a4-22437953e2d9]

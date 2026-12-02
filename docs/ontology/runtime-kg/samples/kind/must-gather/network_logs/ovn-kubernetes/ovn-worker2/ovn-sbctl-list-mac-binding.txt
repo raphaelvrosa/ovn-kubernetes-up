@@ -1,0 +1,160 @@
+_uuid               : b3e843d0-1c79-40de-980c-adf1f7f7aac8
+datapath            : c2a8f28f-ef1d-4dd2-ae83-30adfb095929
+ip                  : "fe80::44cf:e4ff:fe78:15a7"
+logical_port        : rtoe-GR_cluster_udn_green_ovn-worker2
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252092796
+
+_uuid               : 9345ed20-eaf3-47bb-ac6b-9820d183ae8c
+datapath            : c2a8f28f-ef1d-4dd2-ae83-30adfb095929
+ip                  : "172.18.0.1"
+logical_port        : rtoe-GR_cluster_udn_green_ovn-worker2
+mac                 : "c2:f6:d2:ac:3f:35"
+timestamp           : 1796252092796
+
+_uuid               : 3f4acf90-0b59-460e-955c-01512c937be1
+datapath            : fdfaf212-922a-4f84-965c-55298d918cfb
+ip                  : "172.18.0.4"
+logical_port        : rtoe-GR_tenant.blue_blue_ovn-worker2
+mac                 : "de:1e:df:de:e8:49"
+timestamp           : 1796251923928
+
+_uuid               : 46a183a0-1c31-4efe-b8d0-9619705ad157
+datapath            : fdfaf212-922a-4f84-965c-55298d918cfb
+ip                  : "172.18.0.1"
+logical_port        : rtoe-GR_tenant.blue_blue_ovn-worker2
+mac                 : "c2:f6:d2:ac:3f:35"
+timestamp           : 1796252092796
+
+_uuid               : f0fb9cc1-69d3-4a3d-87df-4ebe84712a07
+datapath            : 8ec1f6b9-29b4-4f4f-9326-626f6eadf12f
+ip                  : "fc00:f853:ccd:e793::5"
+logical_port        : rtoe-GR_ovn-worker2
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252092796
+
+_uuid               : b1aa2ed1-cec2-4dbc-9529-f6a99b972593
+datapath            : 6d0536a2-4824-4414-9517-c9c5332c11e5
+ip                  : "10.244.0.5"
+logical_port        : rtos-ovn-worker2
+mac                 : "0a:58:0a:f4:00:05"
+timestamp           : 1796249550149
+
+_uuid               : d02d1c12-62e3-471d-94e2-0eccf5b7ad4c
+datapath            : 8ec1f6b9-29b4-4f4f-9326-626f6eadf12f
+ip                  : "172.18.0.5"
+logical_port        : rtoe-GR_ovn-worker2
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252092796
+
+_uuid               : a3f4eeb2-e343-42db-a28b-e063169b050c
+datapath            : 9b61fbae-6f10-477c-8f9f-6669fdd5be70
+ip                  : "172.18.0.4"
+logical_port        : rtoe-GR_cluster_udn_red_ovn-worker2
+mac                 : "de:1e:df:de:e8:49"
+timestamp           : 1796251923928
+
+_uuid               : 93507d92-12ec-49f7-a64d-528a539aa06d
+datapath            : c2a8f28f-ef1d-4dd2-ae83-30adfb095929
+ip                  : "172.18.0.4"
+logical_port        : rtoe-GR_cluster_udn_green_ovn-worker2
+mac                 : "de:1e:df:de:e8:49"
+timestamp           : 1796251923928
+
+_uuid               : f817eca2-ca83-4e50-bbfd-6c21640e989d
+datapath            : c2a8f28f-ef1d-4dd2-ae83-30adfb095929
+ip                  : "172.18.0.5"
+logical_port        : rtoe-GR_cluster_udn_green_ovn-worker2
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252092796
+
+_uuid               : 6cf38273-c6d2-4ec0-9215-75ceaec5e1ee
+datapath            : 6d0536a2-4824-4414-9517-c9c5332c11e5
+ip                  : "10.244.0.3"
+logical_port        : rtos-ovn-worker2
+mac                 : "0a:58:0a:f4:00:03"
+timestamp           : 1796249499970
+
+_uuid               : 2b807363-9e69-43db-a43a-2285145b7f10
+datapath            : fdfaf212-922a-4f84-965c-55298d918cfb
+ip                  : "172.18.0.5"
+logical_port        : rtoe-GR_tenant.blue_blue_ovn-worker2
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252092796
+
+_uuid               : 432feca5-27c5-4c13-9ef2-2f676196a10b
+datapath            : fdfaf212-922a-4f84-965c-55298d918cfb
+ip                  : "fe80::44cf:e4ff:fe78:15a7"
+logical_port        : rtoe-GR_tenant.blue_blue_ovn-worker2
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252092796
+
+_uuid               : 2417b7e6-0a24-4776-8529-e03556ad4aa3
+datapath            : c2a8f28f-ef1d-4dd2-ae83-30adfb095929
+ip                  : "fc00:f853:ccd:e793::5"
+logical_port        : rtoe-GR_cluster_udn_green_ovn-worker2
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252092796
+
+_uuid               : 1a398fb7-754b-4e0a-858f-28792824677a
+datapath            : 8ec1f6b9-29b4-4f4f-9326-626f6eadf12f
+ip                  : "172.18.0.1"
+logical_port        : rtoe-GR_ovn-worker2
+mac                 : "c2:f6:d2:ac:3f:35"
+timestamp           : 1796252092796
+
+_uuid               : 48f7082a-90b5-4f78-a7a1-1e0534105800
+datapath            : 9b61fbae-6f10-477c-8f9f-6669fdd5be70
+ip                  : "172.18.0.5"
+logical_port        : rtoe-GR_cluster_udn_red_ovn-worker2
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252092796
+
+_uuid               : 2b4e561b-6dc9-448b-b367-a74ad2cee0e8
+datapath            : 8ec1f6b9-29b4-4f4f-9326-626f6eadf12f
+ip                  : "fe80::44cf:e4ff:fe78:15a7"
+logical_port        : rtoe-GR_ovn-worker2
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252092796
+
+_uuid               : 18bb5c3b-b67c-460f-8c23-ffb36fc7e314
+datapath            : fdfaf212-922a-4f84-965c-55298d918cfb
+ip                  : "fc00:f853:ccd:e793::5"
+logical_port        : rtoe-GR_tenant.blue_blue_ovn-worker2
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252092796
+
+_uuid               : 00fcb81b-366e-472e-9dc0-dcfda27ce6a8
+datapath            : 9b61fbae-6f10-477c-8f9f-6669fdd5be70
+ip                  : "fc00:f853:ccd:e793::5"
+logical_port        : rtoe-GR_cluster_udn_red_ovn-worker2
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252092796
+
+_uuid               : 4d9100ac-1410-4031-887e-a70bb6ca1197
+datapath            : 8ec1f6b9-29b4-4f4f-9326-626f6eadf12f
+ip                  : "172.18.0.4"
+logical_port        : rtoe-GR_ovn-worker2
+mac                 : "de:1e:df:de:e8:49"
+timestamp           : 1796252092796
+
+_uuid               : 77c96f5c-d255-48ff-b666-84fa5e523429
+datapath            : 9b61fbae-6f10-477c-8f9f-6669fdd5be70
+ip                  : "172.18.0.1"
+logical_port        : rtoe-GR_cluster_udn_red_ovn-worker2
+mac                 : "c2:f6:d2:ac:3f:35"
+timestamp           : 1796252092796
+
+_uuid               : 125b215e-ebbc-4a10-8131-be14b4a0123b
+datapath            : 9b61fbae-6f10-477c-8f9f-6669fdd5be70
+ip                  : "fe80::44cf:e4ff:fe78:15a7"
+logical_port        : rtoe-GR_cluster_udn_red_ovn-worker2
+mac                 : "46:cf:e4:78:15:a7"
+timestamp           : 1796252092796
+
+_uuid               : 04e8e31f-aa5d-4f08-ad2f-24fab5b6a207
+datapath            : 6d0536a2-4824-4414-9517-c9c5332c11e5
+ip                  : "10.244.0.4"
+logical_port        : rtos-ovn-worker2
+mac                 : "0a:58:0a:f4:00:04"
+timestamp           : 1796249499970

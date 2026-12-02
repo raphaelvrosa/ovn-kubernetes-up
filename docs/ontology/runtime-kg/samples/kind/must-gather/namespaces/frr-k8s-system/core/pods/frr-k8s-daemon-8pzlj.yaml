@@ -1,0 +1,797 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    kubectl.kubernetes.io/default-container: frr-k8s
+  creationTimestamp: '2026-12-02T22:10:52Z'
+  generateName: frr-k8s-daemon-
+  generation: 1
+  labels:
+    app: frr-k8s
+    app.kubernetes.io/component: frr-k8s
+    control-plane: frr-k8s
+    controller-revision-hash: 6745fcffd4
+    pod-template-generation: '1'
+  name: frr-k8s-daemon-8pzlj
+  namespace: frr-k8s-system
+  ownerReferences:
+  - apiVersion: apps/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: DaemonSet
+    name: frr-k8s-daemon
+    uid: d21fddf0-e323-4040-90e4-3b894423172c
+  resourceVersion: '2009'
+  uid: 98e85a80-ec9a-43ae-8921-d16fc6a37ea5
+spec:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchFields:
+          - key: metadata.name
+            operator: In
+            values:
+            - ovn-worker
+  containers:
+  - args:
+    - --metrics-bind-address=0.0.0.0:9140
+    - --node-name=$(NODE_NAME)
+    - --namespace=$(NAMESPACE)
+    - --log-level=info
+    command:
+    - /frr-k8s
+    env:
+    - name: FRR_CONFIG_FILE
+      value: /etc/frr_reloader/frr.conf
+    - name: FRR_RELOADER_PID_FILE
+      value: /etc/frr_reloader/reloader.pid
+    - name: NODE_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: spec.nodeName
+    - name: NAMESPACE
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.namespace
+    image: quay.io/metallb/frr-k8s:main
+    imagePullPolicy: IfNotPresent
+    livenessProbe:
+      failureThreshold: 3
+      httpGet:
+        host: 127.0.0.1
+        path: /healthz
+        port: 7572
+        scheme: HTTP
+      initialDelaySeconds: 15
+      periodSeconds: 20
+      successThreshold: 1
+      timeoutSeconds: 1
+    name: controller
+    ports:
+    - containerPort: 9140
+      hostPort: 9140
+      name: metricshttps
+      protocol: TCP
+    readinessProbe:
+      failureThreshold: 3
+      httpGet:
+        host: 127.0.0.1
+        path: /readyz
+        port: 7572
+        scheme: HTTP
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      successThreshold: 1
+      timeoutSeconds: 1
+    resources:
+      limits:
+        cpu: 500m
+        memory: 128Mi
+      requests:
+        cpu: 10m
+        memory: 64Mi
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+        - ALL
+      readOnlyRootFilesystem: true
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /etc/frr_reloader
+      name: reloader
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+  - command:
+    - /bin/sh
+    - -c
+    - /sbin/tini -- /usr/lib/frr/docker-start
+    env:
+    - name: TINI_SUBREAPER
+      value: 'true'
+    image: quay.io/frrouting/frr:10.6.2
+    imagePullPolicy: IfNotPresent
+    livenessProbe:
+      failureThreshold: 3
+      httpGet:
+        host: 127.0.0.1
+        path: /livez
+        port: 9141
+        scheme: HTTPS
+      periodSeconds: 5
+      successThreshold: 1
+      timeoutSeconds: 1
+    name: frr
+    resources: {}
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        add:
+        - NET_ADMIN
+        - NET_RAW
+        - SYS_ADMIN
+        - NET_BIND_SERVICE
+      readOnlyRootFilesystem: true
+    startupProbe:
+      failureThreshold: 30
+      httpGet:
+        host: 127.0.0.1
+        path: /livez
+        port: 9141
+        scheme: HTTPS
+      periodSeconds: 5
+      successThreshold: 1
+      timeoutSeconds: 1
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/frr
+      name: frr-sockets
+    - mountPath: /etc/frr
+      name: frr-conf
+    - mountPath: /var/lib/frr
+      name: frr-lib
+    - mountPath: /var/tmp/frr
+      name: frr-tmp
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+  - args:
+    - --metrics-port=9141
+    - --metrics-bind-address=0.0.0.0
+    command:
+    - /etc/frr_metrics/frr-metrics
+    image: quay.io/frrouting/frr:10.6.2
+    imagePullPolicy: IfNotPresent
+    name: frr-metrics
+    ports:
+    - containerPort: 9141
+      hostPort: 9141
+      name: frrmetricshttps
+      protocol: TCP
+    - containerPort: 7573
+      hostPort: 7573
+      name: frr-metrics
+      protocol: TCP
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/frr
+      name: frr-sockets
+    - mountPath: /etc/frr
+      name: frr-conf
+    - mountPath: /etc/frr_metrics
+      name: metrics
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+  - args:
+    - --node-name=$(NODE_NAME)
+    - --namespace=$(NAMESPACE)
+    - --pod-name=$(POD_NAME)
+    - --log-level=info
+    command:
+    - /etc/frr_status/frr-status
+    env:
+    - name: NODE_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: spec.nodeName
+    - name: NAMESPACE
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.namespace
+    - name: POD_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.name
+    image: quay.io/frrouting/frr:10.6.2
+    imagePullPolicy: IfNotPresent
+    name: frr-status
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/frr
+      name: frr-sockets
+    - mountPath: /etc/frr
+      name: frr-conf
+    - mountPath: /etc/frr_status
+      name: frr-status
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+  - command:
+    - /etc/frr_reloader/frr-reloader.sh
+    image: quay.io/frrouting/frr:10.6.2
+    imagePullPolicy: IfNotPresent
+    name: reloader
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/frr
+      name: frr-sockets
+    - mountPath: /etc/frr
+      name: frr-conf
+    - mountPath: /etc/frr_reloader
+      name: reloader
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  hostNetwork: true
+  initContainers:
+  - command:
+    - /bin/sh
+    - -c
+    - cp -rLf /tmp/frr/* /etc/frr/
+    image: quay.io/frrouting/frr:10.6.2
+    imagePullPolicy: IfNotPresent
+    name: cp-frr-files
+    resources: {}
+    securityContext:
+      runAsGroup: 101
+      runAsUser: 100
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /tmp/frr
+      name: frr-startup
+    - mountPath: /etc/frr
+      name: frr-conf
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+  - command:
+    - /bin/sh
+    - -c
+    - cp -f /frr-reloader.sh /etc/frr_reloader/
+    image: quay.io/metallb/frr-k8s:main
+    imagePullPolicy: IfNotPresent
+    name: cp-reloader
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /etc/frr_reloader
+      name: reloader
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+  - command:
+    - /bin/sh
+    - -c
+    - cp -f /frr-metrics /etc/frr_metrics/
+    image: quay.io/metallb/frr-k8s:main
+    imagePullPolicy: IfNotPresent
+    name: cp-metrics
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /etc/frr_metrics
+      name: metrics
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+  - command:
+    - /bin/sh
+    - -c
+    - cp -f /frr-status /etc/frr_status/
+    image: quay.io/metallb/frr-k8s:main
+    imagePullPolicy: IfNotPresent
+    name: cp-frr-status
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /etc/frr_status
+      name: frr-status
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+  nodeName: ovn-worker
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: frr-k8s-daemon
+  serviceAccountName: frr-k8s-daemon
+  shareProcessNamespace: true
+  terminationGracePeriodSeconds: 10
+  tolerations:
+  - effect: NoSchedule
+    key: node-role.kubernetes.io/master
+    operator: Exists
+  - effect: NoSchedule
+    key: node-role.kubernetes.io/control-plane
+    operator: Exists
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/disk-pressure
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/memory-pressure
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/pid-pressure
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/unschedulable
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/network-unavailable
+    operator: Exists
+  volumes:
+  - emptyDir: {}
+    name: frr-sockets
+  - configMap:
+      defaultMode: 420
+      name: frr-k8s-frr-startup
+    name: frr-startup
+  - emptyDir: {}
+    name: frr-conf
+  - emptyDir: {}
+    name: reloader
+  - emptyDir: {}
+    name: metrics
+  - emptyDir: {}
+    name: frr-status
+  - emptyDir: {}
+    name: frr-lib
+  - emptyDir: {}
+    name: frr-tmp
+  - name: kube-api-access-vz5jc
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+status:
+  allocatedResources:
+    cpu: 10m
+    memory: 64Mi
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:53Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:12:02Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:12:15Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:12:15Z'
+    observedGeneration: 1
+    status: 'True'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:52Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - allocatedResources:
+      cpu: 10m
+      memory: 64Mi
+    containerID: containerd://3d53ef8bbd4ce0af04428b24af4729d30da4ba659a4c53fb359440f9974633f1
+    image: quay.io/metallb/frr-k8s:main
+    imageID: quay.io/metallb/frr-k8s@sha256:171e3ba3908b1618916dc1df89284f14b8eaf2353328c7f35a3441eaac150e69
+    lastState: {}
+    name: controller
+    ready: true
+    resources:
+      limits:
+        cpu: 500m
+        memory: 128Mi
+      requests:
+        cpu: 10m
+        memory: 64Mi
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:12:02Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 1
+        - 2
+        - 3
+        - 4
+        - 6
+        - 10
+        - 11
+        - 20
+        - 26
+        - 27
+        uid: 0
+    volumeMounts:
+    - mountPath: /etc/frr_reloader
+      name: reloader
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+      recursiveReadOnly: Disabled
+  - containerID: containerd://a49fb955f05182de843423f91817e1403eada926c9954d21bc50388f4de04820
+    image: quay.io/frrouting/frr:10.6.2
+    imageID: quay.io/frrouting/frr@sha256:89e5e1ec8b17c5dffaf57dbac58a29ebeb3731a84e5bc09dad1662adff2ba7f5
+    lastState: {}
+    name: frr
+    ready: true
+    resources: {}
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:12:02Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 1
+        - 2
+        - 3
+        - 4
+        - 6
+        - 10
+        - 11
+        - 20
+        - 26
+        - 27
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/frr
+      name: frr-sockets
+    - mountPath: /etc/frr
+      name: frr-conf
+    - mountPath: /var/lib/frr
+      name: frr-lib
+    - mountPath: /var/tmp/frr
+      name: frr-tmp
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+      recursiveReadOnly: Disabled
+  - containerID: containerd://9b0fd6b7e4d6f20f1002abd1c1c08210b083a9144f080281da557f8dbd5c076d
+    image: quay.io/frrouting/frr:10.6.2
+    imageID: quay.io/frrouting/frr@sha256:89e5e1ec8b17c5dffaf57dbac58a29ebeb3731a84e5bc09dad1662adff2ba7f5
+    lastState: {}
+    name: frr-metrics
+    ready: true
+    resources: {}
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:12:02Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 1
+        - 2
+        - 3
+        - 4
+        - 6
+        - 10
+        - 11
+        - 20
+        - 26
+        - 27
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/frr
+      name: frr-sockets
+    - mountPath: /etc/frr
+      name: frr-conf
+    - mountPath: /etc/frr_metrics
+      name: metrics
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+      recursiveReadOnly: Disabled
+  - containerID: containerd://6dbfa01b47644c8089fe22089775e8f9a601514d0241d1090c2da78ee1fbb710
+    image: quay.io/frrouting/frr:10.6.2
+    imageID: quay.io/frrouting/frr@sha256:89e5e1ec8b17c5dffaf57dbac58a29ebeb3731a84e5bc09dad1662adff2ba7f5
+    lastState: {}
+    name: frr-status
+    ready: true
+    resources: {}
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:12:02Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 1
+        - 2
+        - 3
+        - 4
+        - 6
+        - 10
+        - 11
+        - 20
+        - 26
+        - 27
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/frr
+      name: frr-sockets
+    - mountPath: /etc/frr
+      name: frr-conf
+    - mountPath: /etc/frr_status
+      name: frr-status
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+      recursiveReadOnly: Disabled
+  - containerID: containerd://10e843d387615f0dd0866dd761b3576e317a1102de6b55673bcf2d53bb1a0f9f
+    image: quay.io/frrouting/frr:10.6.2
+    imageID: quay.io/frrouting/frr@sha256:89e5e1ec8b17c5dffaf57dbac58a29ebeb3731a84e5bc09dad1662adff2ba7f5
+    lastState: {}
+    name: reloader
+    ready: true
+    resources: {}
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:12:02Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 1
+        - 2
+        - 3
+        - 4
+        - 6
+        - 10
+        - 11
+        - 20
+        - 26
+        - 27
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/frr
+      name: frr-sockets
+    - mountPath: /etc/frr
+      name: frr-conf
+    - mountPath: /etc/frr_reloader
+      name: reloader
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.3
+  hostIPs:
+  - ip: 172.18.0.3
+  initContainerStatuses:
+  - containerID: containerd://da20478f8c811d7aaa075c0af6111cc280401be7b6e0b8cfb9fb360eb8d7ccac
+    image: quay.io/frrouting/frr:10.6.2
+    imageID: quay.io/frrouting/frr@sha256:89e5e1ec8b17c5dffaf57dbac58a29ebeb3731a84e5bc09dad1662adff2ba7f5
+    lastState: {}
+    name: cp-frr-files
+    ready: true
+    resources: {}
+    restartCount: 0
+    started: false
+    state:
+      terminated:
+        containerID: containerd://da20478f8c811d7aaa075c0af6111cc280401be7b6e0b8cfb9fb360eb8d7ccac
+        exitCode: 0
+        finishedAt: '2026-12-02T22:11:28Z'
+        reason: Completed
+        startedAt: '2026-12-02T22:11:28Z'
+    user:
+      linux:
+        gid: 101
+        supplementalGroups:
+        - 101
+        - 102
+        uid: 100
+    volumeMounts:
+    - mountPath: /tmp/frr
+      name: frr-startup
+    - mountPath: /etc/frr
+      name: frr-conf
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+      recursiveReadOnly: Disabled
+  - containerID: containerd://94464bdb607e7af723bca94dcce005809c093ca71861ee258fdff994d749d101
+    image: quay.io/metallb/frr-k8s:main
+    imageID: quay.io/metallb/frr-k8s@sha256:171e3ba3908b1618916dc1df89284f14b8eaf2353328c7f35a3441eaac150e69
+    lastState: {}
+    name: cp-reloader
+    ready: true
+    resources: {}
+    restartCount: 0
+    started: false
+    state:
+      terminated:
+        containerID: containerd://94464bdb607e7af723bca94dcce005809c093ca71861ee258fdff994d749d101
+        exitCode: 0
+        finishedAt: '2026-12-02T22:11:59Z'
+        reason: Completed
+        startedAt: '2026-12-02T22:11:59Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 1
+        - 2
+        - 3
+        - 4
+        - 6
+        - 10
+        - 11
+        - 20
+        - 26
+        - 27
+        uid: 0
+    volumeMounts:
+    - mountPath: /etc/frr_reloader
+      name: reloader
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+      recursiveReadOnly: Disabled
+  - containerID: containerd://74abc2511a5c2d5fe711d15d0a967614cd670a76c275cbcad15a902eef0c9f62
+    image: quay.io/metallb/frr-k8s:main
+    imageID: quay.io/metallb/frr-k8s@sha256:171e3ba3908b1618916dc1df89284f14b8eaf2353328c7f35a3441eaac150e69
+    lastState: {}
+    name: cp-metrics
+    ready: true
+    resources: {}
+    restartCount: 0
+    started: false
+    state:
+      terminated:
+        containerID: containerd://74abc2511a5c2d5fe711d15d0a967614cd670a76c275cbcad15a902eef0c9f62
+        exitCode: 0
+        finishedAt: '2026-12-02T22:12:00Z'
+        reason: Completed
+        startedAt: '2026-12-02T22:12:00Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 1
+        - 2
+        - 3
+        - 4
+        - 6
+        - 10
+        - 11
+        - 20
+        - 26
+        - 27
+        uid: 0
+    volumeMounts:
+    - mountPath: /etc/frr_metrics
+      name: metrics
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+      recursiveReadOnly: Disabled
+  - containerID: containerd://3b6fecbe5363a54d1ac092deedc40ee680156ea77e1dd30390ff72ccc4d21c50
+    image: quay.io/metallb/frr-k8s:main
+    imageID: quay.io/metallb/frr-k8s@sha256:171e3ba3908b1618916dc1df89284f14b8eaf2353328c7f35a3441eaac150e69
+    lastState: {}
+    name: cp-frr-status
+    ready: true
+    resources: {}
+    restartCount: 0
+    started: false
+    state:
+      terminated:
+        containerID: containerd://3b6fecbe5363a54d1ac092deedc40ee680156ea77e1dd30390ff72ccc4d21c50
+        exitCode: 0
+        finishedAt: '2026-12-02T22:12:01Z'
+        reason: Completed
+        startedAt: '2026-12-02T22:12:01Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 1
+        - 2
+        - 3
+        - 4
+        - 6
+        - 10
+        - 11
+        - 20
+        - 26
+        - 27
+        uid: 0
+    volumeMounts:
+    - mountPath: /etc/frr_status
+      name: frr-status
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vz5jc
+      readOnly: true
+      recursiveReadOnly: Disabled
+  observedGeneration: 1
+  phase: Running
+  podIP: 172.18.0.3
+  podIPs:
+  - ip: 172.18.0.3
+  qosClass: Burstable
+  resources:
+    limits:
+      cpu: 500m
+      memory: 128Mi
+    requests:
+      memory: 64Mi
+  startTime: '2026-12-02T22:10:52Z'

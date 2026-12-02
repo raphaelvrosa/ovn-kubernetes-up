@@ -346,3 +346,101 @@ ctrl:mgmtportdevice-node-controller
 ctrl:hybrid-overlay-node-controller
     ovnk:watches ovnk:Node , ovnk:Pod ;
     ovnk:dependsOn ctrl:default-network-controller .
+
+# ===========================================================================
+# OVN row ownership
+# ===========================================================================
+# Which controllers write OVN rows with each k8s.ovn.org/owner-type value; the
+# values are the ownerType constants of go-controller/pkg/libovsdb/ops/db_object_types.go,
+# and check_ontology.py fails when one has no controller here. A row is built
+# with libovsdbops.NewDbObjectIDs(<ObjectIDsType>, <controller name>, ...). When
+# the writer is a helper that has no controller of its own (AddressSetManager,
+# GatewayManager, ...), the controllers that own or call it are recorded.
+# k8s.ovn.org/owner-controller is "default-network-controller" for the default
+# network and for several feature controllers, and "<network>-network-controller"
+# for a user defined network, so it narrows the default and UDN network
+# controllers apart but does not identify a feature controller.
+
+# source: go-controller/pkg/ovn/controller/admin_network_policy/utils.go (address sets, ACLs, port groups)
+ctrl:adminnetworkpolicy-controller
+    ovnk:writesOwnerType "AdminNetworkPolicy" , "BaselineAdminNetworkPolicy" .
+
+# source: go-controller/pkg/ovn/egressfirewall.go (ACLs); EgressFirewallDNS address sets are written by
+# dns_name_resolver.EgressDNS (go-controller/pkg/ovn/dns_name_resolver/dns.go), driven by this controller.
+ctrl:egressfirewall-controller
+    ovnk:writesOwnerType "EgressFirewall" , "EgressFirewallDNS" .
+
+# source: go-controller/pkg/ovn/controller/apbroute/network_client.go:northBoundClient (address sets),
+# owned by the master controller.
+ctrl:apbroute-master-controller
+    ovnk:writesOwnerType "HybridNodeRoute" .
+
+# source: go-controller/pkg/ovn/egressqos.go (address sets, QoS)
+ctrl:egressqos-controller
+    ovnk:writesOwnerType "EgressQoS" .
+
+# source: go-controller/pkg/ovn/gress_policy.go, base_network_controller_policy.go (ACLs, port groups);
+# PodSelector address sets are written through addresssetmanager.AddressSetManager.
+ctrl:networkpolicy-controller
+    ovnk:writesOwnerType "NetworkPolicy" , "NetpolNamespace" , "PodSelector" .
+
+# source: go-controller/pkg/ovn/egressip.go:EgressIPController (router policies, QoS, NAT, address sets;
+# ClusterNodeIPs through addresssetmanager.AddressSetManager); InitClusterEgressPolicies also creates the
+# EgressService address set.
+ctrl:egressip-zone-controller
+    ovnk:writesOwnerType "EgressIP" , "ClusterNodeIPs" , "EgressService" .
+
+# source: go-controller/pkg/ovn/controller/egressservice/egressservice_zone_service.go (address set members);
+# it also runs InitClusterEgressPolicies, which writes the EgressIP no-reroute policies and address sets,
+# and ensures the ClusterNodeIPs address set through addresssetmanager.AddressSetManager
+# (egressservice_zone_node.go).
+ctrl:egressservice-zone-controller
+    ovnk:writesOwnerType "EgressService" , "EgressIP" , "ClusterNodeIPs" .
+
+# source: go-controller/pkg/ovn/controller/udnenabledsvc/udn_enabled_svc.go (address sets)
+ctrl:udnenabledsvc-controller
+    ovnk:writesOwnerType "UDNEnabledService" .
+
+# source: go-controller/pkg/ovn/controller/network_qos/ (address sets, QoS)
+ctrl:networkqos-controller
+    ovnk:writesOwnerType "NetworkQoS" .
+
+# source: go-controller/pkg/ovn/controller/networkconnect/topology.go (address sets, ACLs, router ports,
+# policies and static routes)
+ctrl:networkconnect-controller
+    ovnk:writesOwnerType "ClusterNetworkConnect" .
+
+# Network controllers: BaseNetworkController methods write these for each network; GatewayManager
+# (go-controller/pkg/ovn/gateway.go) writes the NoOverlayClusterSubnetSNAT NAT for them and
+# addresssetmanager.AddressSetManager the multicast PodSelector and ClusterNodeIPs address sets.
+# source: go-controller/pkg/ovn/base_network_controller.go, base_network_controller_policy.go,
+# base_network_controller_multicast.go, base_network_controller_namespace.go, udn_isolation.go,
+# no_overlay_snat_exemption.go, gateway.go, kubevirt/dhcp.go
+ctrl:default-network-controller
+    ovnk:writesOwnerType "Cluster" , "NetpolDefault" , "NetpolNode" , "MulticastCluster" , "MulticastNS" ,
+        "Namespace" , "UDNIsolation" , "AdvertisedNetwork" , "NoOverlayClusterSubnetSNAT" , "VirtualMachine" ,
+        "PodSelector" , "ClusterNodeIPs" .
+
+ctrl:udn-layer3-network-controller
+    ovnk:writesOwnerType "Cluster" , "NetpolDefault" , "NetpolNode" , "MulticastCluster" , "MulticastNS" ,
+        "Namespace" , "AdvertisedNetwork" , "NoOverlayClusterSubnetSNAT" , "VirtualMachine" , "PodSelector" .
+
+# The Layer2 and Localnet controllers write the UDNIsolation deny ACLs of a MAC-VRF port
+# (go-controller/pkg/ovn/base_secondary_layer2_network_controller.go).
+ctrl:udn-layer2-network-controller
+    ovnk:writesOwnerType "Cluster" , "NetpolDefault" , "NetpolNode" , "MulticastCluster" , "MulticastNS" ,
+        "Namespace" , "UDNIsolation" , "AdvertisedNetwork" , "NoOverlayClusterSubnetSNAT" , "VirtualMachine" ,
+        "PodSelector" .
+
+ctrl:udn-localnet-network-controller
+    ovnk:writesOwnerType "MulticastNS" , "Namespace" , "UDNIsolation" , "VirtualMachine" .
+
+# source: go-controller/pkg/ovn/routeimport/route_import.go: static routes with
+# k8s.ovn.org/owner-controller=RouteImport and no owner type
+ctrl:routeimport-controller
+    ovnk:writesOwnerController "RouteImport" .
+
+# source: go-controller/pkg/ovn/controller/services/utils.go: load balancers with
+# k8s.ovn.org/kind=Service and k8s.ovn.org/owner=<namespace>/<service>
+ctrl:services-controller
+    ovnk:writesOwnerKind "Service" .

@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
-# ABOUT: Validation: EgressIP resources assigning the same IP (disabled: the extractor does
-# ABOUT: not store EgressIP spec/status in the fields this query reads).
+# ABOUT: Validation: egress IPs requested by two EgressIP objects, and egress IPs no node holds.
+# ABOUT: Uses EgressIP.egressIPs and (:EgressIP)-[:ASSIGNED_TO {egressIP}]->(:Node).
 """
 EgressIP Assignment Validation
 ==============================
-Detects conflicting EgressIP assignments.
+Detects conflicting and unassigned egress IPs.
 
 Use Case: UC15 from RUNTIME_KNOWLEDGE_GRAPH_PROPOSAL.md
-Invariant: Two EgressIP resources should not assign the same IP to different nodes
+Invariants:
+- An address appears in spec.egressIPs of at most one EgressIP object.
+  ovnkube-cluster-manager assigns an address to only one of them, so the
+  other object's pods do not get it.
+- Every address in spec.egressIPs has a status item that assigns it to a
+  node in the cluster. Without one, no node serves it, for example because
+  no node is labelled k8s.ovn.org/egress-assignable or none can host it.
 
 Common causes:
-- Manual EgressIP misconfiguration
-- Controller bug assigning duplicate IPs
-- IP pool overlap between EgressIP resources
+- The same address configured in two EgressIP objects
+- No egress-assignable node, or the address outside every node's subnets
 """
 
 import sys
@@ -25,35 +30,34 @@ from typing import List
 
 
 class EgressIPAssignmentValidation(InvariantValidation):
-    """Detect conflicting EgressIP assignments."""
+    """Detect duplicated and unassigned egress IPs."""
 
     def __init__(self, neo4j_session):
         super().__init__(neo4j_session)
         self.name = "egress_ip_assignment_validation"
-        self.description = "Find conflicting EgressIP assignments to different nodes"
+        self.description = "Find egress IPs requested twice or assigned to no node"
         self.severity = "CRITICAL"
         self.threshold = 0
         self.category = "configuration"
 
     def get_query_string(self) -> str:
-        """
-        Find EgressIP assignments where the same IP is assigned by different
-        EgressIP resources.
-
-        Note: This is a simplified query. In production, we'd check the actual
-        status.items[].node and egressIP fields.
-        """
+        """Find duplicate and unassigned egress IPs."""
         return """
-        MATCH (eip1:EgressIP), (eip2:EgressIP)
-        WHERE eip1.status IS NOT NULL
-          AND eip2.status IS NOT NULL
-          AND id(eip1) < id(eip2)
-          AND eip1.spec <> eip2.spec
-        RETURN eip1.name AS eip1_name,
-               eip2.name AS eip2_name,
-               eip1.spec AS eip1_spec,
-               eip2.spec AS eip2_spec
-        LIMIT 50
+        MATCH (a:EgressIP), (b:EgressIP)
+        WHERE a.name < b.name
+        UNWIND a.egressIPs AS ip
+        WITH a, b, ip
+        WHERE ip IN b.egressIPs
+        RETURN 'duplicate' AS issue_type, ip AS egress_ip, [a.name, b.name] AS egress_ip_names
+        UNION
+        MATCH (eip:EgressIP)
+        UNWIND eip.egressIPs AS ip
+        WITH eip, ip
+        WHERE NOT EXISTS {
+            MATCH (eip)-[r:ASSIGNED_TO]->(:Node)
+            WHERE r.egressIP = ip
+          }
+        RETURN 'unassigned' AS issue_type, ip AS egress_ip, [eip.name] AS egress_ip_names
         """
 
     def parse_results(self, cypher_results) -> List[ViolationDetail]:
@@ -61,51 +65,32 @@ class EgressIPAssignmentValidation(InvariantValidation):
         violations = []
 
         for record in cypher_results:
-            eip1_name = record.get("eip1_name", "")
-            eip2_name = record.get("eip2_name", "")
-            eip1_spec = record.get("eip1_spec", {})
-            eip2_spec = record.get("eip2_spec", {})
+            issue_type = record.get("issue_type", "")
+            egress_ip = record.get("egress_ip", "")
+            names = record.get("egress_ip_names", [])
+            get_cmds = "\n".join(f"   kubectl get egressip {n} -o yaml" for n in names)
 
-            # Extract egressIPs from spec
-            eip1_ips = eip1_spec.get("egressIPs", []) if isinstance(eip1_spec, dict) else []
-            eip2_ips = eip2_spec.get("egressIPs", []) if isinstance(eip2_spec, dict) else []
+            if issue_type == "duplicate":
+                issue = f"Egress IP {egress_ip} is requested by EgressIPs {', '.join(names)}"
+                fix = "3. Keep the address in one EgressIP object only."
+            else:
+                issue = f"Egress IP {egress_ip} of EgressIP '{names[0]}' is not assigned to any node"
+                fix = ("3. Check that a node is labelled k8s.ovn.org/egress-assignable and has a subnet that "
+                       "holds the address:\n   kubectl get nodes -l k8s.ovn.org/egress-assignable")
 
-            # Find overlapping IPs
-            overlapping_ips = set(eip1_ips) & set(eip2_ips) if eip1_ips and eip2_ips else set()
+            violations.append(ViolationDetail(
+                issue=issue,
+                resource_type="EgressIP",
+                resource_name=",".join(names),
+                remediation=f"""{issue}.
 
-            if overlapping_ips:
-                violation = ViolationDetail(
-                    issue=f"EgressIP '{eip1_name}' and '{eip2_name}' have overlapping IPs: {list(overlapping_ips)}",
-                    resource_type="EgressIP",
-                    resource_name=f"{eip1_name},{eip2_name}",
-                    remediation=f"""EgressIP conflict detected - same IP assigned by multiple EgressIP resources.
-
-Conflicting resources:
-  - {eip1_name}: {eip1_ips}
-  - {eip2_name}: {eip2_ips}
-
-Overlapping IPs: {list(overlapping_ips)}
-
-This will cause undefined behavior - traffic may use wrong node.
-
-Resolution:
-1. Check EgressIP definitions:
-   oc get egressip {eip1_name} -o yaml
-   oc get egressip {eip2_name} -o yaml
-
-2. Verify which nodes actually claim these IPs:
-   oc get egressip -o jsonpath='{{range .items[*]}}{{.metadata.name}}{{": "}}{{.status}}{{"\n"}}{{end}}'
-
-3. Update one of the EgressIP resources to use non-overlapping IP range.
-
-4. This is a configuration error - manual intervention required.
+1. Compare spec.egressIPs and status.items:
+{get_cmds}
+2. Look for assignment errors in the cluster manager log:
+   kubectl -n ovn-kubernetes logs deployment/ovnkube-control-plane -c ovnkube-cluster-manager | grep '{egress_ip}'
+{fix}
 """,
-                    metadata={
-                        "eip1": {"name": eip1_name, "ips": eip1_ips},
-                        "eip2": {"name": eip2_name, "ips": eip2_ips},
-                        "overlapping_ips": list(overlapping_ips)
-                    }
-                )
-                violations.append(violation)
+                metadata={"issue_type": issue_type, "egress_ip": egress_ip, "egress_ip_names": names}
+            ))
 
         return violations

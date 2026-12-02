@@ -38,11 +38,10 @@ class Layer3UDNMustHaveRouterValidation(InvariantValidation):
         self.threshold = 0  # Any Layer3 UDN without router is critical
         self.remediation_template = """
 Layer3 UDN missing router infrastructure:
-1. Check cluster-network-operator logs for UDN setup errors
-2. Verify OVN logical router creation succeeded
-3. Check for router ports: jtor, stor, etor-GR
-4. Review UDN CRD status field for error messages
-5. Delete and recreate UDN if router infrastructure is corrupted
+1. Review the UDN status conditions: kubectl get udn <name> -n <namespace> -o yaml
+2. Look for errors about the network in the ovnkube-controller log of each
+   ovnkube-node pod: kubectl -n ovn-kubernetes logs <pod> -c ovnkube-controller
+3. Check for the router ports jtor-, stor- and etor-GR_ of the network
 """
 
     def get_query_string(self) -> str:
@@ -94,14 +93,13 @@ Expected router ports:
   - etor-GR_{network_name.replace('-', '.')}_* (external gateway)
 
 Troubleshooting:
-1. Check UDN status: kubectl get udn {name} -n {namespace} -o yaml
-2. Check cluster-network-operator logs:
-   kubectl logs -n openshift-network-operator deployment/network-operator
-3. Verify logical router exists in OVN:
-   ovn-nbctl show | grep {network_name.replace('-', '.')}
-4. If corrupted, delete and recreate:
-   kubectl delete udn {name} -n {namespace}
-   kubectl apply -f <udn-manifest.yaml>
+1. Check the UDN status conditions:
+   kubectl get udn {name} -n {namespace} -o yaml
+2. List the network's routers on a node (ovnkube-node pod on the node:
+   kubectl -n ovn-kubernetes get pods -l app=ovnkube-node --field-selector spec.nodeName=<node>):
+   kubectl -n ovn-kubernetes exec <pod> -c nb-ovsdb -- ovn-nbctl lr-list | grep '{network_name.replace('-', '.')}'
+3. Look for errors about the network in that pod's controller log:
+   kubectl -n ovn-kubernetes logs <pod> -c ovnkube-controller | grep '{network_name}'
 """,
                 metadata={
                     "topology": topology,

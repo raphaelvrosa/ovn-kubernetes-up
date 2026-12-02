@@ -1,331 +1,174 @@
-# Kubernetes Resources Extractor
+# Must-gather extractors
 
-Extract Kubernetes resources from must-gather dumps and generate Neo4j Cypher statements.
+Each extractor reads one part of a must-gather directory and returns Cypher
+statements: `CREATE` for nodes, then `MATCH ... CREATE`/`MERGE` statements that
+link them. `loader/parse_must_gather.py` runs all six and the loader runs node
+statements before link statements, because links match nodes from every
+extractor.
 
-## Overview
+| Extractor | Reads | Writes |
+|---|---|---|
+| `extract_k8s_resources.py` (with `extract_k8s_cluster.py`) | Kubernetes YAML | Namespace, Node, Pod, Service, NetworkPolicy, EgressIP, EgressFirewall, EgressService, AdminNetworkPolicy |
+| `extract_ovn_nbdb.py` (with `ovn_nbdb_tables.py`) | `ovn-nbctl list` dumps | see [OVN_NBDB_README.md](OVN_NBDB_README.md) |
+| `extract_ovn_sbdb.py` | `ovn-sbctl list` dumps | see [OVN_SBDB_README.md](OVN_SBDB_README.md) |
+| `extract_udn.py` | UDN, CUDN and NAD YAML | UserDefinedNetwork, ClusterUserDefinedNetwork, NetworkAttachmentDefinition |
+| `extract_routing.py` | RouteAdvertisements, VTEP and frr-k8s YAML; Node and NAD annotations | RouteAdvertisements, FRRConfiguration, FRRNodeState, BGPSessionState, VTEP |
+| `extract_controllers.py` | the merged ontology, `docs/ontology/schema/merged/ovnk-merged.ttl` | Controller, and `MANAGED_BY` from OVN rows |
 
-`extract_k8s_resources.py` parses Kubernetes resource YAML files from must-gather directories and generates Neo4j Cypher CREATE statements for loading into a runtime knowledge graph.
+`ovn_dump.py` is the shared parser for the OVN dumps and `ovn_cross_references.py`
+holds the OVN link statements. `k8s_selectors.py` holds the label selector
+matching and Node annotation parsing the Kubernetes extractor uses. `extract_live_*.py` in this directory are the
+live-cluster RDF extractors, which the pipeline does not use; see
+[../../RUNTIME_KG_USER_GUIDE.md](../../RUNTIME_KG_USER_GUIDE.md).
 
-## Supported Resources
+Every label and property an extractor writes is listed in
+[../QUERY_WRITING_GUIDE.md](../QUERY_WRITING_GUIDE.md).
 
-### Namespaced Resources
+## Running one extractor
 
-1. **Pods** - Container runtime state
-   - Properties: name, namespace, podIP, hostIP, nodeName, phase, labels, annotations, containerNames, containerImages
-   - Relationship: `(Pod)-[:IN_NAMESPACE]->(Namespace)`
-
-2. **Services** - Service discovery and load balancing
-   - Properties: name, namespace, type, clusterIP, selector, ports
-   - Relationship: `(Service)-[:IN_NAMESPACE]->(Namespace)`
-
-3. **NetworkPolicies** - Ingress/egress traffic rules
-   - Properties: name, namespace, podSelector, policyTypes, ingress, egress
-   - Relationship: `(NetworkPolicy)-[:IN_NAMESPACE]->(Namespace)`
-
-4. **EgressFirewalls** - Namespace-level egress filtering
-   - Properties: name, namespace, egressRules
-   - Relationship: `(EgressFirewall)-[:IN_NAMESPACE]->(Namespace)`
-
-5. **EgressServices** - Egress IP assignment via LoadBalancer
-   - Properties: name, namespace, sourceIPBy, nodeSelector, host
-   - Relationship: `(EgressService)-[:IN_NAMESPACE]->(Namespace)`
-
-### Cluster-Scoped Resources
-
-6. **Namespaces** - Namespace definitions
-   - Properties: name, labels, annotations
-
-7. **EgressIPs** - Cluster-wide egress IP assignments
-   - Properties: name, egressIPs, namespaceSelector, podSelector, statusItems
-
-8. **AdminNetworkPolicies** - Cluster-wide network policies
-   - Properties: name, priority, subject, ingress, egress
-
-## Usage
-
-### Basic Usage
+Normally `parse_must_gather.py` runs them. Each extractor except
+`extract_controllers.py` also runs alone through `cli.py`:
 
 ```bash
-python3 extract_k8s_resources.py \
-  --input /path/to/must-gather.local.123456789/ \
-  --output k8s_resources.cql
+cd docs/ontology/runtime-kg
+python3 extractors/extract_k8s_resources.py --input /path/to/must-gather --output k8s.cql [--verbose]
+python3 extractors/extract_udn.py --input /path/to/must-gather --output udn.cql
+python3 extractors/extract_routing.py --input /path/to/must-gather --output routing.cql
 ```
 
-### With Verbose Logging
-
-```bash
-python3 extract_k8s_resources.py \
-  --input /path/to/must-gather.local.123456789/ \
-  --output k8s_resources.cql \
-  --verbose
-```
-
-### Load Output into Neo4j
-
-```bash
-# Using cypher-shell
-cypher-shell -u neo4j -p password < k8s_resources.cql
-
-# Using Docker/Podman
-docker exec -i neo4j cypher-shell -u neo4j -p password < k8s_resources.cql
-
-# Using neo4j Python driver (see ../loader/load_to_neo4j.py)
-python3 ../loader/load_to_neo4j.py --input k8s_resources.cql
-```
-
-## Must-Gather Directory Structure
-
-Expected must-gather directory layout:
-
-```
-must-gather.local.123456789/
-├── namespaces/
-│   ├── <namespace>/
-│   │   ├── core/
-│   │   │   ├── pods/
-│   │   │   │   ├── <pod-name>.yaml
-│   │   │   │   └── ...
-│   │   │   ├── services/
-│   │   │   │   ├── <service-name>.yaml
-│   │   │   │   └── ...
-│   │   │   └── namespace.yaml
-│   │   ├── networking.k8s.io/
-│   │   │   └── networkpolicies/
-│   │   │       ├── <policy-name>.yaml
-│   │   │       └── ...
-│   │   └── k8s.ovn.org/
-│   │       ├── egressfirewalls/
-│   │       │   └── <firewall-name>.yaml
-│   │       └── egressservices/
-│   │           └── <service-name>.yaml
-│   └── ...
-└── cluster-scoped-resources/
-    ├── k8s.ovn.org/
-    │   └── egressips/
-    │       ├── <egressip-name>.yaml
-    │       └── ...
-    └── policy.networking.k8s.io/
-        └── adminnetworkpolicies/
-            └── <anp-name>.yaml
-```
-
-## Output Format
-
-The extractor generates Cypher statements in this order:
-
-1. **Namespace nodes** - Created first (referenced by other resources)
-2. **Pod nodes** + `IN_NAMESPACE` relationships
-3. **Service nodes** + `IN_NAMESPACE` relationships
-4. **NetworkPolicy nodes** + `IN_NAMESPACE` relationships
-5. **EgressIP nodes** (cluster-scoped, no relationships)
-6. **EgressFirewall nodes** + `IN_NAMESPACE` relationships
-7. **EgressService nodes** + `IN_NAMESPACE` relationships
-8. **AdminNetworkPolicy nodes** (cluster-scoped, no relationships)
-
-### Example Output
-
-```cypher
-// Namespace
-CREATE (ns:Namespace {
-  name: 'default',
-  labels: '{"kubernetes.io/metadata.name": "default"}',
-  annotations: '{}'
-});
-
-// Pod
-CREATE (p:Pod {
-  name: 'nginx-abc123',
-  namespace: 'default',
-  podIP: '10.128.0.45',
-  hostIP: '192.168.1.10',
-  nodeName: 'worker-1',
-  phase: 'Running',
-  labels: '{"app": "web"}',
-  annotations: '{"k8s.ovn.org/pod-networks": "{...}"}',
-  containerNames: '["nginx"]',
-  containerImages: '["nginx:1.21"]'
-});
-
-MATCH (p:Pod {name: 'nginx-abc123', namespace: 'default'})
-MATCH (ns:Namespace {name: 'default'})
-CREATE (p)-[:IN_NAMESPACE]->(ns);
-
-// Service
-CREATE (s:Service {
-  name: 'web-service',
-  namespace: 'default',
-  type: 'ClusterIP',
-  clusterIP: '10.96.0.100',
-  selector: '{"app": "web"}',
-  ports: '[{"name": "http", "port": 80, "targetPort": 8080}]'
-});
-
-MATCH (s:Service {name: 'web-service', namespace: 'default'})
-MATCH (ns:Namespace {name: 'default'})
-CREATE (s)-[:IN_NAMESPACE]->(ns);
-```
-
-## Data Model
-
-### Node Properties
-
-All complex properties (labels, annotations, selectors, ports) are stored as JSON strings to preserve structure.
-
-**Example:**
-```cypher
-labels: '{"app": "web", "tier": "frontend"}'
-ports: '[{"name": "http", "port": 80}]'
-```
-
-To query JSON properties in Neo4j:
-```cypher
-// Find pods with label app=web
-MATCH (p:Pod)
-WHERE p.labels CONTAINS '"app": "web"'
-RETURN p.name
-```
-
-### Relationship Patterns
-
-```cypher
-// Pod to Namespace
-(:Pod)-[:IN_NAMESPACE]->(:Namespace)
-
-// Service to Namespace
-(:Service)-[:IN_NAMESPACE]->(:Namespace)
-
-// NetworkPolicy to Namespace
-(:NetworkPolicy)-[:IN_NAMESPACE]->(:Namespace)
-```
-
-## Error Handling
-
-### Graceful Degradation
-
-The extractor continues processing even if individual resources fail:
-
-- **Malformed YAML** - Log error, increment error counter, continue
-- **Missing required fields** - Log warning, skip resource, continue
-- **File not found** - Log debug message, continue
-
-### Statistics Reporting
-
-At the end of extraction:
-
-```
-============================================================
-Extraction Statistics:
-  Pods: 152
-  Services: 48
-  Namespaces: 12
-  Networkpolicies: 23
-  Egressips: 3
-  Egressfirewalls: 2
-  Egressservices: 1
-  Adminnetworkpolicies: 1
-  Errors: 0
-============================================================
-```
-
-## String Escaping
-
-The extractor properly escapes strings for Cypher:
-
-| Input | Escaped Output |
-|-------|----------------|
-| `test'quote` | `test\\'quote` |
-| `test"quote` | `test\\"quote` |
-| `test\path` | `test\\\\path` |
-| `line1\nline2` | `line1\\nline2` |
-
-## Performance
-
-Typical extraction times (single-threaded):
-
-| Cluster Size | Pods | Namespaces | Time |
-|--------------|------|------------|------|
-| Small (10 nodes) | 50 | 5 | ~5s |
-| Medium (50 nodes) | 200 | 20 | ~15s |
-| Large (100 nodes) | 500 | 50 | ~45s |
-
-## Limitations
-
-### Current Version
-
-1. **No Pod-to-Service matching** - Service selectors not evaluated (requires graph queries)
-2. **No NetworkPolicy-to-Pod matching** - Policy selectors not evaluated
-3. **Static snapshots only** - No temporal/event data
-4. **Single-file output** - All Cypher in one file (future: split by resource type)
-
-### Must-Gather Requirements
-
-- Must-gather must be complete (namespaces, core resources present)
-- YAML files must be valid Kubernetes manifests
-- Directory structure must match expected layout
-
-## Development
-
-### Running Tests
-
-```bash
-cd ../tests
-python3 -m pytest test_extractors.py -v
-```
-
-### Adding Support for New Resource Types
-
-1. Add extraction method: `def extract_resource_type(self):`
-2. Add glob pattern: `self._find_yaml_files("**/path/to/resources/*.yaml")`
-3. Parse YAML and generate Cypher CREATE statement
-4. Add statistics tracking: `self.stats['resource_type'] += 1`
-5. Call from `extract_all()` in correct order
-6. Add test fixture in `../tests/fixtures/`
-7. Add test case in `../tests/test_extractors.py`
-
-## Troubleshooting
-
-### Issue: "No files found matching pattern"
-
-**Cause:** Must-gather directory structure doesn't match expected layout
-
-**Fix:** Use `--verbose` to see which patterns are being searched:
-```bash
-python3 extract_k8s_resources.py --input <path> --output out.cql --verbose
-```
-
-Check must-gather directory structure matches expected layout.
-
-### Issue: "Error loading YAML file"
-
-**Cause:** Malformed YAML or non-YAML file in resource directory
-
-**Fix:** The extractor continues processing. Check logs for specific file path. Verify YAML syntax:
-```bash
-python3 -c "import yaml; yaml.safe_load(open('problem-file.yaml'))"
-```
-
-### Issue: "Resource without name"
-
-**Cause:** Kubernetes resource missing `metadata.name` field
-
-**Fix:** This is a warning, not an error. The extractor skips resources without names. Check YAML file for valid metadata.
-
-### Issue: "Cypher syntax error when loading"
-
-**Cause:** Special characters in string properties not escaped
-
-**Fix:** This is a bug. Please report with sample YAML that causes the issue.
-
-## See Also
-
-- **OVN NBDB Extractor** - `../extractors/extract_ovn_nbdb.py` (Week 3-4)
-- **OVN SBDB Extractor** - `../extractors/extract_ovn_sbdb.py` (Week 5)
-- **Must-Gather Parser** - `../loader/parse_must_gather.py` (Week 6)
-- **Neo4j Loader** - `../loader/load_to_neo4j.py` (Week 6)
-- **Test Suite** - `../tests/test_extractors.py`
-
-## References
-
-- **Implementation Plan**: `../RUNTIME_KG_IMPLEMENTATION_PLAN.md`
-- **Neo4j Cypher Manual**: https://neo4j.com/docs/cypher-manual/current/
-- **Kubernetes API Reference**: https://kubernetes.io/docs/reference/kubernetes-api/
+`--input` and `--output` are required. The command exits 1 if `--input` is not a
+directory or the extractor counted errors (for example a YAML file it could not
+parse); it still writes what it extracted.
+
+## Kubernetes resources
+
+Paths are globs under the must-gather directory, in the layout
+`collector/collect_must_gather.py` writes:
+
+| Kind | Files |
+|---|---|
+| Namespace | `**/namespaces/**/core/namespace.yaml`, `**/namespaces/**/namespaces.yaml` |
+| Node | `**/cluster-scoped-resources/core/nodes/*.yaml` |
+| Pod | `**/namespaces/**/core/pods/*.yaml`, `**/namespaces/**/pods.yaml` |
+| Service | `**/namespaces/**/core/services/*.yaml`, `**/namespaces/**/services.yaml` |
+| NetworkPolicy | `**/namespaces/**/networking.k8s.io/networkpolicies/*.yaml` |
+| EgressFirewall | `**/namespaces/**/k8s.ovn.org/egressfirewalls/*.yaml` |
+| EgressService | `**/namespaces/**/k8s.ovn.org/egressservices/*.yaml` |
+| EgressIP | `**/cluster-scoped-resources/k8s.ovn.org/egressips/*.yaml` |
+| AdminNetworkPolicy | `**/cluster-scoped-resources/policy.networking.k8s.io/adminnetworkpolicies/*.yaml` |
+
+Each file is read for its first YAML document, which must be a single object of
+the expected `kind`; other files, and objects without `metadata.name`, are
+skipped with a log line. Labels, annotations, selectors, rules, ports and
+container lists are stored as JSON strings; `EgressIP.egressIPs` and the Node
+address properties are lists.
+
+Links written by the Kubernetes extractor itself:
+
+- `IN_NAMESPACE` from Pod, Service, NetworkPolicy, EgressFirewall and EgressService
+  to their Namespace.
+- `(:NetworkPolicy)-[:SELECTS]->(:Pod)`: pod-network pods of the policy's
+  namespace that its `podSelector` matches.
+- `(:EgressIP)-[:SELECTS]->(:Pod)`: pod-network pods in namespaces its
+  `namespaceSelector` matches, filtered by its `podSelector`.
+- `(:EgressIP)-[:ASSIGNED_TO]->(:Node)`: one per status item, with properties
+  `egressIP` and `onPrimaryNetwork` (whether the address is in the node's
+  primary interface subnet, from the `k8s.ovn.org/node-primary-ifaddr`
+  annotation). A status item naming a node not in the must-gather gives no link.
+
+Selectors are matched in Python while extracting, with `matchLabels` and the
+`In`, `NotIn`, `Exists` and `DoesNotExist` operators; an unknown operator is
+counted as an error. Host-network pods are never selected.
+
+`Node` gets `internalIPs`, `ready`, `chassisID` (from `k8s.ovn.org/node-chassis-id`),
+`hostMasqueradeIPs` (from `k8s.ovn.org/node-masquerade-subnet`), `labels`, and
+`egressAssignable` (whether it has the `k8s.ovn.org/egress-assignable` label).
+`EgressIP` gets `mark` from its `k8s.ovn.org/egressip-mark` annotation (`''`
+when unset).
+
+## User defined networks
+
+| Kind | Files |
+|---|---|
+| UserDefinedNetwork | `namespaces/*/k8s.ovn.org/userdefinednetworks.yaml` (all UDNs of a namespace in one file) |
+| ClusterUserDefinedNetwork | `cluster-scoped-resources/k8s.ovn.org/clusteruserdefinednetworks/*.yaml` |
+| NetworkAttachmentDefinition | `namespaces/*/k8s.cni.cncf.io/network-attachment-definitions/*.yaml` |
+
+A UDN missing from the UDN files is rebuilt from the
+`kubectl.kubernetes.io/last-applied-configuration` annotation of a NAD that
+carries the `k8s.ovn.org/user-defined-network` label.
+
+A ClusterUserDefinedNetwork gets `transport` and, from `spec.network.evpn`,
+`evpn_vtep`, `mac_vrf_vni`, `mac_vrf_route_target`, `ip_vrf_vni` and
+`ip_vrf_route_target` (a VNI is an integer, or null when the VRF is not set).
+A NAD gets `transport` and `evpn` (the CNI config's `evpn` as JSON text) from
+its CNI config. Links:
+
+- `(:UserDefinedNetwork)-[:HAS_NAD]->(:NetworkAttachmentDefinition)`: same name and namespace.
+- `(:LogicalSwitch)-[:BELONGS_TO_UDN]->(:NetworkAttachmentDefinition)`: the switch
+  name contains the NAD's `network_name` with `-` replaced by `.` (NAD
+  `tenant-blue_blue` matches switch `tenant.blue_blue_ovn-worker`).
+
+## Route advertisements and EVPN
+
+| Kind | Files |
+|---|---|
+| RouteAdvertisements | `cluster-scoped-resources/k8s.ovn.org/routeadvertisements/*.yaml` |
+| VTEP | `cluster-scoped-resources/k8s.ovn.org/vteps/*.yaml` |
+| FRRNodeState | `cluster-scoped-resources/frrk8s.metallb.io/frrnodestates/*.yaml` |
+| FRRConfiguration | `namespaces/*/frrk8s.metallb.io/frrconfigurations/*.yaml` |
+| BGPSessionState | `namespaces/*/frrk8s.metallb.io/bgpsessionstates/*.yaml` |
+
+`RouteAdvertisements` and `VTEP` carry their `Accepted` (and for
+RouteAdvertisements `Degraded`) condition as a boolean with its reason and
+message. A generated FRRConfiguration has the annotation
+`k8s.ovn.org/route-advertisements` = `<ra>/<source>/<node>`, split into
+`routeAdvertisements`, `source` and `node`; on any other FRRConfiguration they
+are `''`. Links:
+
+- `(:RouteAdvertisements)-[:PRODUCES]->(:FRRConfiguration)`: the configuration's `routeAdvertisements` is its name.
+- `(:FRRConfiguration)-[:DERIVED_FROM]->(:FRRConfiguration)`: the `source` configuration in the same namespace.
+- `(:FRRConfiguration)-[:CONFIGURES]->(:Node)`: the `node` it was generated for.
+- `(:Node)-[:HAS_FRR_STATE]->(:FRRNodeState)`: same name.
+- `(:BGPSessionState)-[:SESSION_ON]->(:Node)`: the session's `status.node`.
+- `(:RouteAdvertisements)-[:ADVERTISES]->(:NetworkAttachmentDefinition)`: the
+  NAD's `k8s.ovn.org/route-advertisements` annotation, a JSON list, names it.
+- `(:Node)-[:HAS_VTEP_ADDRESS {ips}]->(:VTEP)`: one per entry of the node's
+  `k8s.ovn.org/vteps` annotation (`{"<vtep>": {"ips": [...]}}`).
+- `(:ClusterUserDefinedNetwork)-[:USES_VTEP]->(:VTEP)`: the network's `evpn_vtep`.
+
+The `PRODUCES`, `DERIVED_FROM`, `CONFIGURES`, `HAS_FRR_STATE`, `SESSION_ON`
+and `USES_VTEP` statements are written only when at least one of these
+objects was found. An annotation that is not JSON is counted as an error.
+
+## Controllers
+
+`extract_controllers.py` reads no must-gather file. It writes one
+`Controller` per `ctrl:` individual of the merged ontology, with `ownerTypes`,
+`ownerControllers` and `ownerKinds` from `ovnk:writesOwnerType`,
+`ovnk:writesOwnerController` and `ovnk:writesOwnerKind`, which are recorded in
+`docs/ontology/schema/handwritten/controller-relations.ttl`.
+`docs/ontology/scripts/check_ontology.py` checks the recorded owner types
+against `go-controller/pkg/libovsdb/ops/db_object_types.go`. `network` is
+`default` for the default network controller, `udn` for the user defined
+network controllers, and `''` otherwise.
+
+`(row)-[:MANAGED_BY]->(:Controller)` links:
+
+- a row with an `owner_type` to every controller whose `ownerTypes` has it,
+  keeping default-network rows (`owner_controller` is
+  `default-network-controller`) and user defined network rows apart;
+- a row without an `owner_type` to the controllers whose `ownerControllers`
+  has its `owner_controller`;
+- a `LoadBalancer` to the controllers whose `ownerKinds` has its `kind`.
+
+A row can have several `MANAGED_BY` links, since several controllers write
+some owner types.
+
+## Adding a resource type
+
+Add the extraction method and its `extract_all()` call, a test in `tests/`, and
+the label and properties to the ontology: the class in `docs/ontology/schema`
+and its `ovnk:neo4jLabel` in `schema/handwritten/neo4j-labels.ttl`.
+`make -C docs/ontology check` fails while an extractor writes a label or
+relationship the ontology does not model.

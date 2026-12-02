@@ -135,6 +135,23 @@ class TestMustGatherParser:
         assert parser.stats['k8s'].get('services', 0) > 0
         assert parser.stats['k8s'].get('namespaces', 0) > 0
 
+    def test_parse_all_extracts_route_advertisements(self, temp_must_gather):
+        ra = temp_must_gather / "cluster-scoped-resources/k8s.ovn.org/routeadvertisements/default.yaml"
+        ra.parent.mkdir(parents=True)
+        ra.write_text("apiVersion: k8s.ovn.org/v1\nkind: RouteAdvertisements\nmetadata:\n  name: default\n")
+        parser = MustGatherParser(temp_must_gather)
+        statements = parser.parse_all()
+        assert parser.stats['routing'].get('route_advertisements', 0) == 1
+        assert any(s.startswith("CREATE (ra:RouteAdvertisements") for s in statements)
+
+    def test_parse_all_adds_the_ontology_controllers_and_their_links(self, temp_must_gather):
+        parser = MustGatherParser(temp_must_gather)
+        statements = parser.parse_all()
+        assert parser.stats['controllers'].get('controllers', 0) > 0
+        assert any(s.startswith("CREATE (c:Controller") and "id: 'default-network-controller'" in s
+                   for s in statements)
+        assert any("[:MANAGED_BY]" in s for s in statements)
+
     def test_parse_all_extracts_nbdb(self, temp_must_gather):
         """Test that parse_all extracts NBDB resources."""
         parser = MustGatherParser(temp_must_gather)

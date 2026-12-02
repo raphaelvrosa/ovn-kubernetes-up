@@ -94,6 +94,13 @@ def _cypher_list(values: List[str]) -> str:
     return '[' + ', '.join(f"'{_escape(v)}'" for v in values) + ']'
 
 
+def _vni(vrf) -> str:
+    """Return the VNI of an EVPN MAC-VRF or IP-VRF as a Cypher integer, or null when it is absent."""
+    if not vrf or vrf.get('vni') is None:
+        return 'null'
+    return str(int(vrf['vni']))
+
+
 class UDNExtractor:
     """Extracts UDN-related resources and generates Cypher statements."""
 
@@ -190,6 +197,8 @@ class UDNExtractor:
                     'subnets': extract_subnets(network),
                     'namespace_selector': spec.get('namespaceSelector', {}),
                     'labels': doc['metadata'].get('labels', {}),
+                    'transport': network.get('transport', ''),
+                    'evpn': network.get('evpn', {}) or {},
                 })
         return cudns
 
@@ -219,6 +228,8 @@ class UDNExtractor:
                     'cni_join_subnet': cni_config.get('joinSubnet', ''),
                     'topology': cni_config.get('topology', ''),
                     'role': cni_config.get('role', ''),
+                    'transport': cni_config.get('transport', ''),
+                    'evpn': cni_config.get('evpn', {}) or {},
                     'labels': metadata.get('labels', {}),
                     'annotations': annotations,
                 })
@@ -235,16 +246,24 @@ class UDNExtractor:
 }});"""
 
     def _cudn_statement(self, cudn: Dict) -> str:
+        evpn = cudn['evpn']
         return f"""CREATE (cudn:ClusterUserDefinedNetwork {{
   name: '{_escape(cudn['name'])}',
   topology: '{_escape(cudn['topology'])}',
   role: '{_escape(cudn['role'])}',
   subnets: {_cypher_list(cudn['subnets'])},
   namespace_selector: '{_escape(json.dumps(cudn['namespace_selector']))}',
-  labels: '{_escape(json.dumps(cudn['labels']))}'
+  labels: '{_escape(json.dumps(cudn['labels']))}',
+  transport: '{_escape(cudn['transport'])}',
+  evpn_vtep: '{_escape(evpn.get('vtep', ''))}',
+  mac_vrf_vni: {_vni(evpn.get('macVRF'))},
+  mac_vrf_route_target: '{_escape((evpn.get('macVRF') or {}).get('routeTarget', ''))}',
+  ip_vrf_vni: {_vni(evpn.get('ipVRF'))},
+  ip_vrf_route_target: '{_escape((evpn.get('ipVRF') or {}).get('routeTarget', ''))}'
 }});"""
 
     def _nad_statement(self, nad: Dict) -> str:
+        evpn = json.dumps(nad['evpn'], sort_keys=True) if nad['evpn'] else ''
         return f"""CREATE (nad:NetworkAttachmentDefinition {{
   name: '{_escape(nad['name'])}',
   namespace: '{_escape(nad['namespace'])}',
@@ -255,6 +274,8 @@ class UDNExtractor:
   cni_join_subnet: '{_escape(nad['cni_join_subnet'])}',
   topology: '{_escape(nad['topology'])}',
   role: '{_escape(nad['role'])}',
+  transport: '{_escape(nad['transport'])}',
+  evpn: '{_escape(evpn)}',
   labels: '{_escape(json.dumps(nad['labels']))}'
 }});"""
 

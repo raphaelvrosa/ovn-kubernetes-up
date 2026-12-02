@@ -1,0 +1,194 @@
+_uuid               : 7eeb00b0-e60a-42ed-8bc9-de2c67509fbe
+allowed_ext_ips     : []
+exempted_ext_ips    : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+external_ip         : "169.254.0.15"
+external_mac        : []
+external_port_range : "32768-60999"
+gateway_port        : []
+logical_ip          : "100.65.0.4"
+logical_port        : []
+match               : ""
+options             : {stateless="false"}
+priority            : 0
+type                : snat
+
+_uuid               : 1a5107e0-a776-4d66-80ba-1f9f28aa0932
+allowed_ext_ips     : []
+exempted_ext_ips    : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+external_ip         : "169.254.0.13"
+external_mac        : []
+external_port_range : "32768-60999"
+gateway_port        : []
+logical_ip          : "10.40.0.0/16"
+logical_port        : []
+match               : "ip4.dst == $a1042611113178530741"
+options             : {stateless="false"}
+priority            : 0
+type                : snat
+
+_uuid               : c323b3e9-4877-44a6-a3d5-e9b201dcb077
+allowed_ext_ips     : []
+exempted_ext_ips    : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+external_ip         : "169.254.0.11"
+external_mac        : []
+external_port_range : "32768-60999"
+gateway_port        : []
+logical_ip          : "100.65.0.4"
+logical_port        : []
+match               : ""
+options             : {stateless="false"}
+priority            : 0
+type                : snat
+
+_uuid               : 3d9a4812-2ff0-4809-aed1-9675cf11a126
+allowed_ext_ips     : []
+exempted_ext_ips    : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:demo-egress_demo/web-b:ip4", "k8s.ovn.org/name"="demo-egress_demo/web-b", "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP}
+external_ip         : "172.18.0.200"
+external_mac        : []
+external_port_range : "32768-60999"
+gateway_port        : []
+logical_ip          : "10.244.0.6"
+logical_port        : k8s-ovn-worker2
+match               : ""
+options             : {stateless="false"}
+priority            : 0
+type                : snat
+
+_uuid               : bd06d61c-3e7e-4b8c-8a5d-3beb3141cbbc
+allowed_ext_ips     : []
+exempted_ext_ips    : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+external_ip         : "169.254.0.11"
+external_mac        : []
+external_port_range : "32768-60999"
+gateway_port        : []
+logical_ip          : "10.20.0.0/16"
+logical_port        : []
+match               : ""
+options             : {stateless="false"}
+priority            : 0
+type                : snat
+
+_uuid               : dbd3a99c-8882-41f3-aa4b-0be0d9e7e7f9
+allowed_ext_ips     : []
+exempted_ext_ips    : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+external_ip         : "169.254.0.15"
+external_mac        : []
+external_port_range : "32768-60999"
+gateway_port        : []
+logical_ip          : "10.60.0.0/16"
+logical_port        : []
+match               : "ip4.dst == $a1042611113178530741"
+options             : {stateless="false"}
+priority            : 0
+type                : snat
+
+_uuid               : 90853d9c-7cc4-4a97-9b78-7a2aadd79285
+allowed_ext_ips     : []
+exempted_ext_ips    : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:demo-egress_demo/web-a:ip4", "k8s.ovn.org/name"="demo-egress_demo/web-a", "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP}
+external_ip         : "172.18.0.200"
+external_mac        : []
+external_port_range : "32768-60999"
+gateway_port        : []
+logical_ip          : "10.244.2.3"
+logical_port        : k8s-ovn-worker2
+match               : ""
+options             : {stateless="false"}
+priority            : 0
+type                : snat
+
+_uuid               : 53937d9d-fdab-4161-912d-a94214c8520a
+allowed_ext_ips     : []
+exempted_ext_ips    : []
+external_ids        : {}
+external_ip         : "172.18.0.2"
+external_mac        : []
+external_port_range : "32768-60999"
+gateway_port        : []
+logical_ip          : "100.64.0.4"
+logical_port        : []
+match               : ""
+options             : {stateless="false"}
+priority            : 0
+type                : snat
+
+_uuid               : 3e639326-15c9-4556-b8c7-e9fe60ad7b78
+allowed_ext_ips     : []
+exempted_ext_ips    : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+external_ip         : "169.254.0.16"
+external_mac        : []
+external_port_range : "32768-60999"
+gateway_port        : []
+logical_ip          : "10.60.0.0/16"
+logical_port        : trtos-cluster_udn_red_ovn_layer2_switch
+match               : "eth.dst == 0a:58:0a:3c:00:02 && (ip4.dst == $a1042611113178530741 || ip4.dst == $a3613486944346402462)"
+options             : {stateless="false"}
+priority            : 0
+type                : snat
+
+_uuid               : 23d29b6e-f1da-4b57-9326-484a01a3d922
+allowed_ext_ips     : []
+exempted_ext_ips    : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+external_ip         : "169.254.0.13"
+external_mac        : []
+external_port_range : "32768-60999"
+gateway_port        : []
+logical_ip          : "100.65.0.4"
+logical_port        : []
+match               : ""
+options             : {stateless="false"}
+priority            : 0
+type                : snat
+
+_uuid               : 93a95ee6-f43c-4783-962b-3614cd2ec094
+allowed_ext_ips     : []
+exempted_ext_ips    : []
+external_ids        : {}
+external_ip         : "172.18.0.2"
+external_mac        : []
+external_port_range : "32768-60999"
+gateway_port        : []
+logical_ip          : "10.244.0.0/16"
+logical_port        : []
+match               : "ip4.dst == $a1042611113178530741"
+options             : {stateless="false"}
+priority            : 0
+type                : snat
+
+_uuid               : cf48072e-c87e-4451-baff-d42fad7c5a3c
+allowed_ext_ips     : []
+exempted_ext_ips    : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+external_ip         : "169.254.0.12"
+external_mac        : []
+external_port_range : "32768-60999"
+gateway_port        : []
+logical_ip          : "10.20.0.0/24"
+logical_port        : rtos-tenant.blue_blue_ovn-worker2
+match               : "eth.dst == 0a:58:0a:14:00:02"
+options             : {stateless="false"}
+priority            : 0
+type                : snat
+
+_uuid               : aac5493f-fd84-435d-922e-532c68545a88
+allowed_ext_ips     : []
+exempted_ext_ips    : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+external_ip         : "169.254.0.14"
+external_mac        : []
+external_port_range : "32768-60999"
+gateway_port        : []
+logical_ip          : "10.40.1.0/24"
+logical_port        : rtos-cluster_udn_green_ovn-worker2
+match               : "eth.dst == 0a:58:0a:28:01:02 && (ip4.dst == $a1042611113178530741 || ip4.dst == $a3613486944346402462)"
+options             : {stateless="false"}
+priority            : 0
+type                : snat

@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  annotations:
+    meta.helm.sh/release-name: ovn-kubernetes
+    meta.helm.sh/release-namespace: default
+  creationTimestamp: '2026-12-02T22:10:01Z'
+  labels:
+    app.kubernetes.io/managed-by: Helm
+    kubernetes.io/metadata.name: ovn-kubernetes
+  name: ovn-kubernetes
+  resourceVersion: '1091'
+  uid: 6dd4f44c-b517-49b0-b254-f63983f02c8f
+spec:
+  finalizers:
+  - kubernetes
+status:
+  phase: Active

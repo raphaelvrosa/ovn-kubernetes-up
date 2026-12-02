@@ -1,375 +1,64 @@
-# OWL Ontology to Neo4j Schema Importer
+# Neo4j schema from the ontology
 
-Converts the merged OWL ontology (`docs/ontology/schema/merged/ovnk-merged.ttl`, all
-terms in the `ovnk:` namespace) to Neo4j schema constraints and indexes. The committed
-output is `neo4j_schema.cql`; regenerate it after the ontology is rebuilt:
-
-```bash
-python3 import_ontology_schema.py --output neo4j_schema.cql
-```
-
-## Overview
-
-The schema importer bridges the static ontology (design-time knowledge) with the runtime knowledge graph (instance data). It extracts schema information from the OWL ontology and generates Neo4j Cypher statements for:
-
-- **Unique constraints** - Ensure entity uniqueness
-- **Indexes** - Improve query performance  
-- **Relationship patterns** - Document expected graph structure
-- **Property documentation** - List expected properties per class
-
-## Features
-
-- ✅ Extracts `owl:Class` → Node label constraints
-- ✅ Extracts `owl:ObjectProperty` → Relationship type patterns
-- ✅ Extracts `owl:DatatypeProperty` → Property documentation
-- ✅ Handles `rdfs:domain` and `rdfs:range` for type constraints
-- ✅ Generates unique constraints for key entity types
-- ✅ Creates indexes on commonly queried properties
-- ✅ Optional direct application to Neo4j
-
-## Usage
-
-### Generate Schema File
+`import_ontology_schema.py` reads the merged ontology
+(`docs/ontology/schema/merged/ovnk-merged.ttl`) and writes the Neo4j
+constraints and indexes for the runtime graph. Its output is committed as
+`neo4j_schema.cql`; load that file before any data (see
+[../README.md](../README.md#pipeline)).
 
 ```bash
-python3 import_ontology_schema.py \
-  --ontology-dir ../../schema/merged \
-  --output neo4j_schema.cql
+cd docs/ontology/runtime-kg
+python3 schema/import_ontology_schema.py --output schema/neo4j_schema.cql
+python3 loader/load_to_neo4j.py --input schema/neo4j_schema.cql --skip-auto-indexes --neo4j-password <pw>
 ```
 
-### Generate and Apply to Neo4j
+| Option | Meaning |
+|---|---|
+| `--output` | File to write (required) |
+| `--ontology-dir` | Directory holding `ovnk-merged.ttl` (default `docs/ontology/schema/merged`) |
+| `--ontology-file` | A specific Turtle file instead |
+| `--apply` | Also load the written file into Neo4j through the loader; needs `--neo4j-password` |
+| `--neo4j-url`, `--neo4j-user`, `--neo4j-password` | Connection for `--apply` |
+| `--verbose` | Debug logging |
 
-```bash
-python3 import_ontology_schema.py \
-  --ontology-dir ../../schema/merged \
-  --output neo4j_schema.cql \
-  --apply \
-  --neo4j-url bolt://localhost:7687 \
-  --neo4j-user neo4j \
-  --neo4j-password password
-```
+Regenerate the file after changing the ontology. No test or `make check` step
+compares it with a fresh run, so check with `git diff` after regenerating.
 
-### Use Specific Ontology File
+## What the file contains
 
-```bash
-python3 import_ontology_schema.py \
-  --ontology-file ../../schema/core.ttl \
-  --output core_schema.cql
-```
+Statements, all with `IF NOT EXISTS`:
 
-## OWL to Neo4j Mapping
+- **Uniqueness constraints**, for a fixed list of classes in the script:
+  `uuid` for Chassis, DatapathBinding, LogicalRouter, LogicalRouterPort,
+  LogicalSwitch, LogicalSwitchPort and PortBinding; `(namespace, name)` for Pod,
+  Service, NetworkPolicy and EgressFirewall; `name` for Namespace, Node and
+  EgressIP. Other labels, including ACL, NAT, LoadBalancer and PortGroup, have
+  no constraint.
+- **Indexes**: `Pod.namespace`, `Service.namespace`, `LogicalSwitchPort.name`,
+  `PortBinding.logical_port`, `Chassis.hostname`.
 
-### Classes → Node Labels with Constraints
+Comments, which Neo4j ignores:
 
-**OWL:**
-```turtle
-ovnk:Pod a owl:Class ;
-    rdfs:comment "Kubernetes Pod resource" .
-```
+- one line per `owl:Class` with its `rdfs:comment`;
+- `// Relationship:` lines for every `owl:ObjectProperty`, with its domain and
+  range. The relationship name there is the property name in upper snake case
+  (`bindsPort` becomes `BINDS_PORT`). It is not always the type the extractors
+  write: that is the property's `ovnk:neo4jRelationship` (`BINDS` for
+  `bindsPort`), listed in [../QUERY_WRITING_GUIDE.md](../QUERY_WRITING_GUIDE.md#relationships);
+- `// Properties for <Class>:` lines grouping `owl:DatatypeProperty` terms by domain.
 
-**Neo4j:**
-```cypher
-// Pod: Kubernetes Pod resource
-CREATE CONSTRAINT pod_unique IF NOT EXISTS
-FOR (p:Pod) REQUIRE (p.namespace, p.name) IS UNIQUE;
+The constraints are why the schema is loaded with `--skip-auto-indexes`, before
+the data: Neo4j 5 creates a uniqueness constraint together with its own index
+and cannot create one on a property that already has a plain index.
 
-CREATE INDEX pod_namespace IF NOT EXISTS FOR (p:Pod) ON (p.namespace);
-```
-
-### Object Properties → Relationship Patterns
-
-**OWL:**
-```turtle
-ovnk:mappedTo a owl:ObjectProperty ;
-    rdfs:domain ovnk:Pod ;
-    rdfs:range ovnk:LogicalSwitchPort ;
-    rdfs:comment "Pod maps to OVN logical switch port" .
-```
-
-**Neo4j:**
-```cypher
-// Relationship: (:Pod)-[:MAPPED_TO]->(:LogicalSwitchPort) - Pod maps to OVN logical switch port
-```
-
-### Datatype Properties → Property Documentation
-
-**OWL:**
-```turtle
-ovnk:podIP a owl:DatatypeProperty ;
-    rdfs:domain ovnk:Pod ;
-    rdfs:range xsd:string .
-
-ovnk:phase a owl:DatatypeProperty ;
-    rdfs:domain ovnk:Pod ;
-    rdfs:range xsd:string .
-```
-
-**Neo4j:**
-```cypher
-// Properties for Pod: podIP, phase, namespace, name, nodeName, ...
-```
-
-## Generated Constraints
-
-### Namespaced Resources (namespace, name)
-
-- `Pod`
-- `Service`
-- `NetworkPolicy`
-- `EgressFirewall`
-- `EgressService`
-
-**Example:**
-```cypher
-CREATE CONSTRAINT pod_unique IF NOT EXISTS
-FOR (p:Pod) REQUIRE (p.namespace, p.name) IS UNIQUE;
-```
-
-### Cluster-Scoped Resources (name)
-
-- `Namespace`
-- `Node`
-
-**Example:**
-```cypher
-CREATE CONSTRAINT namespace_unique IF NOT EXISTS
-FOR (n:Namespace) REQUIRE n.name IS UNIQUE;
-```
-
-### UUID-Based Resources (uuid)
-
-- `LogicalSwitch`
-- `LogicalSwitchPort`
-- `LogicalRouter`
-- `LogicalRouterPort`
-- `Chassis`
-- `PortBinding`
-- `DatapathBinding`
-- `NAT`
-- `ACL`
-- `LoadBalancer`
-- `PortGroup`
-
-**Example:**
-```cypher
-CREATE CONSTRAINT logicalswitch_uuid_unique IF NOT EXISTS
-FOR (ls:LogicalSwitch) REQUIRE ls.uuid IS UNIQUE;
-```
-
-## Generated Indexes
-
-Indexes are created on frequently queried properties:
-
-| Node Label | Indexed Properties |
-|------------|-------------------|
-| Pod | namespace |
-| Service | namespace |
-| LogicalSwitchPort | name (for LSP → Pod matching) |
-| PortBinding | logical_port (for PB → LSP matching) |
-| Chassis | hostname (for Chassis → Node matching) |
-
-**Example:**
-```cypher
-CREATE INDEX logicalswitchport_name IF NOT EXISTS 
-FOR (lsp:LogicalSwitchPort) ON (lsp.name);
-```
-
-## Output Format
-
-```cypher
-// Neo4j Schema from OWL Ontology
-// Source: docs/ontology/schema/merged/ovnk-merged.ttl
-// Generated by: import_ontology_schema.py
-//
-// This schema defines constraints and indexes based on the OWL ontology.
-// It ensures data consistency and improves query performance.
-//
-
-// Pod: Kubernetes Pod resource
-CREATE CONSTRAINT pod_unique IF NOT EXISTS
-FOR (p:Pod) REQUIRE (p.namespace, p.name) IS UNIQUE;
-
-CREATE INDEX pod_namespace IF NOT EXISTS FOR (p:Pod) ON (p.namespace);
-
-// LogicalSwitchPort: Port on a logical switch  
-CREATE CONSTRAINT logicalswitchport_uuid_unique IF NOT EXISTS
-FOR (lsp:LogicalSwitchPort) REQUIRE lsp.uuid IS UNIQUE;
-
-CREATE INDEX logicalswitchport_name IF NOT EXISTS 
-FOR (lsp:LogicalSwitchPort) ON (lsp.name);
-
-// Relationship: (:Pod)-[:MAPPED_TO]->(:LogicalSwitchPort)
-// Relationship: (:PortBinding)-[:BINDS]->(:LogicalSwitchPort)
-// ...
-
-// Properties for Pod: namespace, name, podIP, phase, nodeName, ...
-// Properties for LogicalSwitchPort: uuid, name, addresses, type, ...
-```
-
-## Schema Application Workflow
-
-### 1. Extract Runtime Data
-
-```bash
-# Parse must-gather
-python3 ../loader/parse_must_gather.py \
-  --input /path/to/must-gather \
-  --output runtime_data.cql
-```
-
-### 2. Generate Schema
-
-```bash
-# Generate schema from ontology
-python3 import_ontology_schema.py \
-  --ontology-dir ../../schema/merged \
-  --output neo4j_schema.cql
-```
-
-### 3. Apply Schema, Then Load Data
-
-```bash
-# Apply schema first
-cypher-shell -u neo4j -p password < neo4j_schema.cql
-
-# Load runtime data
-cypher-shell -u neo4j -p password < runtime_data.cql
-```
-
-**Alternative: Use Loader**
-
-```bash
-# Load schema (constraints create their own indexes)
-python3 ../loader/load_to_neo4j.py \
-  --input neo4j_schema.cql --skip-auto-indexes \
-  --neo4j-url bolt://localhost:7687 \
-  --neo4j-user neo4j \
-  --neo4j-password password
-
-# Load data
-python3 ../loader/load_to_neo4j.py \
-  --input runtime_data.cql \
-  --neo4j-url bolt://localhost:7687 \
-  --neo4j-user neo4j \
-  --neo4j-password password
-```
-
-## Extending the Schema
-
-### Add New Constraint
-
-Edit `_should_have_unique_constraint()` and `_generate_unique_constraint()`:
-
-```python
-def _should_have_unique_constraint(self, class_name: str) -> bool:
-    unique_classes = {
-        'Pod', 'Service', ...,
-        'MyNewResource'  # Add here
-    }
-    return class_name in unique_classes
-
-def _generate_unique_constraint(self, class_name: str) -> str:
-    if class_name == 'MyNewResource':
-        return """CREATE CONSTRAINT mynewresource_unique IF NOT EXISTS
-FOR (n:MyNewResource) REQUIRE n.name IS UNIQUE;"""
-    # ... existing code
-```
-
-### Add New Index
-
-Edit `_generate_index()`:
-
-```python
-def _generate_index(self, class_name: str) -> str:
-    if class_name == 'MyNewResource':
-        return f"CREATE INDEX mynewresource_id IF NOT EXISTS FOR (n:MyNewResource) ON (n.id);"
-    # ... existing code
-```
-
-## Validation
-
-After applying schema, verify constraints and indexes:
-
-### Check Constraints
+## Checking a database
 
 ```cypher
 SHOW CONSTRAINTS
 ```
 
-### Check Indexes
-
 ```cypher
 SHOW INDEXES
 ```
 
-### Verify Constraint Enforcement
-
-```cypher
-// Should fail - duplicate Pod
-CREATE (p1:Pod {namespace: 'default', name: 'nginx'})
-CREATE (p2:Pod {namespace: 'default', name: 'nginx'})
-// Error: Node(0) already exists with label `Pod` and property `namespace` = 'default', `name` = 'nginx'
-```
-
-## Troubleshooting
-
-### Issue: "Constraint already exists"
-
-**Cause:** Schema was already applied
-
-**Fix:** Constraints use `IF NOT EXISTS`, so this is not an error. The statement is idempotent.
-
-### Issue: "Failed to parse ontology"
-
-**Cause:** Ontology file not found or malformed Turtle syntax
-
-**Fix:** Verify ontology file exists and is valid:
-```bash
-python3 -c "from rdflib import Graph; g = Graph(); g.parse('ovnk-merged.ttl', format='turtle'); print(f'{len(g)} triples loaded')"
-```
-
-### Issue: "Relationship patterns not showing in queries"
-
-**Cause:** Relationship patterns are comments, not enforced constraints
-
-**Fix:** Neo4j doesn't enforce relationship types from schema. Comments serve as documentation only.
-
-### Issue: "Index not being used in queries"
-
-**Cause:** Query planner may not use index if selectivity is low
-
-**Fix:** Use `EXPLAIN` or `PROFILE` to check if index is used:
-```cypher
-EXPLAIN MATCH (p:Pod {namespace: 'default'}) RETURN p
-```
-
-## Performance Impact
-
-### Constraint Creation
-
-- **Time:** ~100ms per constraint
-- **Space:** Minimal (index overhead)
-
-### Index Creation
-
-- **Time:** Depends on data size (100ms - 10s)
-- **Space:** ~10-20% of node data
-
-### Query Performance
-
-- **With indexes:** 10-100x faster for exact match queries
-- **With constraints:** Prevents duplicate data, ensures integrity
-
-## See Also
-
-- **Merged Ontology**: `../../schema/merged/ovnk-merged.ttl`
-- **Neo4j Loader**: `../loader/load_to_neo4j.py`
-- **Test Suite**: `../tests/test_schema_importer.py`
-- **Implementation Plan**: `../../RUNTIME_KG_IMPLEMENTATION_PLAN.md`
-
-## References
-
-- **Neo4j Constraints**: https://neo4j.com/docs/cypher-manual/current/constraints/
-- **Neo4j Indexes**: https://neo4j.com/docs/cypher-manual/current/indexes/
-- **RDFLib Documentation**: https://rdflib.readthedocs.io/
-- **OWL 2 Primer**: https://www.w3.org/TR/owl2-primer/
+`tests/test_schema_importer.py` tests the generator.

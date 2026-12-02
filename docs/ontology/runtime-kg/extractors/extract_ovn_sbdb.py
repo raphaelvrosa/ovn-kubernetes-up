@@ -10,7 +10,10 @@ Extracts:
 - Port_Binding (uuid, logical_port, chassis, datapath, type, tunnel_key, mac)
 - Datapath_Binding (uuid, tunnel_key, external_ids, load_balancers)
 - Chassis (uuid, name, hostname, encaps, other_config)
+- Encap (uuid, chassis_name, type, ip): the tunnel endpoint of a chassis
 - MAC_Binding (uuid, logical_port, mac, ip, datapath)
+- Logical_Flow (uuid, pipeline, table_id, priority, stage_name, source, match, actions, datapaths),
+  when the must-gather holds it; datapaths resolves a Logical_DP_Group to its datapaths
 
 Generates Neo4j Cypher CREATE statements with relationships.
 
@@ -53,7 +56,9 @@ class OVNSBDBExtractor(OVNDumpExtractor):
             'port_bindings': 0,
             'datapath_bindings': 0,
             'chassis': 0,
+            'encaps': 0,
             'mac_bindings': 0,
+            'logical_flows': 0,
             'relationships': 0,
             'errors': 0
         }
@@ -64,9 +69,11 @@ class OVNSBDBExtractor(OVNDumpExtractor):
 
         # Extract resources in dependency order
         self.extract_chassis()
+        self.extract_encaps()
         self.extract_datapath_bindings()
         self.extract_port_bindings()
         self.extract_mac_bindings()
+        self.extract_logical_flows()
 
         # Create cross-references
         self.create_cross_references()
@@ -85,6 +92,7 @@ class OVNSBDBExtractor(OVNDumpExtractor):
         for file_path in sbdb_files:
             try:
                 content = file_path.read_text()
+                zone = self._zone(file_path)
                 chassis_list = self._parse_ovn_list_output(content, "Chassis")
 
                 for chassis in chassis_list:
@@ -105,6 +113,7 @@ class OVNSBDBExtractor(OVNDumpExtractor):
 
                     cypher = f"""CREATE (ch:Chassis {{
   uuid: '{self._escape_string(uuid)}',
+  zone: '{self._escape_string(zone)}',
   name: '{self._escape_string(name)}',
   hostname: '{self._escape_string(hostname)}',
   encaps: '{self._escape_string(encaps)}',
@@ -119,6 +128,31 @@ class OVNSBDBExtractor(OVNDumpExtractor):
                 logger.error(f"Error processing {file_path}: {e}")
                 self.stats['errors'] += 1
 
+    def extract_encaps(self):
+        """Extract Encap rows: the tunnel type and IP each chassis is reached on."""
+        logger.info("Extracting Encaps...")
+
+        for file_path in self._find_dump_files("**/ovn-sbctl-list-encap.txt"):
+            try:
+                content = file_path.read_text()
+                zone = self._zone(file_path)
+                for encap in self._parse_ovn_list_output(content, "Encap"):
+                    uuid = self._safe_uuid(encap.get('_uuid', ''))
+                    if not uuid:
+                        continue
+                    self.cypher_statements.append(f"""CREATE (e:Encap {{
+  uuid: '{self._escape_string(uuid)}',
+  zone: '{self._escape_string(zone)}',
+  chassis_name: '{self._escape_string(encap.get('chassis_name', ''))}',
+  type: '{self._escape_string(encap.get('type', ''))}',
+  ip: '{self._escape_string(encap.get('ip', ''))}'
+}});""")
+                    self.stats['encaps'] += 1
+
+            except Exception as e:
+                logger.error(f"Error processing {file_path}: {e}")
+                self.stats['errors'] += 1
+
     def extract_datapath_bindings(self):
         """Extract Datapath_Binding resources (logical to physical datapath mapping)."""
         logger.info("Extracting Datapath_Bindings...")
@@ -128,6 +162,7 @@ class OVNSBDBExtractor(OVNDumpExtractor):
         for file_path in sbdb_files:
             try:
                 content = file_path.read_text()
+                zone = self._zone(file_path)
                 datapaths = self._parse_ovn_list_output(content, "Datapath_Binding")
 
                 for dp in datapaths:
@@ -141,6 +176,7 @@ class OVNSBDBExtractor(OVNDumpExtractor):
 
                     cypher = f"""CREATE (dp:DatapathBinding {{
   uuid: '{self._escape_string(uuid)}',
+  zone: '{self._escape_string(zone)}',
   tunnel_key: {tunnel_key},
   external_ids: '{self._escape_string(external_ids)}',
   load_balancers: '{self._escape_string(load_balancers)}'
@@ -162,6 +198,7 @@ class OVNSBDBExtractor(OVNDumpExtractor):
         for file_path in sbdb_files:
             try:
                 content = file_path.read_text()
+                zone = self._zone(file_path)
                 port_bindings = self._parse_ovn_list_output(content, "Port_Binding")
 
                 for pb in port_bindings:
@@ -174,8 +211,8 @@ class OVNSBDBExtractor(OVNDumpExtractor):
                         logger.warning(f"Port_Binding without logical_port: {uuid}")
                         continue
 
-                    chassis = pb.get('chassis', '')
-                    datapath = pb.get('datapath', '')
+                    chassis = self._reference(pb.get('chassis', ''))
+                    datapath = self._reference(pb.get('datapath', ''))
                     port_type = pb.get('type', '')
                     tunnel_key = pb.get('tunnel_key', 0)
                     mac = self._json_string(pb.get('mac', []))
@@ -184,6 +221,7 @@ class OVNSBDBExtractor(OVNDumpExtractor):
 
                     cypher = f"""CREATE (pb:PortBinding {{
   uuid: '{self._escape_string(uuid)}',
+  zone: '{self._escape_string(zone)}',
   logical_port: '{self._escape_string(logical_port)}',
   chassis: '{self._escape_string(chassis)}',
   datapath: '{self._escape_string(datapath)}',
@@ -210,6 +248,7 @@ class OVNSBDBExtractor(OVNDumpExtractor):
         for file_path in sbdb_files:
             try:
                 content = file_path.read_text()
+                zone = self._zone(file_path)
                 mac_bindings = self._parse_ovn_list_output(content, "MAC_Binding")
 
                 for mb in mac_bindings:
@@ -220,10 +259,11 @@ class OVNSBDBExtractor(OVNDumpExtractor):
                     logical_port = mb.get('logical_port', '')
                     mac = mb.get('mac', '')
                     ip = mb.get('ip', '')
-                    datapath = mb.get('datapath', '')
+                    datapath = self._reference(mb.get('datapath', ''))
 
                     cypher = f"""CREATE (mb:MACBinding {{
   uuid: '{self._escape_string(uuid)}',
+  zone: '{self._escape_string(zone)}',
   logical_port: '{self._escape_string(logical_port)}',
   mac: '{self._escape_string(mac)}',
   ip: '{self._escape_string(ip)}',
@@ -232,6 +272,60 @@ class OVNSBDBExtractor(OVNDumpExtractor):
 
                     self.cypher_statements.append(cypher)
                     self.stats['mac_bindings'] += 1
+
+            except Exception as e:
+                logger.error(f"Error processing {file_path}: {e}")
+                self.stats['errors'] += 1
+
+    def _dp_groups(self) -> dict:
+        """Return {(zone, group uuid): [datapath uuids]} from the Logical_DP_Group dumps."""
+        groups = {}
+        for file_path in self._find_dump_files("**/ovn-sbctl-list-logical-dp-group.txt"):
+            zone = self._zone(file_path)
+            for group in self._parse_ovn_list_output(file_path.read_text(), "Logical_DP_Group"):
+                groups[(zone, group.get('_uuid', ''))] = self._uuid_list(group.get('datapaths', []))
+        return groups
+
+    def extract_logical_flows(self):
+        """Extract Logical_Flow rows; the collector dumps them only with --logical-flows."""
+        logger.info("Extracting Logical_Flows...")
+        flow_files = self._find_dump_files("**/ovn-sbctl-list-logical-flow.txt")
+        if not flow_files:
+            return
+        try:
+            groups = self._dp_groups()
+        except OSError as e:
+            logger.error(f"Error reading Logical_DP_Group dumps: {e}")
+            self.stats['errors'] += 1
+            groups = {}
+
+        for file_path in flow_files:
+            try:
+                content = file_path.read_text()
+                zone = self._zone(file_path)
+                for flow in self._parse_ovn_list_output(content, "Logical_Flow"):
+                    uuid = self._safe_uuid(flow.get('_uuid', ''))
+                    if not uuid:
+                        continue
+                    datapath = self._reference(flow.get('logical_datapath', ''))
+                    group = self._reference(flow.get('logical_dp_group', ''))
+                    datapaths = [datapath] if datapath else groups.get((zone, group), [])
+                    external_ids = self._parse_map(flow.get('external_ids', {}))
+
+                    self.cypher_statements.append(f"""CREATE (lf:LogicalFlow {{
+  uuid: '{self._escape_string(uuid)}',
+  zone: '{self._escape_string(zone)}',
+  pipeline: '{self._escape_string(flow.get('pipeline', ''))}',
+  table_id: {int(flow.get('table_id', 0) or 0)},
+  priority: {int(flow.get('priority', 0) or 0)},
+  stage_name: '{self._escape_string(external_ids.get('stage-name', ''))}',
+  source: '{self._escape_string(external_ids.get('source', ''))}',
+  match: '{self._escape_string(flow.get('match', ''))}',
+  actions: '{self._escape_string(flow.get('actions', ''))}',
+  logical_dp_group: '{self._escape_string(group)}',
+  datapaths: {self._cypher_list(datapaths)}
+}});""")
+                    self.stats['logical_flows'] += 1
 
             except Exception as e:
                 logger.error(f"Error processing {file_path}: {e}")

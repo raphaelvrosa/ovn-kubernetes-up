@@ -1,0 +1,31 @@
+_uuid               : 56964fbc-e534-41da-9b66-1cf835de3bca
+action              : {mark=42}
+bandwidth           : {}
+direction           : from-lport
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:103:EgressIP-Mark-Reply-Traffic:ip4:cluster_udn_red", "k8s.ovn.org/name"=EgressIP-Mark-Reply-Traffic, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=cluster_udn_red, priority="103"}
+match               : "ip4.src == $a7735441176786954837 && ct.trk && ct.rpl"
+priority            : 103
+
+_uuid               : 2aaa9a71-08de-4382-8603-5cec473c6e00
+action              : {mark=42}
+bandwidth           : {}
+direction           : from-lport
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:103:EgressIP-Mark-Reply-Traffic:ip4:default", "k8s.ovn.org/name"=EgressIP-Mark-Reply-Traffic, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=default, priority="103"}
+match               : "ip4.src == $a8519615025667110816 && ct.trk && ct.rpl"
+priority            : 103
+
+_uuid               : 99c42352-0127-44b2-960d-5853778c1761
+action              : {mark=42}
+bandwidth           : {}
+direction           : from-lport
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:103:EgressIP-Mark-Reply-Traffic:ip4:tenant-blue_blue", "k8s.ovn.org/name"=EgressIP-Mark-Reply-Traffic, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=tenant-blue_blue, priority="103"}
+match               : "ip4.src == $a13034631766585475295 && ct.trk && ct.rpl"
+priority            : 103
+
+_uuid               : 08ccac0b-0f46-4164-8ae5-403f49208eb6
+action              : {mark=42}
+bandwidth           : {}
+direction           : from-lport
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:103:EgressIP-Mark-Reply-Traffic:ip4:cluster_udn_green", "k8s.ovn.org/name"=EgressIP-Mark-Reply-Traffic, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=cluster_udn_green, priority="103"}
+match               : "ip4.src == $a9243140183485747721 && ct.trk && ct.rpl"
+priority            : 103

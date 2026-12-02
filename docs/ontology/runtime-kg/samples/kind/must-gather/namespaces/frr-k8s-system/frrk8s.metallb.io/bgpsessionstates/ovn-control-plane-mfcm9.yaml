@@ -1,0 +1,25 @@
+apiVersion: frrk8s.metallb.io/v1beta1
+kind: BGPSessionState
+metadata:
+  creationTimestamp: '2026-12-02T22:13:32Z'
+  generateName: ovn-control-plane-
+  generation: 1
+  labels:
+    frrk8s.metallb.io/node: ovn-control-plane
+    frrk8s.metallb.io/peer: 172.18.0.5
+    frrk8s.metallb.io/vrf: ''
+  name: ovn-control-plane-mfcm9
+  namespace: frr-k8s-system
+  ownerReferences:
+  - apiVersion: v1
+    kind: Pod
+    name: frr-k8s-daemon-56z86
+    uid: 0aabfd63-e941-4a18-81fb-1541c896703d
+  resourceVersion: '2397'
+  uid: ce3edef1-a52f-4a5c-a80d-a343eac35780
+spec: {}
+status:
+  bfdStatus: N/A
+  bgpStatus: Established
+  node: ovn-control-plane
+  peer: 172.18.0.5

@@ -1,0 +1,146 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    k8s.ovn.org/pod-networks: '{"default":{"ip_addresses":["10.244.2.3/24"],"mac_address":"0a:58:0a:f4:02:03","gateway_ips":["10.244.2.1"],"routes":[{"dest":"10.244.0.0/16","nextHop":"10.244.2.1"},{"dest":"10.96.0.0/16","nextHop":"10.244.2.1"},{"dest":"169.254.0.5/32","nextHop":"10.244.2.1"},{"dest":"100.64.0.0/16","nextHop":"10.244.2.1"}],"ip_address":"10.244.2.3/24","gateway_ip":"10.244.2.1","role":"primary"}}'
+    k8s.v1.cni.cncf.io/network-status: "[{\n    \"name\": \"ovn-kubernetes\",\n  \
+      \  \"interface\": \"eth0\",\n    \"ips\": [\n        \"10.244.2.3\"\n    ],\n\
+      \    \"mac\": \"0a:58:0a:f4:02:03\",\n    \"default\": true,\n    \"dns\": {}\n\
+      }]"
+    kubectl.kubernetes.io/last-applied-configuration: '{"apiVersion":"v1","kind":"Pod","metadata":{"annotations":{},"labels":{"app":"web"},"name":"web-a","namespace":"demo"},"spec":{"containers":[{"args":["netexec","--http-port=8080"],"image":"registry.k8s.io/e2e-test-images/agnhost:2.53","name":"web"}],"nodeName":"ovn-worker"}}
+
+      '
+  creationTimestamp: '2026-12-02T22:16:11Z'
+  generation: 1
+  labels:
+    app: web
+  name: web-a
+  namespace: demo
+  resourceVersion: '2634'
+  uid: abb942a1-3638-4252-ba68-4828f58fac20
+spec:
+  containers:
+  - args:
+    - netexec
+    - --http-port=8080
+    image: registry.k8s.io/e2e-test-images/agnhost:2.53
+    imagePullPolicy: IfNotPresent
+    name: web
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-lvrd7
+      readOnly: true
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  nodeName: ovn-worker
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+  volumes:
+  - name: kube-api-access-lvrd7
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+status:
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:16:12Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:16:11Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:16:32Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:16:32Z'
+    observedGeneration: 1
+    status: 'True'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:16:11Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - containerID: containerd://dbda649a56b9f9117f5599a27268f2faefe7f8a121b2da0a188e4a5d661f9b8f
+    image: registry.k8s.io/e2e-test-images/agnhost:2.53
+    imageID: registry.k8s.io/e2e-test-images/agnhost@sha256:99c6b4bb4a1e1df3f0b3752168c89358794d02258ebebc26bf21c29399011a85
+    lastState: {}
+    name: web
+    ready: true
+    resources: {}
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:16:32Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 1
+        - 2
+        - 3
+        - 4
+        - 6
+        - 10
+        - 11
+        - 20
+        - 26
+        - 27
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-lvrd7
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.3
+  hostIPs:
+  - ip: 172.18.0.3
+  observedGeneration: 1
+  phase: Running
+  podIP: 10.244.2.3
+  podIPs:
+  - ip: 10.244.2.3
+  qosClass: BestEffort
+  resources: {}
+  startTime: '2026-12-02T22:16:11Z'

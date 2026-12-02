@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-# ABOUT: Validation: NetworkPolicies without ACLs (disabled: needs a
-# ABOUT: NetworkPolicy to ACL relationship the extractors do not emit).
+# ABOUT: Validation: NetworkPolicies with rules that have no ACL in some zone's NBDB.
+# ABOUT: Uses NetworkPolicy.ruleCount and (:NetworkPolicy)-[:GENERATES]->(:ACL).
 """
 ACL/Policy Mismatch Validation
 ==============================
-Detects NetworkPolicies that didn't generate ACLs in OVN.
+Detects NetworkPolicies that are not enforced in a zone.
 
 Use Case: UC8 from RUNTIME_KNOWLEDGE_GRAPH_PROPOSAL.md
-Invariant: Every NetworkPolicy must generate at least one ACL in OVN
+Invariant: OVN-Kubernetes builds ACLs for every ingress and egress rule of a
+NetworkPolicy (createNetworkPolicy in go-controller/pkg/ovn), with external
+IDs k8s.ovn.org/owner-type=NetworkPolicy and k8s.ovn.org/name=<ns>:<name>.
+In interconnect mode each zone's ovnkube-controller handles every policy, so a
+policy with at least one rule has at least one such ACL in every zone. A
+policy without rules (deny-all) only adds default-deny ACLs and is skipped.
 
 Common causes:
-- Controller failed to process NetworkPolicy
-- NetworkPolicy has invalid selector (matches no pods)
-- ACL creation failed in OVN database
-- Controller reconciliation loop stuck
+- ovnkube-controller failed to process the policy in that zone
+- The zone's controller is not running or is behind
 """
 
 import sys
@@ -26,37 +29,30 @@ from typing import List
 
 
 class ACLPolicyMismatchValidation(InvariantValidation):
-    """Detect NetworkPolicies without corresponding ACLs."""
+    """Detect NetworkPolicies without ACLs in a zone."""
 
     def __init__(self, neo4j_session):
         super().__init__(neo4j_session)
         self.name = "acl_policy_mismatch_validation"
-        self.description = "Find NetworkPolicies that didn't create ACLs in OVN"
+        self.description = "Find NetworkPolicies with rules but no ACLs in a zone"
         self.severity = "CRITICAL"  # Policy not enforced = security issue
         self.threshold = 0
-        self.remediation_template = """
-NetworkPolicy exists but no ACLs created - policy NOT enforced:
-1. Check if NetworkPolicy selector matches any pods
-2. Review ovnkube-master logs for ACL creation errors
-3. Verify OVN database connectivity
-4. Check NetworkPolicy spec for syntax errors
-"""
 
     def get_query_string(self) -> str:
-        """
-        Find NetworkPolicies that don't have corresponding ACLs.
-
-        Note: This is a simplified check. In reality, we'd need to verify
-        the ACLs match the policy spec.
-        """
+        """Find (policy, zone) pairs where the zone has none of the policy's ACLs."""
         return """
-        MATCH (netpol:NetworkPolicy)
-        WHERE netpol.spec IS NOT NULL
-          AND NOT EXISTS((netpol)-[:GENERATES]->(:ACL))
-        RETURN netpol.namespace AS namespace,
-               netpol.name AS name,
-               netpol.spec AS spec,
-               netpol.creationTimestamp AS created_at
+        MATCH (ls:LogicalSwitch)
+        WITH DISTINCT ls.zone AS zone
+        MATCH (np:NetworkPolicy)
+        WHERE np.ruleCount > 0
+          AND NOT EXISTS {
+            MATCH (np)-[:GENERATES]->(:ACL {zone: zone})
+          }
+        RETURN np.namespace AS namespace,
+               np.name AS name,
+               np.ruleCount AS rule_count,
+               zone
+        ORDER BY namespace, name, zone
         """
 
     def parse_results(self, cypher_results) -> List[ViolationDetail]:
@@ -66,43 +62,22 @@ NetworkPolicy exists but no ACLs created - policy NOT enforced:
         for record in cypher_results:
             namespace = record.get("namespace", "")
             name = record.get("name", "")
-            spec = record.get("spec", {})
-            created_at = record.get("created_at", "")
+            zone = record.get("zone", "")
 
-            # Try to extract selector from spec
-            pod_selector = spec.get("podSelector", {}) if isinstance(spec, dict) else {}
-
-            violation = ViolationDetail(
-                issue=f"NetworkPolicy '{namespace}/{name}' has no ACLs - policy not enforced",
+            violations.append(ViolationDetail(
+                issue=f"NetworkPolicy '{namespace}/{name}' has no ACLs in zone '{zone}' - not enforced there",
                 resource_type="NetworkPolicy",
                 resource_name=name,
                 namespace=namespace,
-                remediation=f"""NetworkPolicy '{name}' is not being enforced (no ACLs created).
+                remediation=f"""NetworkPolicy {namespace}/{name} has rules but no ACLs in zone {zone}.
 
-Investigation steps:
-1. Check if policy selector matches any pods:
-   oc get pods -n {namespace} --selector='{pod_selector}'
-
-2. Check ovnkube-master logs for errors:
-   oc logs -n ovn-kubernetes ovnkube-master-xxxxx | grep {name}
-
-3. Verify NetworkPolicy spec is valid:
-   oc get networkpolicy {name} -n {namespace} -o yaml
-
-4. Check if controller is processing NetworkPolicy events:
-   oc logs -n ovn-kubernetes ovnkube-master-xxxxx | grep NetworkPolicy
-
-5. If controller stuck, restart:
-   oc rollout restart deployment/ovnkube-master -n ovn-kubernetes
-
-⚠️  WARNING: This is a security issue - pods may not be protected!
+1. List the policy's ACLs in that zone (ovnkube-node pod on node {zone}:
+   kubectl -n ovn-kubernetes get pods -l app=ovnkube-node --field-selector spec.nodeName={zone}):
+   kubectl -n ovn-kubernetes exec <pod> -c nb-ovsdb -- ovn-nbctl find ACL 'external_ids:"k8s.ovn.org/name"="{namespace}:{name}"'
+2. Look for errors about the policy in that pod's controller log:
+   kubectl -n ovn-kubernetes logs <pod> -c ovnkube-controller | grep '{namespace}/{name}'
 """,
-                metadata={
-                    "spec": spec,
-                    "created_at": created_at,
-                    "pod_selector": pod_selector
-                }
-            )
-            violations.append(violation)
+                metadata={"rule_count": record.get("rule_count", 0), "zone": zone}
+            ))
 
         return violations

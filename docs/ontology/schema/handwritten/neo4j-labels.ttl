@@ -19,9 +19,16 @@ ovnk:LogicalSwitch ovnk:neo4jLabel "LogicalSwitch" .
 ovnk:LogicalSwitchPort ovnk:neo4jLabel "LogicalSwitchPort" .
 ovnk:NAT ovnk:neo4jLabel "NAT" .
 ovnk:PortGroup ovnk:neo4jLabel "PortGroup" .
+ovnk:LogicalRouterPolicy ovnk:neo4jLabel "LogicalRouterPolicy" .
+ovnk:LogicalRouterStaticRoute ovnk:neo4jLabel "LogicalRouterStaticRoute" .
+ovnk:AddressSet ovnk:neo4jLabel "AddressSet" .
+ovnk:QoS ovnk:neo4jLabel "QoS" .
+ovnk:LoadBalancerGroup ovnk:neo4jLabel "LoadBalancerGroup" .
 
 # OVN_Southbound
 ovnk:Chassis ovnk:neo4jLabel "Chassis" .
+ovnk:Encap ovnk:neo4jLabel "Encap" .
 ovnk:DatapathBinding ovnk:neo4jLabel "DatapathBinding" .
 ovnk:MACBinding ovnk:neo4jLabel "MACBinding" .
 ovnk:PortBinding ovnk:neo4jLabel "PortBinding" .
+ovnk:LogicalFlow ovnk:neo4jLabel "LogicalFlow" .

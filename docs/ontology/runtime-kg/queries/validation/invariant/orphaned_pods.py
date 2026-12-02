@@ -35,10 +35,9 @@ class OrphanedPodsValidation(InvariantValidation):
         self.threshold = 0  # Any orphaned pod is critical
         self.remediation_template = """
 Pod has no LSP - networking will not work:
-1. Check ovnkube-master logs for LSP creation errors
-2. Verify OVN northbound database connectivity
-3. Check pod events: kubectl describe pod {pod_name} -n {namespace}
-4. Restart ovnkube-master if controller is stuck
+1. Check pod events: kubectl describe pod <pod> -n <namespace>
+2. Look for errors about the pod in the ovnkube-controller log of the ovnkube-node
+   pod on its node: kubectl -n ovn-kubernetes logs <pod> -c ovnkube-controller
 """
 
     def get_query_string(self) -> str:
@@ -87,12 +86,16 @@ Pod has no LSP - networking will not work:
                 resource_type="Pod",
                 resource_name=name,
                 namespace=namespace,
-                remediation=f"""Pod has no networking - LSP creation failed.
-1. Check logs: kubectl logs -n ovn-kubernetes ovnkube-master-xxxxx
-2. Check pod: kubectl describe pod {name} -n {namespace}
-3. Look for events about LSP creation failure
-4. Verify OVN database connectivity from ovnkube-master
-5. If controller stuck, restart: kubectl rollout restart deploy/ovnkube-master -n ovn-kubernetes
+                remediation=f"""Pod {namespace}/{name} has no logical switch port, so no pod network.
+
+1. Check the pod's events:
+   kubectl describe pod {name} -n {namespace}
+2. Find the ovnkube-node pod on node {node}:
+   kubectl -n ovn-kubernetes get pods -l app=ovnkube-node --field-selector spec.nodeName={node}
+3. Look for errors about the pod in its controller log:
+   kubectl -n ovn-kubernetes logs <pod> -c ovnkube-controller | grep '{namespace}/{name}'
+4. Check whether the port exists under another name:
+   kubectl -n ovn-kubernetes exec <pod> -c nb-ovsdb -- ovn-nbctl find Logical_Switch_Port 'external_ids:pod="true"' | grep '{name}'
 """,
                 metadata={
                     "phase": phase,

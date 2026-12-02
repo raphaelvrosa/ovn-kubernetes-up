@@ -389,6 +389,9 @@ ctrl:adminnetworkpolicy-controller
         ovnk:Namespace ,
         ovnk:Node ,
         ovnk:Pod ;
+    ovnk:writesOwnerType
+        "AdminNetworkPolicy" ,
+        "BaselineAdminNetworkPolicy" ;
     rdfs:comment "AdminNetworkPolicy and BaselineAdminNetworkPolicy enforcement" ;
     rdfs:label "Admin Network Policy Controller" .
 
@@ -433,6 +436,7 @@ ctrl:apbroute-master-controller
         crd:AdminPolicyBasedExternalRoute ,
         ovnk:Namespace ,
         ovnk:Pod ;
+    ovnk:writesOwnerType "HybridNodeRoute" ;
     rdfs:comment "AdminPolicyBasedExternalRoute routes in the northbound database" ;
     rdfs:label "APB Route Master Controller" .
 
@@ -518,6 +522,19 @@ ctrl:default-network-controller
         ovnk:DNSNameResolver ,
         ovnk:Namespace ,
         ovnk:Pod ;
+    ovnk:writesOwnerType
+        "AdvertisedNetwork" ,
+        "Cluster" ,
+        "ClusterNodeIPs" ,
+        "MulticastCluster" ,
+        "MulticastNS" ,
+        "Namespace" ,
+        "NetpolDefault" ,
+        "NetpolNode" ,
+        "NoOverlayClusterSubnetSNAT" ,
+        "PodSelector" ,
+        "UDNIsolation" ,
+        "VirtualMachine" ;
     rdfs:comment "Default network topology, pod logical ports and pod IPAM" ;
     rdfs:label "Default Network Controller" .
 
@@ -596,6 +613,9 @@ ctrl:egressfirewall-controller
     ovnk:watches
         crd:EgressFirewall ,
         ovnk:Node ;
+    ovnk:writesOwnerType
+        "EgressFirewall" ,
+        "EgressFirewallDNS" ;
     rdfs:comment "Namespace egress filtering through ACLs" ;
     rdfs:label "Egress Firewall Controller" .
 
@@ -665,6 +685,10 @@ ctrl:egressip-zone-controller
         ovnk:Namespace ,
         ovnk:Node ,
         ovnk:Pod ;
+    ovnk:writesOwnerType
+        "ClusterNodeIPs" ,
+        "EgressIP" ,
+        "EgressService" ;
     rdfs:comment "EgressIP reroute policies and SNAT in the local zone" ;
     rdfs:label "EgressIP Zone Controller" .
 
@@ -687,6 +711,7 @@ ctrl:egressqos-controller
         crd:EgressQoS ,
         ovnk:Node ,
         ovnk:Pod ;
+    ovnk:writesOwnerType "EgressQoS" ;
     rdfs:comment "Turns each namespace's `default` EgressQoS into OVN QoS rows and source address sets" ;
     rdfs:label "EgressQoS Controller" .
 
@@ -752,6 +777,10 @@ ctrl:egressservice-zone-controller
         ovnk:Node ,
         ovnk:Pod ,
         ovnk:Service ;
+    ovnk:writesOwnerType
+        "ClusterNodeIPs" ,
+        "EgressIP" ,
+        "EgressService" ;
     rdfs:comment "EgressService reroute policies in the local zone" ;
     rdfs:label "EgressService Zone Controller" .
 
@@ -1028,6 +1057,7 @@ ctrl:networkconnect-controller
         crd:ClusterNetworkConnect ,
         ovnk:Node ,
         ovnk:Service ;
+    ovnk:writesOwnerType "ClusterNetworkConnect" ;
     rdfs:comment "Connect router, policies and routes for ClusterNetworkConnect" ;
     rdfs:label "Network Connect Controller" .
 
@@ -1053,6 +1083,10 @@ ctrl:networkpolicy-controller
     ovnk:watches
         ovnk:MultiNetworkPolicy ,
         ovnk:NetworkPolicy ;
+    ovnk:writesOwnerType
+        "NetpolNamespace" ,
+        "NetworkPolicy" ,
+        "PodSelector" ;
     rdfs:comment "Namespace-scoped NetworkPolicy enforcement through ACLs" ;
     rdfs:label "Network Policy Controller" .
 
@@ -1074,6 +1108,7 @@ ctrl:networkqos-controller
         crd:NetworkQoS ,
         ovnk:Namespace ,
         ovnk:Pod ;
+    ovnk:writesOwnerType "NetworkQoS" ;
     rdfs:comment "DSCP marking and rate limiting through OVN QoS rows" ;
     rdfs:label "Network QoS Controller" .
 
@@ -1180,6 +1215,7 @@ ctrl:routeimport-controller
     ovnk:modifies ovnk:LogicalRouter ;
     ovnk:runsIn ovnk:OVNKubeController ;
     ovnk:sourceFile "go-controller/pkg/ovn/routeimport/route_import.go" ;
+    ovnk:writesOwnerController "RouteImport" ;
     rdfs:comment "Imports BGP routes from the node routing tables into the gateway router" ;
     rdfs:label "Route Import Controller" .
 
@@ -1224,6 +1260,7 @@ ctrl:services-controller
         ovnk:EndpointSlice ,
         ovnk:Node ,
         ovnk:Service ;
+    ovnk:writesOwnerKind "Service" ;
     rdfs:comment "Service load balancing through OVN load balancers" ;
     rdfs:label "Services Controller" .
 
@@ -1265,6 +1302,18 @@ ctrl:udn-layer2-network-controller
     ovnk:watches
         ovnk:Namespace ,
         ovnk:Pod ;
+    ovnk:writesOwnerType
+        "AdvertisedNetwork" ,
+        "Cluster" ,
+        "MulticastCluster" ,
+        "MulticastNS" ,
+        "Namespace" ,
+        "NetpolDefault" ,
+        "NetpolNode" ,
+        "NoOverlayClusterSubnetSNAT" ,
+        "PodSelector" ,
+        "UDNIsolation" ,
+        "VirtualMachine" ;
     rdfs:comment "Layer2 topology for user defined networks" ;
     rdfs:label "Layer2 UDN Network Controller" .
 
@@ -1312,6 +1361,17 @@ ctrl:udn-layer3-network-controller
     ovnk:watches
         ovnk:Namespace ,
         ovnk:Pod ;
+    ovnk:writesOwnerType
+        "AdvertisedNetwork" ,
+        "Cluster" ,
+        "MulticastCluster" ,
+        "MulticastNS" ,
+        "Namespace" ,
+        "NetpolDefault" ,
+        "NetpolNode" ,
+        "NoOverlayClusterSubnetSNAT" ,
+        "PodSelector" ,
+        "VirtualMachine" ;
     rdfs:comment "Layer3 topology for user defined networks" ;
     rdfs:label "Layer3 UDN Network Controller" .
 
@@ -1341,6 +1401,11 @@ ctrl:udn-localnet-network-controller
     ovnk:watches
         ovnk:Namespace ,
         ovnk:Pod ;
+    ovnk:writesOwnerType
+        "MulticastNS" ,
+        "Namespace" ,
+        "UDNIsolation" ,
+        "VirtualMachine" ;
     rdfs:comment "Localnet topology for user defined networks" ;
     rdfs:label "Localnet UDN Network Controller" .
 
@@ -1370,6 +1435,7 @@ ctrl:udnenabledsvc-controller
     ovnk:runsIn ovnk:OVNKubeController ;
     ovnk:sourceFile "go-controller/pkg/ovn/controller/udnenabledsvc/udn_enabled_svc.go" ;
     ovnk:watches ovnk:Service ;
+    ovnk:writesOwnerType "UDNEnabledService" ;
     rdfs:comment "Address set of default network services reachable from user defined networks" ;
     rdfs:label "UDN Enabled Services Controller" .
 
@@ -2484,6 +2550,7 @@ ovnk:AddressSet
         "external_ids" ,
         "name" ,
         "options" ;
+    ovnk:neo4jLabel "AddressSet" ;
     ovnk:ovsdbDatabase "OVN_Northbound" ;
     ovnk:ovsdbTable "Address_Set" ;
     rdfs:comment "A row of the Address_Set table of OVN_Northbound." ;
@@ -2548,6 +2615,14 @@ ovnk:BFD
     rdfs:comment "A row of the BFD table of OVN_Northbound." ;
     rdfs:label "BFD" ;
     rdfs:subClassOf ovnk:NBDBResource .
+
+ovnk:BGPSessionState
+    a owl:Class ;
+    ovnk:goPackage "github.com/metallb/frr-k8s/api/v1beta1" ;
+    ovnk:neo4jLabel "BGPSessionState" ;
+    rdfs:comment "An frr-k8s BGPSessionState, the BGP and BFD status of one session of a node with a peer in a VRF." ;
+    rdfs:label "BGPSessionState" ;
+    rdfs:subClassOf ovnk:ExternalKubernetesResource .
 
 ovnk:BaselineAdminNetworkPolicy
     a owl:Class ;
@@ -2664,6 +2739,7 @@ ovnk:Connection
 
 ovnk:Controller
     a owl:Class ;
+    ovnk:neo4jLabel "Controller" ;
     rdfs:comment "A Go type in go-controller that watches or reconciles objects, as listed in docs/controllers/controllers.yaml." ;
     rdfs:label "Controller" .
 
@@ -2832,6 +2908,7 @@ ovnk:Encap
         "ip" ,
         "options" ,
         "type" ;
+    ovnk:neo4jLabel "Encap" ;
     ovnk:ovsdbDatabase "OVN_Southbound" ;
     ovnk:ovsdbTable "Encap" ;
     rdfs:comment "A row of the Encap table of OVN_Southbound." ;
@@ -2851,11 +2928,6 @@ ovnk:ExternalKubernetesResource
     rdfs:label "External Kubernetes resource" ;
     rdfs:subClassOf ovnk:KubernetesResource .
 
-ovnk:Extraction
-    a owl:Class ;
-    rdfs:comment "A record of one run of a runtime extractor, with its time and counts." ;
-    rdfs:label "Extraction" .
-
 ovnk:FDB
     a owl:Class ;
     ovnk:goPackage "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/sbdb" ;
@@ -2874,8 +2946,17 @@ ovnk:FDB
 ovnk:FRRConfiguration
     a owl:Class ;
     ovnk:goPackage "github.com/metallb/frr-k8s/api/v1beta1" ;
+    ovnk:neo4jLabel "FRRConfiguration" ;
     rdfs:comment "An frr-k8s FRRConfiguration, the BGP configuration OVN-Kubernetes generates from RouteAdvertisements." ;
     rdfs:label "FRRConfiguration" ;
+    rdfs:subClassOf ovnk:ExternalKubernetesResource .
+
+ovnk:FRRNodeState
+    a owl:Class ;
+    ovnk:goPackage "github.com/metallb/frr-k8s/api/v1beta1" ;
+    ovnk:neo4jLabel "FRRNodeState" ;
+    rdfs:comment "An frr-k8s FRRNodeState, named after its node, holding the running FRR configuration and the result of the last conversion and reload." ;
+    rdfs:label "FRRNodeState" ;
     rdfs:subClassOf ovnk:ExternalKubernetesResource .
 
 ovnk:ForwardingGroup
@@ -3045,6 +3126,7 @@ ovnk:LoadBalancerGroup
         "_uuid" ,
         "load_balancer" ,
         "name" ;
+    ovnk:neo4jLabel "LoadBalancerGroup" ;
     ovnk:ovsdbDatabase "OVN_Northbound" ;
     ovnk:ovsdbTable "Load_Balancer_Group" ;
     rdfs:comment "A row of the Load_Balancer_Group table of OVN_Northbound." ;
@@ -3093,6 +3175,7 @@ ovnk:LogicalFlow
         "priority" ,
         "table_id" ,
         "tags" ;
+    ovnk:neo4jLabel "LogicalFlow" ;
     ovnk:ovsdbDatabase "OVN_Southbound" ;
     ovnk:ovsdbTable "Logical_Flow" ;
     rdfs:comment "A row of the Logical_Flow table of OVN_Southbound." ;
@@ -3138,6 +3221,7 @@ ovnk:LogicalRouterPolicy
         "options" ,
         "output_port" ,
         "priority" ;
+    ovnk:neo4jLabel "LogicalRouterPolicy" ;
     ovnk:ovsdbDatabase "OVN_Northbound" ;
     ovnk:ovsdbTable "Logical_Router_Policy" ;
     rdfs:comment "A row of the Logical_Router_Policy table of OVN_Northbound." ;
@@ -3183,6 +3267,7 @@ ovnk:LogicalRouterStaticRoute
         "policy" ,
         "route_table" ,
         "selection_fields" ;
+    ovnk:neo4jLabel "LogicalRouterStaticRoute" ;
     ovnk:ovsdbDatabase "OVN_Northbound" ;
     ovnk:ovsdbTable "Logical_Router_Static_Route" ;
     rdfs:comment "A row of the Logical_Router_Static_Route table of OVN_Northbound." ;
@@ -3603,6 +3688,7 @@ ovnk:QoS
         "external_ids" ,
         "match" ,
         "priority" ;
+    ovnk:neo4jLabel "QoS" ;
     ovnk:ovsdbDatabase "OVN_Northbound" ;
     ovnk:ovsdbTable "QoS" ;
     rdfs:comment "A row of the QoS table of OVN_Northbound." ;
@@ -3636,6 +3722,14 @@ ovnk:RBACRole
     rdfs:comment "A row of the RBAC_Role table of OVN_Southbound." ;
     rdfs:label "RBAC_Role" ;
     rdfs:subClassOf ovnk:SBDBResource .
+
+ovnk:RouteAdvertisements
+    a owl:Class ;
+    ovnk:definedByCRD crd:RouteAdvertisements ;
+    ovnk:neo4jLabel "RouteAdvertisements" ;
+    rdfs:comment "A RouteAdvertisements object, which selects networks and nodes whose routes are advertised over BGP through generated FRRConfigurations." ;
+    rdfs:label "RouteAdvertisements" ;
+    rdfs:subClassOf ovnk:KubernetesResource .
 
 ovnk:SBAddressSet
     a owl:Class ;
@@ -4047,6 +4141,14 @@ ovnk:UserDefinedNetwork
     rdfs:label "UserDefinedNetwork" ;
     rdfs:subClassOf ovnk:KubernetesResource .
 
+ovnk:VTEP
+    a owl:Class ;
+    ovnk:definedByCRD crd:VTEP ;
+    ovnk:neo4jLabel "VTEP" ;
+    rdfs:comment "A VTEP object, the address ranges EVPN tunnel endpoints of the nodes are taken from." ;
+    rdfs:label "VTEP" ;
+    rdfs:subClassOf ovnk:KubernetesResource .
+
 ovnk:ZoneController
     a owl:Class ;
     rdfs:comment "A controller that runs in the ovnkube-controller process." ;
@@ -4083,6 +4185,14 @@ ovnk:addresses
     rdfs:label "addresses" ;
     rdfs:range xsd:string .
 
+ovnk:advertises
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "ADVERTISES" ;
+    rdfs:comment "Relates a RouteAdvertisements to a NAD whose k8s.ovn.org/route-advertisements annotation lists it." ;
+    rdfs:domain ovnk:RouteAdvertisements ;
+    rdfs:label "advertises" ;
+    rdfs:range ovnk:NetworkAttachmentDefinition .
+
 ovnk:apiGroup
     a owl:DatatypeProperty ;
     rdfs:comment "The API group of the CRD." ;
@@ -4097,20 +4207,9 @@ ovnk:apiVersion
     rdfs:label "API version" ;
     rdfs:range xsd:string .
 
-ovnk:appliedTo
-    a owl:ObjectProperty ;
-    rdfs:comment "Relates a logical flow to its datapath, or a router policy or static route to its logical router." ;
-    rdfs:label "applied to" .
-
-ovnk:assignedIP
-    a owl:DatatypeProperty ;
-    rdfs:comment "An egress address the status of an EgressIP assigns to a node." ;
-    rdfs:domain ovnk:EgressIP ;
-    rdfs:label "assigned IP" ;
-    rdfs:range xsd:string .
-
 ovnk:assignedTo
     a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "ASSIGNED_TO" ;
     rdfs:comment "Relates an EgressIP to a node its status assigns an egress address to." ;
     rdfs:domain ovnk:EgressIP ;
     rdfs:label "assigned to" ;
@@ -4122,18 +4221,20 @@ ovnk:attachedTo
     rdfs:comment "Relates an OVN port or row to the switch or router that holds it." ;
     rdfs:label "attached to" .
 
+ovnk:backendFor
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "BACKEND_FOR" ;
+    rdfs:comment "Relates a pod's logical switch port to a load balancer whose vips list one of the port's addresses as a backend." ;
+    rdfs:domain ovnk:LogicalSwitchPort ;
+    rdfs:label "backend for" ;
+    rdfs:range ovnk:LoadBalancer .
+
 ovnk:belongsToNetwork
     a owl:ObjectProperty ;
     ovnk:neo4jRelationship "BELONGS_TO_UDN" ;
     rdfs:comment "Relates an OVN logical switch to the NetworkAttachmentDefinition of the network its name encodes." ;
     rdfs:label "belongs to network" ;
     rdfs:range ovnk:NetworkAttachmentDefinition .
-
-ovnk:bindsLogicalPort
-    a owl:DatatypeProperty ;
-    rdfs:comment "The name of the logical port a port binding binds, kept for linking to the Northbound port." ;
-    rdfs:label "binds logical port" ;
-    rdfs:range xsd:string .
 
 ovnk:bindsPort
     a owl:ObjectProperty ;
@@ -4147,19 +4248,6 @@ ovnk:boundTo
     rdfs:comment "Relates a Southbound port binding to the chassis in its chassis column." ;
     rdfs:label "bound to" .
 
-ovnk:chassisCount
-    a owl:DatatypeProperty ;
-    rdfs:comment "How many chassis rows the extraction read." ;
-    rdfs:domain ovnk:Extraction ;
-    rdfs:label "chassis count" ;
-    rdfs:range xsd:integer .
-
-ovnk:chassisName
-    a owl:DatatypeProperty ;
-    rdfs:comment "The name column of a chassis." ;
-    rdfs:label "chassis name" ;
-    rdfs:range xsd:string .
-
 ovnk:clusterIP
     a owl:DatatypeProperty ;
     rdfs:comment "The spec.clusterIP of a service." ;
@@ -4167,15 +4255,19 @@ ovnk:clusterIP
     rdfs:label "cluster IP" ;
     rdfs:range xsd:string .
 
+ovnk:configures
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "CONFIGURES" ;
+    rdfs:comment "Relates a generated FRRConfiguration to the node named in its k8s.ovn.org/route-advertisements annotation." ;
+    rdfs:domain ovnk:FRRConfiguration ;
+    rdfs:label "configures" ;
+    rdfs:range ovnk:Node .
+
 ovnk:connectedTo
     a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "CONNECTED_TO" ;
     rdfs:comment "Relates an OVN port to the peer port it is patched to." ;
     rdfs:label "connected to" .
-
-ovnk:containsPort
-    a owl:ObjectProperty ;
-    rdfs:comment "Relates a Southbound multicast group to a port binding in its ports column." ;
-    rdfs:label "contains port" .
 
 ovnk:controllerKind
     a owl:DatatypeProperty ;
@@ -4196,12 +4288,6 @@ ovnk:datapathOf
     rdfs:comment "Relates a Southbound datapath binding to the Northbound logical switch or router it implements." ;
     rdfs:label "datapath of" .
 
-ovnk:datapathType
-    a owl:DatatypeProperty ;
-    rdfs:comment "Whether a datapath binding implements a logical switch or a logical router." ;
-    rdfs:label "datapath type" ;
-    rdfs:range xsd:string .
-
 ovnk:definedByCRD
     a owl:AnnotationProperty ;
     rdfs:comment "Links a Kubernetes resource class to the crd: individual that describes its CustomResourceDefinition." ;
@@ -4220,6 +4306,14 @@ ovnk:dependsOn
     rdfs:label "depends on" ;
     rdfs:range ovnk:Controller .
 
+ovnk:derivedFrom
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "DERIVED_FROM" ;
+    rdfs:comment "Relates a generated FRRConfiguration to the selected FRRConfiguration it copies, named in its k8s.ovn.org/route-advertisements annotation <ra>/<source>/<node>." ;
+    rdfs:domain ovnk:FRRConfiguration ;
+    rdfs:label "derived from" ;
+    rdfs:range ovnk:FRRConfiguration .
+
 ovnk:destination
     a owl:DatatypeProperty ;
     rdfs:comment "The ip_prefix column of a logical router static route." ;
@@ -4232,28 +4326,11 @@ ovnk:direction
     rdfs:label "direction" ;
     rdfs:range xsd:string .
 
-ovnk:discoveredOnNode
-    a owl:DatatypeProperty ;
-    rdfs:comment "The node whose zone databases the row was read from in an interconnect cluster." ;
-    rdfs:label "discovered on node" ;
-    rdfs:range xsd:string .
-
 ovnk:egressIP
     a owl:DatatypeProperty ;
     rdfs:comment "One address from the spec.egressIPs of an EgressIP." ;
     rdfs:domain ovnk:EgressIP ;
     rdfs:label "egress IP" ;
-    rdfs:range xsd:string .
-
-ovnk:encapOf
-    a owl:ObjectProperty ;
-    rdfs:comment "Relates a Southbound encap row to the chassis that uses it." ;
-    rdfs:label "encap of" .
-
-ovnk:encapType
-    a owl:DatatypeProperty ;
-    rdfs:comment "The type column of an encap row, such as geneve." ;
-    rdfs:label "encap type" ;
     rdfs:range xsd:string .
 
 ovnk:encapsulation
@@ -4266,38 +4343,6 @@ ovnk:externalIP
     a owl:DatatypeProperty ;
     rdfs:comment "The external_ip column of a NAT row." ;
     rdfs:label "external IP" ;
-    rdfs:range xsd:string .
-
-ovnk:externalPortRange
-    a owl:DatatypeProperty ;
-    rdfs:comment "The external_port_range column of a NAT row." ;
-    rdfs:label "external port range" ;
-    rdfs:range xsd:string .
-
-ovnk:extractedAt
-    a owl:DatatypeProperty ;
-    rdfs:comment "When the extraction ran." ;
-    rdfs:domain ovnk:Extraction ;
-    rdfs:label "extracted at" .
-
-ovnk:extractionMode
-    a owl:DatatypeProperty ;
-    rdfs:comment "The extractor variant that produced the graph, such as IC for per-zone databases." ;
-    rdfs:domain ovnk:Extraction ;
-    rdfs:label "extraction mode" ;
-    rdfs:range xsd:string .
-
-ovnk:extractionType
-    a owl:DatatypeProperty ;
-    rdfs:comment "Which source the extraction read, such as live-kubernetes or live-ovn-nbdb." ;
-    rdfs:domain ovnk:Extraction ;
-    rdfs:label "extraction type" ;
-    rdfs:range xsd:string .
-
-ovnk:flowMatch
-    a owl:DatatypeProperty ;
-    rdfs:comment "The match column of an ACL or logical flow." ;
-    rdfs:label "flow match" ;
     rdfs:range xsd:string .
 
 ovnk:flowsThrough
@@ -4313,11 +4358,13 @@ ovnk:gatewayMode
     rdfs:label "gateway mode" ;
     rdfs:range xsd:string .
 
-ovnk:generatedBy
+ovnk:generates
     a owl:ObjectProperty ;
-    rdfs:comment "Relates an OVN row to the controller inferred from its external IDs as the one that wrote it." ;
-    rdfs:label "generated by" ;
-    rdfs:range ovnk:Controller .
+    ovnk:neo4jRelationship "GENERATES" ;
+    rdfs:comment "Relates a NetworkPolicy to an ACL whose k8s.ovn.org/owner-type external ID is NetworkPolicy and whose k8s.ovn.org/name is <namespace>:<name> of the policy." ;
+    rdfs:domain ovnk:NetworkPolicy ;
+    rdfs:label "generates" ;
+    rdfs:range ovnk:ACL .
 
 ovnk:goPackage
     a owl:AnnotationProperty ;
@@ -4336,17 +4383,6 @@ ovnk:hasACL
     ovnk:neo4jRelationship "HAS_ACL" ;
     rdfs:comment "Relates a port group to an ACL row in its acls column." ;
     rdfs:label "has ACL" .
-
-ovnk:hasAnnotation
-    a owl:DatatypeProperty ;
-    rdfs:comment "One Kubernetes annotation of the object, written as key=value." ;
-    rdfs:label "has annotation" ;
-    rdfs:range xsd:string .
-
-ovnk:hasBinding
-    a owl:ObjectProperty ;
-    rdfs:comment "Relates a logical switch port to the Southbound port binding of the same logical port." ;
-    rdfs:label "has binding" .
 
 ovnk:hasColumn
     a owl:AnnotationProperty ;
@@ -4373,6 +4409,22 @@ ovnk:hasE2EFeature
     rdfs:label "has E2E feature" ;
     rdfs:range xsd:string .
 
+ovnk:hasEncap
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "HAS_ENCAP" ;
+    rdfs:comment "Relates a chassis to an Encap row of its zone whose chassis_name is the chassis name: the tunnel type and IP the chassis is reached on." ;
+    rdfs:domain ovnk:Chassis ;
+    rdfs:label "has encap" ;
+    rdfs:range ovnk:Encap .
+
+ovnk:hasFRRState
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "HAS_FRR_STATE" ;
+    rdfs:comment "Relates a node to the FRRNodeState with its name." ;
+    rdfs:domain ovnk:Node ;
+    rdfs:label "has FRR state" ;
+    rdfs:range ovnk:FRRNodeState .
+
 ovnk:hasField
     a owl:DatatypeProperty ;
     rdfs:comment "A dotted field path, at most two levels under spec or status, from the CRD's OpenAPI schema." ;
@@ -4380,17 +4432,18 @@ ovnk:hasField
     rdfs:label "has field" ;
     rdfs:range xsd:string .
 
-ovnk:hasLabel
-    a owl:DatatypeProperty ;
-    rdfs:comment "One Kubernetes label of the object, written as key=value." ;
-    rdfs:label "has label" ;
-    rdfs:range xsd:string .
-
 ovnk:hasLoadBalancer
     a owl:ObjectProperty ;
     ovnk:neo4jRelationship "HAS_LOAD_BALANCER" ;
-    rdfs:comment "Relates a logical switch to a load balancer row in its load_balancer column." ;
+    rdfs:comment "Relates a logical switch, router or load balancer group to a load balancer row in its load_balancer column, or a Service to a load balancer whose k8s.ovn.org/owner external ID names it." ;
     rdfs:label "has load balancer" .
+
+ovnk:hasLoadBalancerGroup
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "HAS_LOAD_BALANCER_GROUP" ;
+    rdfs:comment "Relates a logical switch or router to a Load_Balancer_Group row in its load_balancer_group column." ;
+    rdfs:label "has load balancer group" ;
+    rdfs:range ovnk:LoadBalancerGroup .
 
 ovnk:hasNAT
     a owl:ObjectProperty ;
@@ -4406,12 +4459,36 @@ ovnk:hasNetworkAttachmentDefinition
     rdfs:label "has NetworkAttachmentDefinition" ;
     rdfs:range ovnk:NetworkAttachmentDefinition .
 
+ovnk:hasPolicy
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "HAS_POLICY" ;
+    rdfs:comment "Relates a logical router to a Logical_Router_Policy row in its policies column." ;
+    rdfs:domain ovnk:LogicalRouter ;
+    rdfs:label "has policy" ;
+    rdfs:range ovnk:LogicalRouterPolicy .
+
+ovnk:hasQoS
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "HAS_QOS" ;
+    rdfs:comment "Relates a logical switch to a QoS row in its qos_rules column." ;
+    rdfs:domain ovnk:LogicalSwitch ;
+    rdfs:label "has QoS" ;
+    rdfs:range ovnk:QoS .
+
 ovnk:hasSource
     a owl:DatatypeProperty ;
     rdfs:comment "Where the packets of the traffic flow come from." ;
     rdfs:domain ovnk:TrafficFlow ;
     rdfs:label "has source" ;
     rdfs:range xsd:string .
+
+ovnk:hasStaticRoute
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "HAS_STATIC_ROUTE" ;
+    rdfs:comment "Relates a logical router to a Logical_Router_Static_Route row in its static_routes column." ;
+    rdfs:domain ovnk:LogicalRouter ;
+    rdfs:label "has static route" ;
+    rdfs:range ovnk:LogicalRouterStaticRoute .
 
 ovnk:hasTrafficFlowDocumentation
     a owl:DatatypeProperty ;
@@ -4426,6 +4503,14 @@ ovnk:hasUnitTest
     rdfs:label "has unit test" ;
     rdfs:range xsd:string .
 
+ovnk:hasVTEPAddress
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "HAS_VTEP_ADDRESS" ;
+    rdfs:comment "Relates a node to a VTEP its k8s.ovn.org/vteps annotation holds addresses for; the relationship carries the addresses." ;
+    rdfs:domain ovnk:Node ;
+    rdfs:label "has VTEP address" ;
+    rdfs:range ovnk:VTEP .
+
 ovnk:hostIP
     a owl:DatatypeProperty ;
     rdfs:comment "The status.hostIP of a pod." ;
@@ -4439,18 +4524,12 @@ ovnk:hostname
     rdfs:label "hostname" ;
     rdfs:range xsd:string .
 
-ovnk:implementsTrafficFlow
-    a owl:ObjectProperty ;
-    rdfs:comment "Relates a runtime object to a documented traffic flow it is part of." ;
-    rdfs:label "implements traffic flow" ;
-    rdfs:range ovnk:TrafficFlow .
-
 ovnk:inDatapath
     a owl:ObjectProperty ;
     ovnk:neo4jRelationship
         "HAS_DATAPATH" ,
         "IN_DATAPATH" ;
-    rdfs:comment "Relates a Southbound row with a datapath column to the datapath binding it names." ;
+    rdfs:comment "Relates a Southbound row with a datapath column to the datapath binding it names; a logical flow on a datapath group is related to every datapath of the group." ;
     rdfs:label "in datapath" .
 
 ovnk:inNamespace
@@ -4459,19 +4538,6 @@ ovnk:inNamespace
     rdfs:comment "Relates a namespaced Kubernetes object to its Namespace." ;
     rdfs:label "in namespace" ;
     rdfs:range ovnk:Namespace .
-
-ovnk:includesPort
-    a owl:DatatypeProperty ;
-    rdfs:comment "The name of one logical switch port that belongs to a port group." ;
-    rdfs:label "includes port" ;
-    rdfs:range xsd:string .
-
-ovnk:internalIP
-    a owl:DatatypeProperty ;
-    rdfs:comment "An InternalIP address from the status of a node." ;
-    rdfs:domain ovnk:Node ;
-    rdfs:label "internal IP" ;
-    rdfs:range xsd:string .
 
 ovnk:involves
     a owl:ObjectProperty ;
@@ -4483,18 +4549,6 @@ ovnk:ip
     a owl:DatatypeProperty ;
     rdfs:comment "The ip column of an encap or MAC binding row." ;
     rdfs:label "IP" ;
-    rdfs:range xsd:string .
-
-ovnk:k8sId
-    a owl:DatatypeProperty ;
-    rdfs:comment "The k8s.ovn.org/id external ID of an OVN row." ;
-    rdfs:label "Kubernetes ID" ;
-    rdfs:range xsd:string .
-
-ovnk:k8sOwner
-    a owl:DatatypeProperty ;
-    rdfs:comment "The k8s.ovn.org/owner external ID of an OVN load balancer, such as namespace/service." ;
-    rdfs:label "Kubernetes owner" ;
     rdfs:range xsd:string .
 
 ovnk:kind
@@ -4510,37 +4564,11 @@ ovnk:log
     rdfs:label "log" ;
     rdfs:range xsd:boolean .
 
-ovnk:logicalDpGroup
-    a owl:DatatypeProperty ;
-    rdfs:comment "The logical_dp_group column of a logical flow." ;
-    rdfs:label "logical datapath group" ;
-    rdfs:range xsd:string .
-
 ovnk:logicalIP
     a owl:DatatypeProperty ;
     rdfs:comment "The logical_ip column of a NAT row." ;
     rdfs:label "logical IP" ;
     rdfs:range xsd:string .
-
-ovnk:logicalPort
-    a owl:DatatypeProperty ;
-    rdfs:comment "The logical_port column of a port binding." ;
-    rdfs:label "logical port" ;
-    rdfs:range xsd:string .
-
-ovnk:logicalRouterCount
-    a owl:DatatypeProperty ;
-    rdfs:comment "How many logical router rows the extraction read." ;
-    rdfs:domain ovnk:Extraction ;
-    rdfs:label "logical router count" ;
-    rdfs:range xsd:integer .
-
-ovnk:logicalSwitchCount
-    a owl:DatatypeProperty ;
-    rdfs:comment "How many logical switch rows the extraction read." ;
-    rdfs:domain ovnk:Extraction ;
-    rdfs:label "logical switch count" ;
-    rdfs:range xsd:integer .
 
 ovnk:mac
     a owl:DatatypeProperty ;
@@ -4550,7 +4578,8 @@ ovnk:mac
 
 ovnk:managedBy
     a owl:ObjectProperty ;
-    rdfs:comment "Relates a runtime object to a controller that reconciles it." ;
+    ovnk:neo4jRelationship "MANAGED_BY" ;
+    rdfs:comment "Relates an OVN row to a controller that writes rows with its k8s.ovn.org/owner-type, its k8s.ovn.org/owner-controller (for rows without an owner type) or its k8s.ovn.org/kind; a row can have several candidates when controllers share an owner type." ;
     rdfs:label "managed by" ;
     rdfs:range ovnk:Controller .
 
@@ -4572,6 +4601,14 @@ ovnk:match
     rdfs:comment "The match column of a logical router policy." ;
     rdfs:label "match" ;
     rdfs:range xsd:string .
+
+ovnk:memberOf
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "MEMBER_OF" ;
+    rdfs:comment "Relates a logical switch port to a port group whose ports column lists it." ;
+    rdfs:domain ovnk:LogicalSwitchPort ;
+    rdfs:label "member of" ;
+    rdfs:range ovnk:PortGroup .
 
 ovnk:modifies
     a owl:ObjectProperty ;
@@ -4596,13 +4633,6 @@ ovnk:namespace
     rdfs:comment "The metadata.namespace of a namespaced Kubernetes object." ;
     rdfs:label "namespace" ;
     rdfs:range xsd:string .
-
-ovnk:namespaceCount
-    a owl:DatatypeProperty ;
-    rdfs:comment "How many namespaces the extraction read." ;
-    rdfs:domain ovnk:Extraction ;
-    rdfs:label "namespace count" ;
-    rdfs:range xsd:integer .
 
 ovnk:namespaceSelector
     a owl:DatatypeProperty ;
@@ -4645,13 +4675,6 @@ ovnk:nodeSelector
     rdfs:label "node selector" ;
     rdfs:range xsd:string .
 
-ovnk:nodesQueried
-    a owl:DatatypeProperty ;
-    rdfs:comment "How many nodes' databases the extraction read." ;
-    rdfs:domain ovnk:Extraction ;
-    rdfs:label "nodes queried" ;
-    rdfs:range xsd:integer .
-
 ovnk:notifies
     a owl:ObjectProperty ;
     rdfs:comment "Relates a controller to another controller whose work it triggers directly, for example by calling a reconcile method." ;
@@ -4659,23 +4682,11 @@ ovnk:notifies
     rdfs:label "notifies" ;
     rdfs:range ovnk:Controller .
 
-ovnk:onLogicalPort
-    a owl:DatatypeProperty ;
-    rdfs:comment "The logical_port column of a MAC binding." ;
-    rdfs:label "on logical port" ;
-    rdfs:range xsd:string .
-
 ovnk:onPortBinding
     a owl:ObjectProperty ;
     ovnk:neo4jRelationship "BINDS_TO" ;
     rdfs:comment "Relates a MAC binding to the port binding of the logical port it was learned on." ;
     rdfs:label "on port binding" .
-
-ovnk:outputPort
-    a owl:DatatypeProperty ;
-    rdfs:comment "The output_port column of a logical router static route." ;
-    rdfs:label "output port" ;
-    rdfs:range xsd:string .
 
 ovnk:ovnRoute
     a owl:DatatypeProperty ;
@@ -4700,11 +4711,6 @@ ovnk:ownerType
     rdfs:label "owner type" ;
     rdfs:range xsd:string .
 
-ovnk:peerPort
-    a owl:ObjectProperty ;
-    rdfs:comment "Relates a router-type logical switch port to the logical router port named in its router-port option." ;
-    rdfs:label "peer port" .
-
 ovnk:phase
     a owl:DatatypeProperty ;
     rdfs:comment "The status.phase of a pod or namespace." ;
@@ -4724,13 +4730,6 @@ ovnk:plural
     rdfs:label "plural" ;
     rdfs:range xsd:string .
 
-ovnk:podCount
-    a owl:DatatypeProperty ;
-    rdfs:comment "How many pods the extraction read." ;
-    rdfs:domain ovnk:Extraction ;
-    rdfs:label "pod count" ;
-    rdfs:range xsd:integer .
-
 ovnk:podIP
     a owl:DatatypeProperty ;
     rdfs:comment "The status.podIP of a pod." ;
@@ -4743,20 +4742,6 @@ ovnk:podSelector
     rdfs:comment "One matchLabels entry of the pod selector of a policy or EgressIP, written as key=value." ;
     rdfs:label "pod selector" ;
     rdfs:range xsd:string .
-
-ovnk:policyType
-    a owl:DatatypeProperty ;
-    rdfs:comment "One entry of the spec.policyTypes of a NetworkPolicy." ;
-    rdfs:domain ovnk:NetworkPolicy ;
-    rdfs:label "policy type" ;
-    rdfs:range xsd:string .
-
-ovnk:portBindingCount
-    a owl:DatatypeProperty ;
-    rdfs:comment "How many port binding rows the extraction read." ;
-    rdfs:domain ovnk:Extraction ;
-    rdfs:label "port binding count" ;
-    rdfs:range xsd:integer .
 
 ovnk:portType
     a owl:DatatypeProperty ;
@@ -4774,6 +4759,14 @@ ovnk:priority
     a owl:DatatypeProperty ;
     rdfs:comment "A priority value; on an OVN row it is the row's priority column." ;
     rdfs:label "priority" .
+
+ovnk:produces
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "PRODUCES" ;
+    rdfs:comment "Relates a RouteAdvertisements to an FRRConfiguration generated for it, labelled k8s.ovn.org/route-advertisements with its name." ;
+    rdfs:domain ovnk:RouteAdvertisements ;
+    rdfs:label "produces" ;
+    rdfs:range ovnk:FRRConfiguration .
 
 ovnk:protocol
     a owl:DatatypeProperty ;
@@ -4795,36 +4788,12 @@ ovnk:registersWith
     rdfs:label "registers with" ;
     rdfs:range ovnk:Controller .
 
-ovnk:representsPod
-    a owl:ObjectProperty ;
-    rdfs:comment "Relates a logical switch port to the pod it carries traffic for; the inverse of mappedTo." ;
-    rdfs:label "represents pod" ;
-    rdfs:range ovnk:Pod .
-
-ovnk:routeType
-    a owl:DatatypeProperty ;
-    rdfs:comment "Whether a logical router static route was listed as src-ip or dst-ip routing." ;
-    rdfs:label "route type" ;
-    rdfs:range xsd:string .
-
 ovnk:routerPolicy
     a owl:DatatypeProperty ;
     rdfs:comment "An OVN logical router policy the traffic flow uses." ;
     rdfs:domain ovnk:TrafficFlow ;
     rdfs:label "router policy" ;
     rdfs:range xsd:string .
-
-ovnk:routerPortOption
-    a owl:DatatypeProperty ;
-    rdfs:comment "The router-port option of a router-type logical switch port." ;
-    rdfs:label "router-port option" ;
-    rdfs:range xsd:string .
-
-ovnk:runningOnChassis
-    a owl:ObjectProperty ;
-    rdfs:comment "Relates a pod to the chassis its logical switch port is bound to." ;
-    rdfs:domain ovnk:Pod ;
-    rdfs:label "running on chassis" .
 
 ovnk:runsIn
     a owl:ObjectProperty ;
@@ -4861,19 +4830,20 @@ ovnk:selector
     rdfs:label "selector" ;
     rdfs:range xsd:string .
 
-ovnk:serviceCount
-    a owl:DatatypeProperty ;
-    rdfs:comment "How many services the extraction read." ;
-    rdfs:domain ovnk:Extraction ;
-    rdfs:label "service count" ;
-    rdfs:range xsd:integer .
+ovnk:selects
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "SELECTS" ;
+    rdfs:comment "Relates an EgressIP or a NetworkPolicy to a pod-network pod its namespace and pod label selectors match." ;
+    rdfs:label "selects" ;
+    rdfs:range ovnk:Pod .
 
-ovnk:serviceType
-    a owl:DatatypeProperty ;
-    rdfs:comment "The spec.type of a service." ;
-    rdfs:domain ovnk:Service ;
-    rdfs:label "service type" ;
-    rdfs:range xsd:string .
+ovnk:sessionOn
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "SESSION_ON" ;
+    rdfs:comment "Relates a BGPSessionState to the node its status names." ;
+    rdfs:domain ovnk:BGPSessionState ;
+    rdfs:label "session on" ;
+    rdfs:range ovnk:Node .
 
 ovnk:sourceFile
     a owl:DatatypeProperty ;
@@ -4888,18 +4858,6 @@ ovnk:sourceIPBy
     rdfs:label "source IP by" ;
     rdfs:range xsd:string .
 
-ovnk:stageName
-    a owl:DatatypeProperty ;
-    rdfs:comment "The stage-name external ID of a logical flow." ;
-    rdfs:label "stage name" ;
-    rdfs:range xsd:string .
-
-ovnk:tableId
-    a owl:DatatypeProperty ;
-    rdfs:comment "The table_id column of a logical flow." ;
-    rdfs:label "table ID" ;
-    rdfs:range xsd:integer .
-
 ovnk:tier
     a owl:DatatypeProperty ;
     rdfs:comment "The tier column of an ACL." ;
@@ -4912,16 +4870,20 @@ ovnk:timestamp
     rdfs:label "timestamp" ;
     rdfs:range xsd:integer .
 
-ovnk:tunnelKey
-    a owl:DatatypeProperty ;
-    rdfs:comment "The tunnel_key column of a Southbound row." ;
-    rdfs:label "tunnel key" ;
-    rdfs:range xsd:integer .
-
-ovnk:tunnelsTo
+ovnk:usesAddressSet
     a owl:ObjectProperty ;
-    rdfs:comment "Relates a remote logical switch port to the logical switch it reaches through the interconnect tunnel." ;
-    rdfs:label "tunnels to" .
+    ovnk:neo4jRelationship "USES_ADDRESS_SET" ;
+    rdfs:comment "Relates an ACL, router policy or QoS row to an address set of its zone that its match names as $<name>." ;
+    rdfs:label "uses address set" ;
+    rdfs:range ovnk:AddressSet .
+
+ovnk:usesVTEP
+    a owl:ObjectProperty ;
+    ovnk:neo4jRelationship "USES_VTEP" ;
+    rdfs:comment "Relates a ClusterUserDefinedNetwork with EVPN transport to the VTEP its evpn.vtep field names." ;
+    rdfs:domain ovnk:ClusterUserDefinedNetwork ;
+    rdfs:label "uses VTEP" ;
+    rdfs:range ovnk:VTEP .
 
 ovnk:uuid
     a owl:DatatypeProperty ;
@@ -4940,3 +4902,21 @@ ovnk:watches
     rdfs:comment "Relates a controller to a Kubernetes resource kind or CRD it registers an event handler for." ;
     rdfs:domain ovnk:Controller ;
     rdfs:label "watches" .
+
+ovnk:writesOwnerController
+    a owl:DatatypeProperty ;
+    rdfs:comment "A k8s.ovn.org/owner-controller value the controller writes on OVN rows that carry no owner type." ;
+    rdfs:domain ovnk:Controller ;
+    rdfs:label "writes owner controller" .
+
+ovnk:writesOwnerKind
+    a owl:DatatypeProperty ;
+    rdfs:comment "A k8s.ovn.org/kind value the controller writes on OVN load balancers, next to k8s.ovn.org/owner." ;
+    rdfs:domain ovnk:Controller ;
+    rdfs:label "writes owner kind" .
+
+ovnk:writesOwnerType
+    a owl:DatatypeProperty ;
+    rdfs:comment "A k8s.ovn.org/owner-type value (an ownerType constant of go-controller/pkg/libovsdb/ops/db_object_types.go) that the controller, or a helper it owns or calls, writes on OVN rows." ;
+    rdfs:domain ovnk:Controller ;
+    rdfs:label "writes owner type" .

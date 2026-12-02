@@ -157,6 +157,17 @@ class TestOntologySchemaImporter:
         uri = URIRef("http://example.org/ontology/Service")
         assert importer._get_local_name(uri) == "Service"
 
+    def test_relationship_comments_use_the_recorded_neo4j_relationship(self, merged_ontology):
+        importer = OntologySchemaImporter(merged_ontology)
+        importer.load_ontology()
+        importer._extract_object_properties()
+        comments = [s for s in importer.cypher_statements if 'Relationship:' in s]
+        assert any('-[:HAS_QOS]->(:QoS)' in s for s in comments)
+        assert not any('HAS_QO_S' in s for s in comments)
+        # A property recorded with two relationship types documents both.
+        assert any('-[:HAS_DATAPATH]->' in s for s in comments)
+        assert any('-[:IN_DATAPATH]->' in s for s in comments)
+
     def test_to_relationship_name(self, merged_ontology):
         """Test converting property name to relationship name."""
         importer = OntologySchemaImporter(merged_ontology)

@@ -1,497 +1,189 @@
-# OVN-Kubernetes Troubleshooting Guide
+# Running the runtime graph and debugging with it
 
-Practical guide to diagnosing OVN-Kubernetes networking issues using the runtime knowledge graph.
+How to bring up Neo4j, check that a must-gather loaded correctly, and use the
+graph to look at one pod, service or policy. The pipeline itself is described in
+[README.md](README.md); the example output below comes from the KIND sample in
+[samples/kind](samples/kind/README.md).
 
-## Table of Contents
+## Setup
 
-1. [Pod Connectivity Issues](#pod-connectivity-issues)
-2. [Service Discovery Issues](#service-discovery-issues)
-3. [NetworkPolicy Not Working](#networkpolicy-not-working)
-4. [EgressIP Issues](#egressip-issues)
-5. [OVN Resource Leaks](#ovn-resource-leaks)
-6. [NBDB-SBDB Sync Issues](#nbdb-sbdb-sync-issues)
-7. [Performance Issues](#performance-issues)
+- **Cluster**: a KIND cluster built with `contrib/kind.sh`; its kubeconfig is
+  `~/ovn.conf`. Use `kubectl`. In this deployment every node runs its own OVN
+  Northbound and Southbound databases (interconnect, one zone per node) inside
+  its `ovnkube-node` pod; the control-plane pod `ovnkube-control-plane` runs
+  only `ovnkube-cluster-manager`.
+- **Must-gather**: `collector/collect_must_gather.py --kubeconfig ~/ovn.conf --output DIR`.
+  It writes the Kubernetes objects and, for every node, the `ovn-nbctl list` and
+  `ovn-sbctl list` dumps under `DIR/network_logs/ovn-kubernetes/<node>/`.
+  `DIR` must not exist yet.
+- **Neo4j**: a Neo4j 5 container, started as in
+  [samples/kind/README.md](samples/kind/README.md#load-into-neo4j). It listens
+  on `bolt://localhost:7687` (the default `--neo4j-url` of every script) and
+  serves Neo4j Browser on `http://localhost:7474`.
+- **Python**: `pip install -r docs/ontology/requirements.txt`.
 
----
+Password handling differs per script: `load_to_neo4j.py`, `parse_must_gather.py`
+and `queries/validation/runner.py` take `--neo4j-password`;
+`queries/run_debug_query.py` also reads `NEO4J_PASSWORD`; `make -C docs/ontology test-neo4j`
+reads only `NEO4J_PASSWORD`.
 
-## Pod Connectivity Issues
+## Loading again
 
-### Symptom
-
-Pod cannot reach another pod.
-
-### Diagnosis Steps
-
-#### 1. Verify Both Pods Exist
-
-```cypher
-MATCH (p1:Pod {namespace: 'default', name: 'nginx-abc123'})
-RETURN p1.podIP, p1.phase, p1.nodeName
-
-MATCH (p2:Pod {namespace: 'default', name: 'postgres-xyz456'})
-RETURN p2.podIP, p2.phase, p2.nodeName
-```
-
-**Expected:** Both pods should be in `Running` phase with assigned IPs.
-
-#### 2. Trace Network Path
+The extractors write `CREATE` statements and the schema has uniqueness
+constraints (for example one `Pod` per namespace and name, one `LogicalSwitch`
+per `uuid`), so loading a second must-gather on top of the first fails with
+constraint errors and `load_to_neo4j.py` exits 1. Start from an empty database:
 
 ```bash
-python3 run_debug_query.py connectivity \
-  --pod1 default/nginx-abc123 \
-  --pod2 default/postgres-xyz456
+python3 loader/load_to_neo4j.py --input graph.cql --clear-first --neo4j-password <pw>
 ```
 
-**Look for:**
-- Missing LSP mapping: `src_lsp` or `dst_lsp` is NULL
-- Missing switch: `src_switch` or `dst_switch` is NULL
-- Missing router: `router` is NULL
+`--clear-first` asks for `yes` and then deletes every node and relationship;
+constraints and indexes stay. Load `schema/neo4j_schema.cql` with
+`--skip-auto-indexes` before the data, as the README shows: Neo4j 5 cannot add a
+uniqueness constraint on a property that already has a plain index, and the
+loader creates such indexes unless told not to.
 
-#### 3. Check LogicalSwitchPort Mapping
+`make -C docs/ontology test-neo4j` also clears the database it points at.
+
+## Checking a load
+
+`load_to_neo4j.py --validate` prints node, relationship, pod, port, binding and
+chassis counts after loading. To see every label and relationship type:
 
 ```cypher
-MATCH (p:Pod {namespace: 'default', name: 'nginx-abc123'})
+MATCH (n) RETURN labels(n)[0] AS label, count(*) AS count ORDER BY count DESC
+```
+
+```cypher
+MATCH ()-[r]->() RETURN type(r) AS relationship, count(*) AS count ORDER BY count DESC
+```
+
+Compare the result with the relationship list in
+[QUERY_WRITING_GUIDE.md](QUERY_WRITING_GUIDE.md#relationships). Some types
+form only when the cluster has the objects behind them; on the KIND sample
+router-port-to-router-port `CONNECTED_TO` is absent.
+
+If a must-gather loads but whole layers are missing, run
+`parse_must_gather.py --verbose`: it logs how many files each extractor found
+and how many objects it extracted. OVN rows are read from files named
+`ovn-nbctl-list-<table>.txt` and `ovn-sbctl-list-<table>.txt`. A row's `zone`
+is the `<node>` directory of `network_logs/ovn-kubernetes/<node>/` it was read
+from, and is empty for a file anywhere else. `BINDS` (PortBinding to
+LogicalSwitchPort) and `BINDS_TO` (MACBinding to PortBinding) only link rows of
+the same zone.
+
+## Looking at one pod
+
+From the pod to its port, switch, port binding and chassis:
+
+```cypher
+MATCH (p:Pod {namespace: 'demo', name: 'web-a'})
 OPTIONAL MATCH (p)-[:MAPPED_TO]->(lsp:LogicalSwitchPort)
-RETURN p.name, lsp.name, lsp.addresses
+OPTIONAL MATCH (lsp)-[:ATTACHED_TO]->(ls:LogicalSwitch)
+OPTIONAL MATCH (pb:PortBinding)-[:BINDS]->(lsp)
+OPTIONAL MATCH (pb)-[:ON_CHASSIS]->(ch:Chassis)
+RETURN p.nodeName, p.podIP, lsp.name, lsp.zone, ls.name, pb.zone, ch.hostname
 ```
 
-**Expected:** Every running pod should have an LSP with matching IP address.
+On the sample this returns `ovn-worker`, `10.244.1.3`, `demo_web-a`, and zone,
+switch, binding zone and chassis host all `ovn-worker`. A null column shows
+which link is missing:
 
-**Problem:** If LSP is NULL, pod is not mapped to OVN infrastructure.
+| Null from | Meaning | Look at |
+|---|---|---|
+| `lsp.name` | No port named `<namespace>_<pod>` (or `..._<namespace>_<pod>` on a UDN) with `pod=` in its `external_ids` | `ovnkube-controller` container of the node's `ovnkube-node` pod |
+| `ls.name` | The port is not in any switch's `ports` | the node's Northbound database (`nb-ovsdb` container) |
+| `pb.zone` | No `Port_Binding` with that `logical_port` in the same zone | `ovn-northd` container of the node's `ovnkube-node` pod |
+| `ch.hostname` | The binding's `chassis` UUID is empty or not in the zone's Chassis table | `ovn-controller` container on that node |
 
-#### 4. Check PortBinding
+The same checks over the whole graph; each returns no rows on the healthy sample:
 
 ```cypher
-MATCH (p:Pod {namespace: 'default', name: 'nginx-abc123'})
-MATCH (p)-[:MAPPED_TO]->(lsp:LogicalSwitchPort)
-OPTIONAL MATCH (lsp)<-[:BINDS]-(pb:PortBinding)
-OPTIONAL MATCH (pb)-[:BOUND_TO]->(ch:Chassis)
-RETURN lsp.name, pb.chassis, ch.hostname
+// Pods on the pod network without a port
+MATCH (p:Pod)
+WHERE p.hostNetwork = false AND NOT (p)-[:MAPPED_TO]->(:LogicalSwitchPort)
+RETURN p.namespace, p.name, p.nodeName, p.phase
 ```
-
-**Expected:** LSP should have PortBinding on chassis matching pod's node.
-
-**Problem:** If PortBinding is missing, physical binding hasn't happened.
-
-#### 5. Check for NetworkPolicy Blocking
-
-```bash
-python3 run_debug_query.py missing-acls \
-  --namespace default \
-  --pod nginx-abc123
-```
-
-**Look for:** ACLs with `action: "drop"` or `action: "reject"` that might block traffic.
-
-### Common Root Causes
-
-| Symptom | Root Cause | Solution |
-|---------|-----------|----------|
-| LSP is NULL | Pod not processed by ovnkube controller | Check ovnkube-master logs |
-| PortBinding missing | ovn-controller on node not running | Check ovn-controller on pod's node |
-| Chassis mismatch | PortBinding bound to wrong chassis | Check node name matches chassis hostname |
-| ACL blocking | NetworkPolicy deny rule | Review NetworkPolicy rules |
-| Router missing | Join switch not configured | Check ovnkube cluster initialization |
-
----
-
-## Service Discovery Issues
-
-### Symptom
-
-Service cannot reach backend pods, or service IP not reachable.
-
-### Diagnosis Steps
-
-#### 1. Check Service Exists
 
 ```cypher
-MATCH (s:Service {namespace: 'default', name: 'my-service'})
-RETURN s.clusterIP, s.type, s.selector
+// Pod ports without a port binding in their zone
+MATCH (p:Pod)-[:MAPPED_TO]->(lsp:LogicalSwitchPort)
+WHERE NOT (:PortBinding)-[:BINDS]->(lsp)
+RETURN p.namespace, p.name, lsp.name, lsp.zone
 ```
-
-**Expected:** Service should have a clusterIP and selector.
-
-#### 2. Check Endpoint Mapping
-
-```bash
-python3 run_debug_query.py service-endpoints \
-  --namespace default \
-  --service my-service
-```
-
-**Look for:**
-- `backend_pods` is empty: No pods match selector
-- Backend pods in wrong phase: Pods exist but not Running
-
-#### 3. Check LoadBalancer
 
 ```cypher
-MATCH (s:Service {namespace: 'default', name: 'my-service'})
-OPTIONAL MATCH (s)-[:BACKED_BY]->(lb:LoadBalancer)
-RETURN s.name, lb.vips, lb.protocol
-```
-
-**Expected:** Service should have LoadBalancer with VIPs.
-
-**Problem:** If LoadBalancer is NULL, OVN LB not created.
-
-#### 4. Verify Pod Selector
-
-```cypher
-MATCH (s:Service {namespace: 'default', name: 'my-service'})
-MATCH (p:Pod {namespace: 'default'})
-WHERE ALL(key IN keys(s.selector) WHERE p.labels[key] = s.selector[key])
-RETURN p.name, p.podIP, p.phase
-```
-
-**Expected:** Should return running pods with matching labels.
-
-### Common Root Causes
-
-| Symptom | Root Cause | Solution |
-|---------|-----------|----------|
-| No backend pods | Selector doesn't match any pods | Fix service selector or pod labels |
-| LoadBalancer NULL | OVN LB not created | Check ovnkube-master logs |
-| Backend pods not Running | Pods crashed or pending | Fix pod issues |
-| VIPs incorrect | Service clusterIP mismatch | Check service configuration |
-
----
-
-## NetworkPolicy Not Working
-
-### Symptom
-
-NetworkPolicy defined but traffic not blocked/allowed as expected.
-
-### Diagnosis Steps
-
-#### 1. Check NetworkPolicy Exists
-
-```cypher
-MATCH (np:NetworkPolicy {namespace: 'default', name: 'deny-all'})
-RETURN np.podSelector, np.policyTypes, np.ingress, np.egress
-```
-
-#### 2. Check Affected Pods
-
-```bash
-python3 run_debug_query.py network-policy \
-  --namespace default \
-  --policy deny-all
-```
-
-**Look for:**
-- `affected_pods` is empty: podSelector doesn't match any pods
-- Pods missing expected labels
-
-#### 3. Check ACLs on LogicalSwitch
-
-```cypher
-MATCH (np:NetworkPolicy {namespace: 'default', name: 'deny-all'})
-MATCH (p:Pod {namespace: 'default'})
-WHERE ALL(key IN keys(np.podSelector) WHERE p.labels[key] = np.podSelector[key])
-MATCH (p)-[:MAPPED_TO]->(lsp:LogicalSwitchPort)
-MATCH (lsp)-[:ATTACHED_TO]->(ls:LogicalSwitch)
-OPTIONAL MATCH (ls)<-[:APPLIED_TO]-(acl:ACL)
-RETURN p.name, ls.name, collect(acl.match) as acl_rules
-```
-
-**Expected:** ACLs should exist with match rules corresponding to NetworkPolicy.
-
-#### 4. Check PortGroup Membership
-
-```cypher
-MATCH (np:NetworkPolicy {namespace: 'default', name: 'deny-all'})
-// Find associated PortGroup (via external_ids)
-OPTIONAL MATCH (pg:PortGroup)
-WHERE pg.external_ids CONTAINS 'deny-all'
-MATCH (pg)-[:CONTAINS]->(lsp:LogicalSwitchPort)
-OPTIONAL MATCH (lsp)<-[:MAPPED_TO]-(p:Pod)
-RETURN pg.name, collect(p.name) as member_pods
-```
-
-**Expected:** PortGroup should contain LSPs for pods matching podSelector.
-
-### Common Root Causes
-
-| Symptom | Root Cause | Solution |
-|---------|-----------|----------|
-| No ACLs | NetworkPolicy not processed | Check ovnkube-master logs |
-| Wrong ACL match | Policy spec error | Review NetworkPolicy YAML |
-| Empty PortGroup | No pods match selector | Fix podSelector |
-| ACL wrong priority | Multiple policies conflict | Review ACL priorities |
-
----
-
-## EgressIP Issues
-
-### Symptom
-
-Egress traffic from namespace not using expected IP address.
-
-### Diagnosis Steps
-
-#### 1. Check EgressIP Configuration
-
-```bash
-python3 run_debug_query.py egress-ip --namespace production
-```
-
-**Look for:**
-- `egress_ips` is empty: No IPs assigned
-- `egress_nodes` is empty: No nodes selected
-
-#### 2. Check NAT Rules
-
-```bash
-python3 run_debug_query.py nat-rules \
-  --namespace production \
-  --pod my-app-abc123
-```
-
-**Expected:** Should see SNAT rule with `external_ip` matching EgressIP.
-
-#### 3. Verify Node Assignment
-
-```cypher
-MATCH (eip:EgressIP {name: 'prod-egress'})
-MATCH (n:Node)
-WHERE n.name IN eip.egressIPs
-RETURN n.name, n.labels, n.ready
-```
-
-**Expected:** Egress nodes should be Ready.
-
-### Common Root Causes
-
-| Symptom | Root Cause | Solution |
-|---------|-----------|----------|
-| No NAT rules | EgressIP not processed | Check ovnkube-node logs on egress nodes |
-| Wrong egress node | nodeSelector doesn't match | Fix EgressIP nodeSelector |
-| IP not assigned | IP conflict or invalid | Check IP availability |
-
----
-
-## OVN Resource Leaks
-
-### Symptom
-
-Growing number of OVN resources (LSPs, PortBindings, etc.) that don't correspond to Kubernetes resources.
-
-### Diagnosis Steps
-
-#### 1. Find Orphaned LSPs
-
-```bash
-python3 run_debug_query.py orphaned-lsps
-```
-
-**Expected:** Should be empty or minimal.
-
-**Problem:** Large number indicates cleanup issues.
-
-#### 2. Check for Stale PortBindings
-
-```cypher
+// Port bindings whose chassis is not in the graph
 MATCH (pb:PortBinding)
-WHERE NOT (pb)-[:BINDS]->(:LogicalSwitchPort)
-RETURN pb.logical_port, pb.chassis
+WHERE pb.chassis <> '' AND NOT (pb)-[:ON_CHASSIS]->(:Chassis)
+RETURN pb.logical_port, pb.zone, pb.chassis
 ```
 
-#### 3. Check for Unused LoadBalancers
+`queries/validation/runner.py` runs these kinds of checks, and others, as
+configured in `queries/validation/config/validation-config.json`.
+
+## Services and policies
+
+A Service links to its load balancers (`HAS_LOAD_BALANCER`, one per zone), and
+each pod port that backs one links to it (`BACKEND_FOR`). A NetworkPolicy links
+to the pods it selects (`SELECTS`) and to the ACLs built for it (`GENERATES`).
 
 ```cypher
-MATCH (lb:LoadBalancer)
-WHERE NOT (lb)<-[:BACKED_BY]-(:Service)
-RETURN lb.name, lb.vips
+// Service demo/web: VIPs and backend pods per zone
+MATCH (s:Service {namespace: 'demo', name: 'web'})-[:HAS_LOAD_BALANCER]->(lb:LoadBalancer)
+OPTIONAL MATCH (lb)<-[:BACKEND_FOR]-(:LogicalSwitchPort)<-[:MAPPED_TO]-(p:Pod)
+RETURN lb.zone, lb.vips, collect(p.name) AS pods
 ```
 
-### Common Root Causes
+```cypher
+// NetworkPolicy demo/allow-web: selected pods and the ACLs in each zone
+MATCH (np:NetworkPolicy {namespace: 'demo', name: 'allow-web'})-[:GENERATES]->(acl:ACL)
+OPTIONAL MATCH (np)-[:SELECTS]->(p:Pod)
+RETURN acl.zone, acl.direction, acl.priority, acl.match, acl.action, collect(p.name) AS pods
+```
 
-| Resource | Root Cause | Solution |
-|----------|-----------|----------|
-| Orphaned LSPs | Pod deletion not propagated | Manually delete LSPs or restart ovnkube |
-| Stale PortBindings | Node went offline uncleanly | Clean up via ovn-sbctl |
-| Unused LoadBalancers | Service deleted but LB remains | Delete via ovn-nbctl |
+```cypher
+// Pods selected by a policy whose port is in none of the policy's port groups
+// (no rows on the healthy sample)
+MATCH (np:NetworkPolicy)-[:SELECTS]->(p:Pod)-[:MAPPED_TO]->(lsp:LogicalSwitchPort)
+WHERE NOT EXISTS {
+    MATCH (lsp)-[:MEMBER_OF]->(pg:PortGroup)
+    WHERE pg.owner_type = 'NetworkPolicy' AND pg.owner_name = np.namespace + ':' + np.name
+}
+RETURN np.namespace, np.name, p.name, lsp.zone
+```
 
-### Cleanup Procedure
+```cypher
+// Switches of each primary UDN, per zone
+MATCH (ls:LogicalSwitch)-[:BELONGS_TO_UDN]->(nad:NetworkAttachmentDefinition)
+RETURN nad.namespace, nad.name, ls.zone, collect(ls.name) AS switches
+```
+
+Labels and selectors are stored as JSON strings, so match them with
+`CONTAINS` (`p.labels CONTAINS '"app": "web"'`), not as maps.
+
+Every zone holds its own copy of cluster-wide rows (load balancers, port
+groups, ACLs), so expect one result per node.
+
+## Comparing with the cluster
+
+The graph is a snapshot. To compare a row with the live database, run the
+same `list` command the collector ran, in the node's `ovnkube-node` pod:
 
 ```bash
-# Get orphaned LSP UUIDs from knowledge graph
-python3 run_debug_query.py orphaned-lsps --format json > orphaned.json
-
-# Delete each LSP (on cluster with ovn-nbctl access)
-for uuid in $(jq -r '.[].lsp_uuid' orphaned.json); do
-  ovn-nbctl lsp-del $uuid
-done
+kubectl --kubeconfig ~/ovn.conf -n ovn-kubernetes get pods -l app=ovnkube-node -o wide
+kubectl --kubeconfig ~/ovn.conf -n ovn-kubernetes exec <ovnkube-node pod> -c nb-ovsdb -- \
+    ovn-nbctl list Logical_Switch_Port
+kubectl --kubeconfig ~/ovn.conf -n ovn-kubernetes exec <ovnkube-node pod> -c nb-ovsdb -- \
+    ovn-sbctl list Port_Binding
 ```
 
----
+## Connection problems
 
-## NBDB-SBDB Sync Issues
-
-### Symptom
-
-Inconsistencies between Northbound DB (configuration) and Southbound DB (runtime state).
-
-### Diagnosis Steps
-
-#### 1. Run Consistency Check
-
-```bash
-python3 run_debug_query.py consistency
-```
-
-**Look for:**
-- `lsps_missing_port_binding`: LSPs with no physical binding
-- `port_bindings_missing_lsp`: PortBindings referencing non-existent LSPs
-- `port_bindings_missing_chassis`: PortBindings with invalid chassis
-
-#### 2. Check Specific LSP
-
-```cypher
-MATCH (lsp:LogicalSwitchPort {name: 'default_nginx-abc123'})
-OPTIONAL MATCH (lsp)<-[:BINDS]-(pb:PortBinding)
-OPTIONAL MATCH (pb)-[:BOUND_TO]->(ch:Chassis)
-RETURN lsp.uuid, lsp.name, pb.chassis, ch.hostname
-```
-
-**Expected:** LSP should have PortBinding, PortBinding should reference valid Chassis.
-
-### Common Root Causes
-
-| Symptom | Root Cause | Solution |
-|---------|-----------|----------|
-| Missing PortBindings | ovn-controller not running on node | Restart ovn-controller |
-| Stale PortBindings | Node removed but PB remains | Delete stale PortBindings |
-| Chassis mismatch | Node renamed | Update chassis hostname |
-
----
-
-## Performance Issues
-
-### Symptom
-
-Queries run slowly or time out.
-
-### Diagnosis
-
-#### 1. Check Index Usage
-
-```cypher
-EXPLAIN MATCH (p:Pod {namespace: 'default'}) RETURN p
-```
-
-**Look for:** "NodeByLabelScan" indicates index is used.
-
-**Problem:** "AllNodesScan" indicates no index, full scan.
-
-#### 2. Check Graph Size
-
-```cypher
-MATCH (n) RETURN count(n) as total_nodes
-MATCH ()-[r]->() RETURN count(r) as total_relationships
-```
-
-#### 3. Profile Slow Query
-
-```cypher
-PROFILE 
-MATCH (p1:Pod)-[:MAPPED_TO]->(lsp1:LogicalSwitchPort)
-MATCH (lsp1)-[:ATTACHED_TO]->(ls:LogicalSwitch)
-RETURN count(*)
-```
-
-**Look for:** "db hits" - high values indicate expensive operations.
-
-### Solutions
-
-| Issue | Solution |
-|-------|----------|
-| Missing indexes | Create indexes on frequently queried properties |
-| Too many nodes | Consider archiving old data |
-| Complex query | Simplify or break into multiple queries |
-| No query cache | Warm up cache by running query twice |
-
-### Create Missing Indexes
-
-```cypher
-CREATE INDEX pod_namespace IF NOT EXISTS FOR (p:Pod) ON (p.namespace);
-CREATE INDEX service_namespace IF NOT EXISTS FOR (s:Service) ON (s.namespace);
-CREATE INDEX lsp_name IF NOT EXISTS FOR (lsp:LogicalSwitchPort) ON (lsp.name);
-CREATE INDEX pb_logical_port IF NOT EXISTS FOR (pb:PortBinding) ON (pb.logical_port);
-```
-
----
-
-## General Debugging Workflow
-
-### Step 1: Validate Data Loading
-
-```cypher
-// Check all node types are loaded
-MATCH (n)
-RETURN labels(n)[0] as type, count(*) as count
-ORDER BY type
-```
-
-**Expected:** Should see Pod, Service, LogicalSwitch, LogicalSwitchPort, etc.
-
-### Step 2: Check Specific Resource
-
-```cypher
-// Find pod
-MATCH (p:Pod {namespace: 'default', name: 'nginx'})
-RETURN p
-
-// Trace relationships
-MATCH (p:Pod {namespace: 'default', name: 'nginx'})
-MATCH path = (p)-[*1..3]-()
-RETURN path
-LIMIT 25
-```
-
-### Step 3: Use Pre-Built Queries
-
-Use the debugging queries in `queries/` directory for common scenarios.
-
-### Step 4: Examine Logs
-
-If knowledge graph queries reveal issues (missing resources, wrong state), check:
-
-- **ovnkube-master** logs: For NBDB updates
-- **ovnkube-node** logs: For SBDB updates, local configuration
-- **ovn-northd** logs: For NBDB→SBDB translation
-- **ovn-controller** logs: For datapath programming
-
-### Step 5: Compare with Direct OVN Query
-
-```bash
-# Check if resource exists in OVN NBDB
-ovn-nbctl list Logical_Switch_Port | grep -A 10 "default_nginx"
-
-# Check if PortBinding exists in OVN SBDB
-ovn-sbctl list Port_Binding | grep -A 10 "default_nginx"
-```
-
-If resource exists in OVN but not in knowledge graph, reload the must-gather data.
-
----
-
-## Getting Help
-
-If issues persist after following this guide:
-
-1. **Check logs** for error messages
-2. **Capture must-gather** and re-load knowledge graph
-3. **Compare** knowledge graph state with live OVN databases
-4. **File issue** with reproduction steps and query results
-
----
-
-## See Also
-
-- **Query Writing Guide**: `QUERY_WRITING_GUIDE.md`
-- **Debugging Queries**: `queries/README.md`
-- **Runtime KG Implementation Plan**: `RUNTIME_KG_IMPLEMENTATION_PLAN.md`
+- `Failed to connect to Neo4j`: the container is not running or not published
+  on 7687; check `docker ps`.
+- Authentication errors: use the password given in `NEO4J_AUTH` when the
+  container was created.
+- `--neo4j-password is required unless --dry-run is given`: `load_to_neo4j.py`
+  does not read `NEO4J_PASSWORD`.

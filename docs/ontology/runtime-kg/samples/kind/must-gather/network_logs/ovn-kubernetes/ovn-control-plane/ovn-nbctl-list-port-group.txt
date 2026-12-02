@@ -1,0 +1,167 @@
+_uuid               : 1406e8e0-237f-47aa-9436-3f99940849e1
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:Namespace:kube-system", "k8s.ovn.org/name"=kube-system, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=Namespace}
+name                : a7532440305922190058
+ports               : []
+
+_uuid               : 4e0532f2-005f-4c0b-8b52-48df07e5cc6e
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:Namespace:tenant-blue", "k8s.ovn.org/name"=tenant-blue, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=Namespace}
+name                : a9945253159310540200
+ports               : []
+
+_uuid               : fe9b8782-c2ca-4227-a6a2-e5d08347a7b4
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:Namespace:ovn-kubernetes", "k8s.ovn.org/name"=ovn-kubernetes, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=Namespace}
+name                : a15644478071358036121
+ports               : []
+
+_uuid               : dffe1612-cedf-42d7-9f65-00b8af0404a3
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:Namespace:tenant-red", "k8s.ovn.org/name"=tenant-red, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=Namespace}
+name                : a11025970875645138515
+ports               : []
+
+_uuid               : cd25e302-d163-4cf9-a8e5-c0d86be00b45
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="tenant-blue_blue-network-controller:Namespace:tenant-blue", "k8s.ovn.org/name"=tenant-blue, "k8s.ovn.org/owner-controller"=tenant-blue_blue-network-controller, "k8s.ovn.org/owner-type"=Namespace}
+name                : a13886004357464161125
+ports               : []
+
+_uuid               : cfb52d13-a464-40b7-a2cf-4b764b7f7c60
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:Namespace:ovn-host-network", "k8s.ovn.org/name"=ovn-host-network, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=Namespace}
+name                : a14264114039925272560
+ports               : []
+
+_uuid               : a8a1f4b3-a312-456a-a955-1fa7ac81d73c
+acls                : [4df4f124-f2a9-4e97-a3b1-5cc6d57c38df]
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:AdvertisedNetwork:advertised-network-subnets", "k8s.ovn.org/name"=advertised-network-subnets, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=AdvertisedNetwork}
+name                : a13312563267853114862
+ports               : [081ad47f-ef6c-49d7-9cb7-44ff62072644, 60215c71-d0fb-4984-841a-0342c8c4aa4f, ee47d349-0739-4e2e-86e1-d990df58592b]
+
+_uuid               : d783cc84-4126-4d13-9d9a-cf963b3b3b44
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:Namespace:kube-public", "k8s.ovn.org/name"=kube-public, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=Namespace}
+name                : a17979049461384756782
+ports               : []
+
+_uuid               : d8415154-7755-4dec-b88e-9b1ba3f1cd14
+acls                : [596f3433-5fe4-47f2-8ee2-a6c06449e7a3, b2d61e48-0ed8-4b0e-8661-e935ab556457]
+external_ids        : {direction=Egress, "k8s.ovn.org/id"="default-network-controller:NetpolNamespace:demo:Egress", "k8s.ovn.org/name"=demo, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=NetpolNamespace}
+name                : a3145404650104062749
+ports               : []
+
+_uuid               : c49cdfe5-0ee1-48a5-a9aa-35e3a9ce7d56
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:Namespace:default", "k8s.ovn.org/name"=default, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=Namespace}
+name                : a5680351521869907322
+ports               : []
+
+_uuid               : 7dedbb65-0480-43b7-bdd7-5311cc399144
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:Cluster:clusterRtrPortGroup", "k8s.ovn.org/name"=clusterRtrPortGroup, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=Cluster}
+name                : a4743249366342378346
+ports               : []
+
+_uuid               : 2e02b005-210d-4a11-9e92-4465f25f9873
+acls                : [71070088-0f2a-4ddb-89d2-677c5b5f0ce8, e69a21e2-d818-4200-ace4-52d861b4f1ff]
+external_ids        : {"k8s.ovn.org/id"="cluster_udn_red-network-controller:Cluster:clusterPortGroup", "k8s.ovn.org/name"=clusterPortGroup, "k8s.ovn.org/owner-controller"=cluster_udn_red-network-controller, "k8s.ovn.org/owner-type"=Cluster}
+name                : a16150182575531879847
+ports               : [e7a74a25-732d-4333-a6a0-a56099777147]
+
+_uuid               : a1159f55-4921-4fd2-b502-c84ce1c139f9
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="cluster_udn_red-network-controller:Namespace:tenant-red", "k8s.ovn.org/name"=tenant-red, "k8s.ovn.org/owner-controller"=cluster_udn_red-network-controller, "k8s.ovn.org/owner-type"=Namespace}
+name                : a447341740798238450
+ports               : []
+
+_uuid               : c860bab6-7a75-4849-9ae2-5ef81bde0e80
+acls                : [57667cc6-32ae-4e58-862e-6ca5781276ec, e822b1a5-f8f4-4705-a0f7-2bcb1565ae8f]
+external_ids        : {"k8s.ovn.org/id"="cluster_udn_green-network-controller:Cluster:clusterPortGroup", "k8s.ovn.org/name"=clusterPortGroup, "k8s.ovn.org/owner-controller"=cluster_udn_green-network-controller, "k8s.ovn.org/owner-type"=Cluster}
+name                : a5789053993010988251
+ports               : [67dfe941-e9d7-4875-bd19-8b0d07cb128b]
+
+_uuid               : b45332a7-e19a-4fc9-a05b-3db4021701ac
+acls                : [62f3ae04-8b85-4fc4-984c-c84a4c9cdcb1, 718471e4-6783-4e95-ab0d-5843a14f8a0f]
+external_ids        : {direction=Ingress, "k8s.ovn.org/id"="default-network-controller:NetpolNamespace:demo:Ingress", "k8s.ovn.org/name"=demo, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=NetpolNamespace}
+name                : a9578480312565175245
+ports               : []
+
+_uuid               : 51231f79-9984-4c5c-a0ec-77d41c9f6ee6
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:Namespace:tenant-green", "k8s.ovn.org/name"=tenant-green, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=Namespace}
+name                : a8528262078354166831
+ports               : []
+
+_uuid               : 8200e489-d09e-4b6e-b18a-245c6d92d6ba
+acls                : [40256437-ef9a-4c0f-89ec-6bd053a42c2f, 6b2c117b-bd74-4ecc-99a6-653b90e0098e]
+external_ids        : {"k8s.ovn.org/id"="tenant-blue_blue-network-controller:Cluster:clusterPortGroup", "k8s.ovn.org/name"=clusterPortGroup, "k8s.ovn.org/owner-controller"=tenant-blue_blue-network-controller, "k8s.ovn.org/owner-type"=Cluster}
+name                : a11908066043026844405
+ports               : [10abbaea-fc6b-4803-a4f9-d14afe676b0e]
+
+_uuid               : d7fd89f9-1dd7-4edb-a71c-f70fbc61c994
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="cluster_udn_red-network-controller:Cluster:clusterRtrPortGroup", "k8s.ovn.org/name"=clusterRtrPortGroup, "k8s.ovn.org/owner-controller"=cluster_udn_red-network-controller, "k8s.ovn.org/owner-type"=Cluster}
+name                : a3130313923420082113
+ports               : []
+
+_uuid               : 854dbcf9-f8d0-4241-8b82-10fe28bc3e64
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:Namespace:kube-node-lease", "k8s.ovn.org/name"=kube-node-lease, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=Namespace}
+name                : a7998294412684529464
+ports               : []
+
+_uuid               : b126948b-c2cf-4c9c-975c-964428aa765f
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="cluster_udn_green-network-controller:Namespace:tenant-green", "k8s.ovn.org/name"=tenant-green, "k8s.ovn.org/owner-controller"=cluster_udn_green-network-controller, "k8s.ovn.org/owner-type"=Namespace}
+name                : a5433226963071446862
+ports               : []
+
+_uuid               : 9f26bb4b-e31a-484e-ad0d-590078d46980
+acls                : [7a9909ea-5556-4a29-a6b4-621188115614]
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:Namespace:demo", "k8s.ovn.org/name"=demo, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=Namespace}
+name                : a2274421293716613418
+ports               : []
+
+_uuid               : d2ecd20c-bc47-4042-91ec-08e148e3264b
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="tenant-blue_blue-network-controller:Cluster:clusterRtrPortGroup", "k8s.ovn.org/name"=clusterRtrPortGroup, "k8s.ovn.org/owner-controller"=tenant-blue_blue-network-controller, "k8s.ovn.org/owner-type"=Cluster}
+name                : a12883530723962564315
+ports               : []
+
+_uuid               : d9dd0a3c-0365-43d3-9247-cc19dda53968
+acls                : [3bb4e845-72b1-47f9-85bf-2bf295f43550, 5da4dc0c-8860-4129-9099-8846743feca4, 6215486a-59a3-4704-9598-f2164d9030b4, ae29e169-1c69-4c60-8571-5ae37da7fce4, febeb040-9858-4c4d-908c-a6fd2cdb45d7]
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:UDNIsolation:SecondaryPods", "k8s.ovn.org/name"=SecondaryPods, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=UDNIsolation}
+name                : a8747502060113802905
+ports               : []
+
+_uuid               : 6095335d-cf79-4293-bb9d-7863f709f653
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:Namespace:local-path-storage", "k8s.ovn.org/name"=local-path-storage, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=Namespace}
+name                : a18276493348748384152
+ports               : []
+
+_uuid               : 7aa547ae-b489-46b6-905e-aa87b7115cf6
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:Namespace:frr-k8s-system", "k8s.ovn.org/name"=frr-k8s-system, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=Namespace}
+name                : a14641526440786049742
+ports               : []
+
+_uuid               : 4ceed5ae-6e38-45ff-ba0b-3d953ef3b2b1
+acls                : [7aa1117b-e499-45d6-9a75-9ad9e391a65f, e313ba64-f00d-41dc-8fdc-2b811549f176]
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:Cluster:clusterPortGroup", "k8s.ovn.org/name"=clusterPortGroup, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=Cluster}
+name                : a13298398610555951118
+ports               : [ea4888d0-99c8-44ee-9e0b-24f2fb1368d1]
+
+_uuid               : d91c12ae-d4a7-4a03-8c8b-f05b07204b1a
+acls                : []
+external_ids        : {"k8s.ovn.org/id"="cluster_udn_green-network-controller:Cluster:clusterRtrPortGroup", "k8s.ovn.org/name"=clusterRtrPortGroup, "k8s.ovn.org/owner-controller"=cluster_udn_green-network-controller, "k8s.ovn.org/owner-type"=Cluster}
+name                : a8246139631465927349
+ports               : []
+
+_uuid               : 2e142c8e-c2a2-43b6-a6a3-8eedc3ec6d89
+acls                : [f8faa9f7-cd5b-4f1d-9dd6-8041ba15615f]
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:NetworkPolicy:demo:allow-web", "k8s.ovn.org/name"="demo:allow-web", "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=NetworkPolicy}
+name                : a545722896612785607
+ports               : []

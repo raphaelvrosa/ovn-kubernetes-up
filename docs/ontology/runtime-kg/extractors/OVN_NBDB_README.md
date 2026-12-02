@@ -1,375 +1,158 @@
-# OVN Northbound DB Extractor
+# OVN Northbound extractor
 
-Extract OVN NBDB resources from must-gather dumps and generate Neo4j Cypher statements.
-
-## Overview
-
-`extract_ovn_nbdb.py` parses OVN Northbound Database resources from must-gather directories and generates Neo4j Cypher CREATE statements for loading into a runtime knowledge graph.
-
-The extractor also creates cross-reference relationships between OVN resources and Kubernetes resources (e.g., Logical_Switch_Port → Pod).
-
-## Supported Resources
-
-### Core OVN Resources
-
-1. **Logical_Switch** - Virtual network segments
-   - Properties: uuid, name, ports, other_config, external_ids
-   - Typical names: node names (worker-1, worker-2), join, transit
-
-2. **Logical_Switch_Port** - Virtual network interfaces
-   - Properties: uuid, name, addresses, type, options, external_ids, enabled
-   - Types: "" (default/pod port), "router" (router attachment), "localport", "patch"
-   - Name pattern for pods: `<namespace>_<pod-name>`
-
-3. **Logical_Router** - Virtual routers
-   - Properties: uuid, name, ports, policies, external_ids, options
-   - Typical: ovn_cluster_router, GR_* (gateway routers)
-
-4. **Logical_Router_Port** - Router interfaces
-   - Properties: uuid, name, mac, networks, options, external_ids
-   - Connect routers to switches or external networks
-
-### Policy and NAT Resources
-
-5. **NAT** - Network Address Translation rules
-   - Properties: uuid, type, logical_ip, external_ip, external_mac, logical_port, external_ids
-   - Types: snat, dnat, dnat_and_snat
-
-6. **ACL** - Access Control List rules
-   - Properties: uuid, action, direction, match, priority, log, severity, external_ids
-   - Actions: allow, allow-related, allow-stateless, drop, reject
-   - Directions: from-lport, to-lport
-
-### Load Balancing Resources
-
-7. **Load_Balancer** - Service load balancers
-   - Properties: uuid, name, vips, protocol, external_ids, options
-   - Maps ClusterIP/NodePort services to pod endpoints
-
-8. **Port_Group** - Logical grouping of ports for NetworkPolicy
-   - Properties: uuid, name, ports, acls, external_ids
-   - Groups LSPs affected by same NetworkPolicy
-
-## Usage
-
-### Basic Usage
+`extract_ovn_nbdb.py` reads `ovn-nbctl list <table>` dumps from a must-gather
+and writes one Neo4j node per row. Shared parsing is in `ovn_dump.py`; the
+router policy, static route, address set, QoS and load balancer group tables
+are read by the mixin in `ovn_nbdb_tables.py`; the link statements are
+`NBDB_CROSS_REFERENCES` in `ovn_cross_references.py`.
 
 ```bash
-python3 extract_ovn_nbdb.py \
-  --input /path/to/must-gather.local.123456789/ \
-  --output ovn_nbdb.cql
+cd docs/ontology/runtime-kg
+python3 extractors/extract_ovn_nbdb.py --input /path/to/must-gather --output nbdb.cql
 ```
 
-### With Verbose Logging
+## Input
 
-```bash
-python3 extract_ovn_nbdb.py \
-  --input /path/to/must-gather.local.123456789/ \
-  --output ovn_nbdb.cql \
-  --verbose
-```
-
-### Combined with K8s Extractor
-
-```bash
-# Extract K8s resources
-python3 extract_k8s_resources.py \
-  --input /path/to/must-gather/ \
-  --output k8s.cql
-
-# Extract OVN NBDB
-python3 extract_ovn_nbdb.py \
-  --input /path/to/must-gather/ \
-  --output nbdb.cql
-
-# Load both into Neo4j
-cat k8s.cql nbdb.cql | cypher-shell -u neo4j -p password
-```
-
-## Must-Gather NBDB File Locations
-
-Expected file locations in must-gather:
+`collector/collect_must_gather.py` writes one file per table and node, under
+`network_logs/ovn-kubernetes/<node>/`:
 
 ```
-must-gather.local.123456789/
-└── network_logs/
-    └── ovn-kubernetes/
-        ├── ovn-nbctl-list-logical-switch.txt
-        ├── ovn-nbctl-list-logical-switch-port.txt
-        ├── ovn-nbctl-list-logical-router.txt
-        ├── ovn-nbctl-list-logical-router-port.txt
-        ├── ovn-nbctl-list-nat.txt
-        ├── ovn-nbctl-list-acl.txt
-        ├── ovn-nbctl-list-load-balancer.txt
-        └── ovn-nbctl-list-port-group.txt
+ovn-nbctl-list-logical-switch.txt        ovn-nbctl-list-logical-router-policy.txt
+ovn-nbctl-list-logical-switch-port.txt   ovn-nbctl-list-logical-router-static-route.txt
+ovn-nbctl-list-logical-router.txt        ovn-nbctl-list-address-set.txt
+ovn-nbctl-list-logical-router-port.txt   ovn-nbctl-list-qos.txt
+ovn-nbctl-list-nat.txt                   ovn-nbctl-list-load-balancer-group.txt
+ovn-nbctl-list-acl.txt                   ovn-nbctl-list-load-balancer.txt
+ovn-nbctl-list-port-group.txt
 ```
 
-Alternative locations:
-- `**/ovnkube-master-*/nbdb.txt`
-- `**/ovn/ovn-nbdb-show.txt`
+In interconnect mode every node has its own Northbound database, so cluster-wide
+rows (the transit switch, load balancers, load balancer groups, port groups,
+ACLs, address sets) appear once per zone, each with its own UUID. Each row gets
+`zone` = `<node>`, taken from the directory; a file found anywhere else (the
+extractor globs `**/ovn-nbctl-list-<table>.txt`) gets `zone = ''`. A UUID seen
+twice is written once. Switches, switch ports, routers and router ports without
+a `name` are skipped with a warning.
 
-## Output Format
+The parser reads records separated by blank lines, one `column : value` per
+line. Quoted strings are unquoted, `[]` becomes empty and `[a, b]` a list; maps
+(`{k=v}`) and most columns are stored as text. A few values are parsed out of
+that text into their own properties, listed below.
 
-The extractor generates Cypher statements in this order:
+## Nodes
 
-1. **Logical_Switch nodes**
-2. **Logical_Switch_Port nodes**
-3. **Logical_Router nodes**
-4. **Logical_Router_Port nodes**
-5. **NAT nodes**
-6. **ACL nodes**
-7. **Load_Balancer nodes**
-8. **Port_Group nodes**
-9. **Cross-reference relationships** (LSP → Pod, LSP → LS, etc.)
+| Table | Label | Properties |
+|---|---|---|
+| Logical_Switch | `LogicalSwitch` | `uuid`, `zone`, `name`, `ports`, `load_balancer` (list), `load_balancer_group` (list), `qos_rules` (list), `other_config`, `external_ids` |
+| Logical_Switch_Port | `LogicalSwitchPort` | `uuid`, `zone`, `name`, `addresses`, `ips` (list), `type`, `options`, `router_port`, `external_ids`, `enabled` |
+| Logical_Router | `LogicalRouter` | `uuid`, `zone`, `name`, `ports`, `load_balancer` (list), `nat` (list), `load_balancer_group` (list), `policies` (list), `static_routes` (list), `external_ids`, `options` |
+| Logical_Router_Port | `LogicalRouterPort` | `uuid`, `zone`, `name`, `mac`, `networks`, `options`, `peer`, `external_ids` |
+| NAT | `NAT` | `uuid`, `zone`, `type`, `logical_ip`, `external_ip`, `external_mac`, `logical_port`, `owner_type`, `owner_name`, `owner_controller`, `external_ids` |
+| ACL | `ACL` | `uuid`, `zone`, `action`, `direction`, `match`, `priority` (integer), `log`, `severity`, `owner_type`, `owner_name`, `owner_controller`, `address_sets` (list), `external_ids` |
+| Load_Balancer | `LoadBalancer` | `uuid`, `zone`, `name`, `vips`, `backend_ips` (list), `protocol`, `owner`, `kind`, `external_ids`, `options` |
+| Port_Group | `PortGroup` | `uuid`, `zone`, `name`, `ports`, `acls`, `owner_type`, `owner_name`, `owner_controller`, `external_ids` |
+| Logical_Router_Policy | `LogicalRouterPolicy` | common, `priority` (integer), `match`, `action`, `nexthops` (list), `options`, `pkt_mark`, `address_sets` (list) |
+| Logical_Router_Static_Route | `LogicalRouterStaticRoute` | common, `ip_prefix`, `nexthop`, `output_port`, `policy`, `route_table` |
+| Address_Set | `AddressSet` | common, `name`, `addresses` (list) |
+| QoS | `QoS` | common, `priority` (integer), `direction`, `match`, `action`, `bandwidth`, `address_sets` (list) |
+| Load_Balancer_Group | `LoadBalancerGroup` | `uuid`, `zone`, `name`, `load_balancer` (list) |
 
-### Example Output
+"common" is `uuid`, `zone`, `owner_type`, `owner_name`, `owner_controller`,
+`network` and `external_ids`.
+
+Parsed properties:
+
+- `load_balancer`, `load_balancer_group`, `nat`, `policies`, `static_routes`,
+  `qos_rules`: the UUIDs in those columns, as lists.
+- `ips`: the IP addresses in `addresses` (`"<mac> <ip> ..."`); `router`,
+  `unknown` and `dynamic` entries give none.
+- `router_port`: `options:router-port` of a router-type switch port.
+- `peer`: the router port named in the `peer` column, or `''`.
+- `owner_type`, `owner_name`: the `k8s.ovn.org/owner-type` and
+  `k8s.ovn.org/name` external IDs ovn-kubernetes sets (`NetworkPolicy` and
+  `demo:allow-web` for the ACLs of NetworkPolicy demo/allow-web).
+- `owner_controller`: the `k8s.ovn.org/owner-controller` external ID, such as
+  `default-network-controller`, `<network>-network-controller` on a user
+  defined network, or `RouteImport` on imported BGP routes.
+- `network`: the `network` external ID (`default` or a network name such as
+  `tenant-blue_blue`), or `''`.
+- `address_sets`: the address set names the `match` references as `$<name>`,
+  in order, once each.
+- `pkt_mark`: `options:pkt_mark` of a router policy.
+- `output_port`, `policy`: the optional column of a static route, or `''`.
+- `backend_ips`: every backend IP in `vips`, once.
+- `owner`, `kind`: the `k8s.ovn.org/owner` and `k8s.ovn.org/kind` external IDs
+  of a load balancer (`demo/web` and `Service` for Service demo/web).
+
+## Links
+
+| Relationship | Rule |
+|---|---|
+| `(:Pod)-[:MAPPED_TO]->(:LogicalSwitchPort)` | Port has `pod=` in `external_ids` and is named `<namespace>_<pod>`, or ends with `_<namespace>_<pod>` on a user defined network |
+| `(:LogicalSwitchPort)-[:ATTACHED_TO]->(:LogicalSwitch)` | The switch's `ports` contains the port's UUID |
+| `(:LogicalRouterPort)-[:ATTACHED_TO]->(:LogicalRouter)` | The router's `ports` contains the port's UUID |
+| `(:PortGroup)-[:HAS_ACL]->(:ACL)` | The port group's `acls` contains the ACL's UUID |
+| `(:LogicalSwitchPort)-[:MEMBER_OF]->(:PortGroup)` | The port group's `ports` contains the port's UUID, same zone |
+| `(:LogicalSwitchPort)-[:CONNECTED_TO]->(:LogicalRouterPort)` | Router-type switch port whose `router_port` names the router port, same zone |
+| `(:LogicalRouterPort)-[:CONNECTED_TO]->(:LogicalRouterPort)` | `peer` names the other router port, same zone |
+| `(:LogicalSwitchPort)-[:BACKEND_FOR]->(:LoadBalancer)` | A pod's port has an address in the load balancer's `backend_ips`; crosses zones, because a load balancer lists pods of every zone |
+| `(:NetworkPolicy)-[:GENERATES]->(:ACL)` | ACL `owner_type` is `NetworkPolicy` and `owner_name` is `<namespace>:<name>` |
+| `(:Service)-[:HAS_LOAD_BALANCER]->(:LoadBalancer)` | Load balancer `kind` is `Service` and `owner` is `<namespace>/<name>`; one per zone |
+| `(:LogicalRouter)-[:HAS_NAT]->(:NAT)` | The router's `nat` lists the NAT's UUID, same zone |
+| `(:LogicalSwitch)-[:HAS_LOAD_BALANCER]->(:LoadBalancer)`, `(:LogicalRouter)-[:HAS_LOAD_BALANCER]->(:LoadBalancer)` | The switch's or router's `load_balancer` lists the load balancer's UUID, same zone |
+| `(:LogicalSwitch)-[:HAS_LOAD_BALANCER_GROUP]->(:LoadBalancerGroup)`, `(:LogicalRouter)-[:HAS_LOAD_BALANCER_GROUP]->(:LoadBalancerGroup)` | The switch's or router's `load_balancer_group` lists the group's UUID, same zone |
+| `(:LoadBalancerGroup)-[:HAS_LOAD_BALANCER]->(:LoadBalancer)` | The group's `load_balancer` lists the load balancer's UUID, same zone |
+| `(:LogicalRouter)-[:HAS_POLICY]->(:LogicalRouterPolicy)` | The router's `policies` lists the policy's UUID, same zone |
+| `(:LogicalRouter)-[:HAS_STATIC_ROUTE]->(:LogicalRouterStaticRoute)` | The router's `static_routes` lists the route's UUID, same zone |
+| `(:LogicalSwitch)-[:HAS_QOS]->(:QoS)` | The switch's `qos_rules` lists the QoS row's UUID, same zone |
+| `(:ACL\|LogicalRouterPolicy\|QoS)-[:USES_ADDRESS_SET]->(:AddressSet)` | The row's `address_sets` has the address set's `name`, same zone |
+
+`(:LogicalSwitch)-[:BELONGS_TO_UDN]->(:NetworkAttachmentDefinition)` comes from
+`extract_udn.py` and `(row)-[:MANAGED_BY]->(:Controller)` from
+`extract_controllers.py` ([README.md](README.md#controllers)); the Southbound
+links are in [OVN_SBDB_README.md](OVN_SBDB_README.md).
+
+A switch or router reaches the load balancers of its Load_Balancer_Group
+through the group: `HAS_LOAD_BALANCER_GROUP`, then `HAS_LOAD_BALANCER`. On the
+KIND sample the cluster-wide Service load balancers are attached only that
+way; the per-node ones are in the `load_balancer` column.
+
+## Queries
+
+The path from a pod to the router of its node:
 
 ```cypher
-// Logical Switch
-CREATE (ls:LogicalSwitch {
-  uuid: 'e5f6g7h8-1234-5678-90ab-cdef12345678',
-  name: 'worker-1',
-  ports: '["a1b2c3d4-...", "b2c3d4e5-..."]',
-  other_config: '{"subnet": "10.128.0.0/23"}',
-  external_ids: '{"k8s-node-name": "worker-1"}'
-});
-
-// Logical Switch Port (Pod)
-CREATE (lsp:LogicalSwitchPort {
-  uuid: 'a1b2c3d4-1234-5678-90ab-cdef12345678',
-  name: 'default_nginx-abc123',
-  addresses: '["0a:58:0a:80:00:2d 10.128.0.45"]',
-  type: '',
-  options: '{}',
-  external_ids: '{"pod": "true", "namespace": "default"}',
-  enabled: true
-});
-
-// Cross-reference: LSP → Pod
-MATCH (lsp:LogicalSwitchPort {name: 'default_nginx-abc123'})
-MATCH (p:Pod {namespace: 'default', name: 'nginx-abc123'})
-MERGE (p)-[:MAPPED_TO]->(lsp);
-
-// Cross-reference: LSP → LS
-MATCH (lsp:LogicalSwitchPort {uuid: 'a1b2c3d4-...'})
-MATCH (ls:LogicalSwitch)
-WHERE ls.ports CONTAINS lsp.uuid
-CREATE (lsp)-[:ATTACHED_TO]->(ls);
+MATCH (p:Pod {namespace: 'demo', name: 'web-a'})-[:MAPPED_TO]->(lsp:LogicalSwitchPort)-[:ATTACHED_TO]->(ls:LogicalSwitch)
+MATCH (ls)<-[:ATTACHED_TO]-(stor:LogicalSwitchPort)-[:CONNECTED_TO]->(rtos:LogicalRouterPort)-[:ATTACHED_TO]->(lr:LogicalRouter)
+RETURN lsp.name, ls.name, stor.name, rtos.name, lr.name
 ```
 
-## Cross-Reference Relationships
-
-The extractor generates relationship queries to link OVN resources:
-
-### Pod ↔ Logical_Switch_Port
+ACLs that ovn-kubernetes wrote for each NetworkPolicy:
 
 ```cypher
-(:Pod)-[:MAPPED_TO]->(:LogicalSwitchPort)
+MATCH (np:NetworkPolicy)-[:GENERATES]->(acl:ACL)
+RETURN np.namespace, np.name, acl.zone, acl.direction, acl.priority, acl.match, acl.action
 ```
 
-**Matching Logic:**
-- LSP name pattern: `<namespace>_<pod-name>`
-- Example: `default_nginx-abc123` → Pod{namespace: "default", name: "nginx-abc123"}
-
-### Logical_Switch_Port ↔ Logical_Switch
+Pods behind each Service load balancer:
 
 ```cypher
-(:LogicalSwitchPort)-[:ATTACHED_TO]->(:LogicalSwitch)
+MATCH (s:Service)-[:HAS_LOAD_BALANCER]->(lb:LoadBalancer)<-[:BACKEND_FOR]-(lsp:LogicalSwitchPort)<-[:MAPPED_TO]-(p:Pod)
+RETURN s.namespace, s.name, lb.zone, collect(DISTINCT p.name) AS pods
 ```
 
-**Matching Logic:**
-- Logical_Switch.ports array contains LSP.uuid
-
-### Logical_Router_Port ↔ Logical_Router
+Rows per owner type, per zone:
 
 ```cypher
-(:LogicalRouterPort)-[:ATTACHED_TO]->(:LogicalRouter)
+MATCH (acl:ACL)
+RETURN acl.zone, acl.owner_type, count(*) AS acls
+ORDER BY acl.zone, acls DESC
 ```
 
-**Matching Logic:**
-- Logical_Router.ports array contains LRP.uuid
-
-### Logical_Router ↔ NAT
+Router policies per router, by owner type, in one zone:
 
 ```cypher
-(:LogicalRouter)-[:HAS_NAT]->(:NAT)
+MATCH (lr:LogicalRouter {zone: 'ovn-worker'})-[:HAS_POLICY]->(p:LogicalRouterPolicy)
+RETURN lr.name, p.owner_type, count(*) AS policies
+ORDER BY lr.name, policies DESC
 ```
-
-**Matching Logic:**
-- NAT.external_ids or Logical_Router.external_ids contain cross-references
-
-### Port_Group ↔ ACL
-
-```cypher
-(:PortGroup)-[:HAS_ACL]->(:ACL)
-```
-
-**Matching Logic:**
-- Port_Group.acls array contains ACL.uuid
-
-### Logical_Switch ↔ Load_Balancer
-
-```cypher
-(:LogicalSwitch)-[:HAS_LOAD_BALANCER]->(:LoadBalancer)
-```
-
-**Matching Logic:**
-- Load_Balancer.external_ids or Logical_Switch.external_ids contain cross-references
-
-## Data Model
-
-### Node Properties
-
-All complex properties (arrays, dicts) are stored as JSON strings:
-
-```cypher
-ports: '["uuid-1", "uuid-2"]'
-vips: '{"10.96.0.100:80": "10.128.0.45:8080"}'
-external_ids: '{"k8s-service": "default/web-service"}'
-```
-
-### UUID Deduplication
-
-The extractor tracks UUIDs to prevent duplicate nodes:
-- Each UUID can only be created once
-- Subsequent occurrences are skipped
-- Warning logged if UUID collision detected
-
-## Parsing OVN-nbctl Output
-
-The extractor parses `ovn-nbctl list <table>` output format:
-
-```
-_uuid               : a1b2c3d4-5678-90ab-cdef-123456789012
-name                : "example"
-ports               : [uuid-1, uuid-2]
-other_config        : {key="value"}
-external_ids        : {}
-```
-
-### Parsing Rules
-
-1. **Key-value pairs**: `key : value`
-2. **Quoted strings**: `"value"` → unquoted
-3. **Arrays**: `[item1, item2]` → JSON array
-4. **Dicts**: `{key="value"}` → preserved as string
-5. **Empty record separator**: blank line
-
-## Error Handling
-
-### Graceful Degradation
-
-- **Missing files**: Continue with available files, log warning
-- **Malformed records**: Skip record, log error, increment error counter
-- **Missing UUID**: Skip record (UUID required for all resources)
-- **Missing name**: Skip record, log warning (name required for most resources)
-
-### UUID Collision Detection
-
-If the same UUID appears in multiple files:
-```
-WARNING: UUID already seen, skipping duplicate: a1b2c3d4-...
-```
-
-## Performance
-
-Typical extraction times (single-threaded):
-
-| Cluster Size | LSPs | Switches | Routers | Time |
-|--------------|------|----------|---------|------|
-| Small (10 nodes) | ~100 | 12 | 2 | ~2s |
-| Medium (50 nodes) | ~500 | 52 | 2 | ~8s |
-| Large (100 nodes) | ~1000 | 102 | 2 | ~18s |
-
-## Limitations
-
-### Current Version
-
-1. **Basic relationship matching** - Uses UUID/name contains checks (future: parse JSON arrays)
-2. **No SBDB integration** - Southbound DB requires separate extractor
-3. **Static snapshots only** - No temporal/event data
-4. **Pattern-based LSP→Pod matching** - Assumes namespace_podname pattern
-
-### Must-Gather Requirements
-
-- NBDB files must be from `ovn-nbctl list <table>` output
-- UUIDs must be unique across all resource types
-- Name fields required for most resources
-
-## Troubleshooting
-
-### Issue: "No NBDB files found"
-
-**Cause:** Must-gather doesn't have OVN data or uses different directory structure
-
-**Fix:** Use `--verbose` to see which patterns are being searched:
-```bash
-python3 extract_ovn_nbdb.py --input <path> --output out.cql --verbose
-```
-
-Check for NBDB files in `network_logs/ovn-kubernetes/`.
-
-### Issue: "Logical_Switch_Port without name"
-
-**Cause:** NBDB output missing `name` field
-
-**Fix:** This is a warning. The extractor skips LSPs without names. Verify source NBDB file:
-```bash
-grep -A 10 "_uuid.*<uuid>" <nbdb-file.txt>
-```
-
-### Issue: "No cross-references created"
-
-**Cause:** LSP names don't match Pod naming pattern
-
-**Fix:** Check LSP naming convention in your cluster. LSP names should be `<namespace>_<pod-name>`. Example:
-```bash
-# Expected: default_nginx-abc123
-# Not: nginx-abc123 or default-nginx-abc123
-```
-
-### Issue: "UUID collision detected"
-
-**Cause:** Same UUID in multiple resource files (shouldn't happen in real must-gather)
-
-**Fix:** This indicates corrupted must-gather data. Re-collect must-gather.
-
-## Example Queries (Neo4j)
-
-### Find all pods on a specific node
-
-```cypher
-MATCH (ls:LogicalSwitch {name: 'worker-1'})<-[:ATTACHED_TO]-(lsp:LogicalSwitchPort)<-[:MAPPED_TO]-(p:Pod)
-RETURN p.name, p.namespace, p.podIP
-```
-
-### Trace pod to service load balancer
-
-```cypher
-MATCH (p:Pod {name: 'nginx-abc123', namespace: 'default'})-[:MAPPED_TO]->(lsp:LogicalSwitchPort)
-MATCH (ls:LogicalSwitch)-[:HAS_LOAD_BALANCER]->(lb:LoadBalancer)
-WHERE ls.ports CONTAINS lsp.uuid
-RETURN lb.name, lb.vips
-```
-
-### Find NetworkPolicy ACLs
-
-```cypher
-MATCH (np:NetworkPolicy {name: 'allow-frontend'})-[:IN_NAMESPACE]->(ns:Namespace)
-MATCH (pg:PortGroup)<-[:HAS_ACL]-(acl:ACL)
-WHERE pg.external_ids CONTAINS np.name
-RETURN acl.action, acl.direction, acl.match, acl.priority
-```
-
-## See Also
-
-- **K8s Resources Extractor** - `extract_k8s_resources.py` (Week 1-2)
-- **OVN SBDB Extractor** - `extract_ovn_sbdb.py` (Week 5)
-- **Must-Gather Parser** - `../loader/parse_must_gather.py` (Week 6)
-- **Test Suite** - `../tests/test_ovn_nbdb_extractor.py`
-
-## References
-
-- **OVN NBDB Schema**: https://www.ovn.org/support/dist-docs/ovn-nb.5.html
-- **Neo4j Cypher Manual**: https://neo4j.com/docs/cypher-manual/current/
-- **Implementation Plan**: `../RUNTIME_KG_IMPLEMENTATION_PLAN.md`

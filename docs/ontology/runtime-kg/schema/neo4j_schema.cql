@@ -12,6 +12,7 @@
 // AdvertisedMACBinding: A row of the Advertised_MAC_Binding table of OVN_Southbound.
 // AdvertisedRoute: A row of the Advertised_Route table of OVN_Southbound.
 // BFD: A row of the BFD table of OVN_Northbound.
+// BGPSessionState: An frr-k8s BGPSessionState, the BGP and BFD status of one session of a node with a peer in a VRF.
 // BaselineAdminNetworkPolicy: A cluster-scoped BaselineAdminNetworkPolicy from the Kubernetes network-policy-api project.
 // CRD: A k8s.ovn.org CustomResourceDefinition shipped in helm/ovn-kubernetes/crds.
 // CertificateSigningRequest: A Kubernetes CertificateSigningRequest, such as the per-node client certificate requests of ovnkube-node.
@@ -53,9 +54,9 @@ FOR (n:EgressIP) REQUIRE n.name IS UNIQUE;
 // Encap: A row of the Encap table of OVN_Southbound.
 // EndpointSlice: A Kubernetes EndpointSlice.
 // ExternalKubernetesResource: A resource kind OVN-Kubernetes uses that is defined neither by the built-in Kubernetes APIs (k8s.io/api) nor by a k8s.ovn.org CRD.
-// Extraction: A record of one run of a runtime extractor, with its time and counts.
 // FDB: A row of the FDB table of OVN_Southbound.
 // FRRConfiguration: An frr-k8s FRRConfiguration, the BGP configuration OVN-Kubernetes generates from RouteAdvertisements.
+// FRRNodeState: An frr-k8s FRRNodeState, named after its node, holding the running FRR configuration and the result of the last conversion and reload.
 // ForwardingGroup: A row of the Forwarding_Group table of OVN_Northbound.
 // GatewayChassis: A row of the Gateway_Chassis table of OVN_Northbound.
 // HAChassis: A row of the HA_Chassis table of OVN_Northbound.
@@ -139,6 +140,7 @@ CREATE INDEX portbinding_logical_port IF NOT EXISTS FOR (n:PortBinding) ON (n.lo
 // QoS: A row of the QoS table of OVN_Northbound.
 // RBACPermission: A row of the RBAC_Permission table of OVN_Southbound.
 // RBACRole: A row of the RBAC_Role table of OVN_Southbound.
+// RouteAdvertisements: A RouteAdvertisements object, which selects networks and nodes whose routes are advertised over BGP through generated FRRConfigurations.
 // SBAddressSet: A row of the Address_Set table of OVN_Southbound.
 // SBBFD: A row of the BFD table of OVN_Southbound.
 // SBChassisTemplateVar: A row of the Chassis_Template_Var table of OVN_Southbound.
@@ -172,54 +174,62 @@ CREATE INDEX service_namespace IF NOT EXISTS FOR (n:Service) ON (n.namespace);
 // StaticMACBinding: A row of the Static_MAC_Binding table of OVN_Northbound.
 // TrafficFlow: A documented path that packets take through the OVN topology and the host.
 // UserDefinedNetwork: A namespace-scoped UserDefinedNetwork object.
+// VTEP: A VTEP object, the address ranges EVPN tunnel endpoints of the nodes are taken from.
 // ZoneController: A controller that runs in the ovnkube-controller process.
-// Relationship: (:Any)-[:APPLIED_TO]->(:Any) - Relates a logical flow to its datapath, or a router policy or static route to its logical router.
+// Relationship: (:RouteAdvertisements)-[:ADVERTISES]->(:NetworkAttachmentDefinition) - Relates a RouteAdvertisements to a NAD whose k8s.ovn.org/route-advertisements annotation lists it.
 // Relationship: (:EgressIP)-[:ASSIGNED_TO]->(:Node) - Relates an EgressIP to a node its status assigns an egress address to.
 // Relationship: (:Any)-[:ATTACHED_TO]->(:Any) - Relates an OVN port or row to the switch or router that holds it.
-// Relationship: (:Any)-[:BELONGS_TO_NETWORK]->(:NetworkAttachmentDefinition) - Relates an OVN logical switch to the NetworkAttachmentDefinition of the network its name encodes.
-// Relationship: (:Any)-[:BINDS_PORT]->(:Any) - Relates a Southbound port binding to the Northbound logical switch port it binds.
-// Relationship: (:Any)-[:BOUND_TO]->(:Any) - Relates a Southbound port binding to the chassis in its chassis column.
+// Relationship: (:LogicalSwitchPort)-[:BACKEND_FOR]->(:LoadBalancer) - Relates a pod's logical switch port to a load balancer whose vips list one of the port's addresses as a backend.
+// Relationship: (:Any)-[:BELONGS_TO_UDN]->(:NetworkAttachmentDefinition) - Relates an OVN logical switch to the NetworkAttachmentDefinition of the network its name encodes.
+// Relationship: (:Any)-[:BINDS]->(:Any) - Relates a Southbound port binding to the Northbound logical switch port it binds.
+// Relationship: (:Any)-[:ON_CHASSIS]->(:Any) - Relates a Southbound port binding to the chassis in its chassis column.
+// Relationship: (:FRRConfiguration)-[:CONFIGURES]->(:Node) - Relates a generated FRRConfiguration to the node named in its k8s.ovn.org/route-advertisements annotation.
 // Relationship: (:Any)-[:CONNECTED_TO]->(:Any) - Relates an OVN port to the peer port it is patched to.
-// Relationship: (:Any)-[:CONTAINS_PORT]->(:Any) - Relates a Southbound multicast group to a port binding in its ports column.
 // Relationship: (:Controller)-[:CREATES]->(:Any) - Relates a controller to an OVN table, OVN topology role or Kubernetes resource whose objects it creates.
-// Relationship: (:Any)-[:DATAPATH_OF]->(:Any) - Relates a Southbound datapath binding to the Northbound logical switch or router it implements.
+// Relationship: (:Any)-[:BINDS]->(:Any) - Relates a Southbound datapath binding to the Northbound logical switch or router it implements.
 // Relationship: (:Controller)-[:DELETES]->(:Any) - Relates a controller to an OVN table, OVN topology role or Kubernetes resource whose objects it deletes.
 // Relationship: (:Controller)-[:DEPENDS_ON]->(:Controller) - Relates a controller to another controller whose output, such as an annotation or status, it consumes.
-// Relationship: (:Any)-[:ENCAP_OF]->(:Any) - Relates a Southbound encap row to the chassis that uses it.
+// Relationship: (:FRRConfiguration)-[:DERIVED_FROM]->(:FRRConfiguration) - Relates a generated FRRConfiguration to the selected FRRConfiguration it copies, named in its k8s.ovn.org/route-advertisements annotation <ra>/<source>/<node>.
 // Relationship: (:TrafficFlow)-[:FLOWS_THROUGH]->(:Any) - Relates a traffic flow to an OVN topology role its packets pass through.
-// Relationship: (:Any)-[:GENERATED_BY]->(:Controller) - Relates an OVN row to the controller inferred from its external IDs as the one that wrote it.
+// Relationship: (:NetworkPolicy)-[:GENERATES]->(:ACL) - Relates a NetworkPolicy to an ACL whose k8s.ovn.org/owner-type external ID is NetworkPolicy and whose k8s.ovn.org/name is <namespace>:<name> of the policy.
 // Relationship: (:Any)-[:HAS_ACL]->(:Any) - Relates a port group to an ACL row in its acls column.
-// Relationship: (:Any)-[:HAS_BINDING]->(:Any) - Relates a logical switch port to the Southbound port binding of the same logical port.
-// Relationship: (:Any)-[:HAS_LOAD_BALANCER]->(:Any) - Relates a logical switch to a load balancer row in its load_balancer column.
+// Relationship: (:Chassis)-[:HAS_ENCAP]->(:Encap) - Relates a chassis to an Encap row of its zone whose chassis_name is the chassis name: the tunnel type and IP the chassis is reached on.
+// Relationship: (:Node)-[:HAS_FRR_STATE]->(:FRRNodeState) - Relates a node to the FRRNodeState with its name.
+// Relationship: (:Any)-[:HAS_LOAD_BALANCER]->(:Any) - Relates a logical switch, router or load balancer group to a load balancer row in its load_balancer column, or a Service to a load balancer whose k8s.ovn.org/owner external ID names it.
+// Relationship: (:Any)-[:HAS_LOAD_BALANCER_GROUP]->(:LoadBalancerGroup) - Relates a logical switch or router to a Load_Balancer_Group row in its load_balancer_group column.
 // Relationship: (:Any)-[:HAS_NAT]->(:Any) - Relates a logical router to a NAT row in its nat column.
-// Relationship: (:UserDefinedNetwork)-[:HAS_NETWORK_ATTACHMENT_DEFINITION]->(:NetworkAttachmentDefinition) - Relates a UserDefinedNetwork to the NetworkAttachmentDefinition with the same name and namespace.
-// Relationship: (:Any)-[:IMPLEMENTS_TRAFFIC_FLOW]->(:TrafficFlow) - Relates a runtime object to a documented traffic flow it is part of.
-// Relationship: (:Any)-[:IN_DATAPATH]->(:Any) - Relates a Southbound row with a datapath column to the datapath binding it names.
+// Relationship: (:UserDefinedNetwork)-[:HAS_NAD]->(:NetworkAttachmentDefinition) - Relates a UserDefinedNetwork to the NetworkAttachmentDefinition with the same name and namespace.
+// Relationship: (:LogicalRouter)-[:HAS_POLICY]->(:LogicalRouterPolicy) - Relates a logical router to a Logical_Router_Policy row in its policies column.
+// Relationship: (:LogicalSwitch)-[:HAS_QOS]->(:QoS) - Relates a logical switch to a QoS row in its qos_rules column.
+// Relationship: (:LogicalRouter)-[:HAS_STATIC_ROUTE]->(:LogicalRouterStaticRoute) - Relates a logical router to a Logical_Router_Static_Route row in its static_routes column.
+// Relationship: (:Node)-[:HAS_VTEP_ADDRESS]->(:VTEP) - Relates a node to a VTEP its k8s.ovn.org/vteps annotation holds addresses for; the relationship carries the addresses.
+// Relationship: (:Any)-[:HAS_DATAPATH]->(:Any) - Relates a Southbound row with a datapath column to the datapath binding it names; a logical flow on a datapath group is related to every datapath of the group.
+// Relationship: (:Any)-[:IN_DATAPATH]->(:Any) - Relates a Southbound row with a datapath column to the datapath binding it names; a logical flow on a datapath group is related to every datapath of the group.
 // Relationship: (:Any)-[:IN_NAMESPACE]->(:Namespace) - Relates a namespaced Kubernetes object to its Namespace.
 // Relationship: (:TrafficFlow)-[:INVOLVES]->(:Any) - Relates a traffic flow to a controller or CRD that sets up part of its path.
-// Relationship: (:Any)-[:MANAGED_BY]->(:Controller) - Relates a runtime object to a controller that reconciles it.
+// Relationship: (:Any)-[:MANAGED_BY]->(:Controller) - Relates an OVN row to a controller that writes rows with its k8s.ovn.org/owner-type, its k8s.ovn.org/owner-controller (for rows without an owner type) or its k8s.ovn.org/kind; a row can have several candidates when controllers share an owner type.
 // Relationship: (:Controller)-[:MANAGES]->(:Any) - Relates a controller to an OVN table or Kubernetes resource whose objects it both creates and deletes.
 // Relationship: (:Pod)-[:MAPPED_TO]->(:Any) - Relates a pod to the logical switch port named <namespace>_<pod> that carries its traffic.
+// Relationship: (:LogicalSwitchPort)-[:MEMBER_OF]->(:PortGroup) - Relates a logical switch port to a port group whose ports column lists it.
 // Relationship: (:Controller)-[:MODIFIES]->(:Any) - Relates a controller to an OVN table, OVN topology role or Kubernetes resource whose existing objects it updates.
 // Relationship: (:Controller)-[:NOTIFIES]->(:Controller) - Relates a controller to another controller whose work it triggers directly, for example by calling a reconcile method.
-// Relationship: (:Any)-[:ON_PORT_BINDING]->(:Any) - Relates a MAC binding to the port binding of the logical port it was learned on.
-// Relationship: (:Any)-[:PEER_PORT]->(:Any) - Relates a router-type logical switch port to the logical router port named in its router-port option.
+// Relationship: (:Any)-[:BINDS_TO]->(:Any) - Relates a MAC binding to the port binding of the logical port it was learned on.
+// Relationship: (:RouteAdvertisements)-[:PRODUCES]->(:FRRConfiguration) - Relates a RouteAdvertisements to an FRRConfiguration generated for it, labelled k8s.ovn.org/route-advertisements with its name.
 // Relationship: (:Controller)-[:REGISTERS_WITH]->(:Controller) - Relates a controller to another controller it registers a handler or reconciler with, so that the other controller calls it.
-// Relationship: (:Any)-[:REPRESENTS_POD]->(:Pod) - Relates a logical switch port to the pod it carries traffic for; the inverse of mappedTo.
-// Relationship: (:Pod)-[:RUNNING_ON_CHASSIS]->(:Any) - Relates a pod to the chassis its logical switch port is bound to.
 // Relationship: (:Controller)-[:RUNS_IN]->(:Process) - A process the controller is started in.
 // Relationship: (:Any)-[:RUNS_ON]->(:Node) - Relates a chassis to the Kubernetes node whose name equals the chassis hostname.
 // Relationship: (:Pod)-[:SCHEDULED_ON]->(:Node) - Relates a pod to the node it is scheduled on.
-// Relationship: (:Any)-[:TUNNELS_TO]->(:Any) - Relates a remote logical switch port to the logical switch it reaches through the interconnect tunnel.
+// Relationship: (:Any)-[:SELECTS]->(:Pod) - Relates an EgressIP or a NetworkPolicy to a pod-network pod its namespace and pod label selectors match.
+// Relationship: (:BGPSessionState)-[:SESSION_ON]->(:Node) - Relates a BGPSessionState to the node its status names.
+// Relationship: (:Any)-[:USES_ADDRESS_SET]->(:AddressSet) - Relates an ACL, router policy or QoS row to an address set of its zone that its match names as $<name>.
+// Relationship: (:ClusterUserDefinedNetwork)-[:USES_VTEP]->(:VTEP) - Relates a ClusterUserDefinedNetwork with EVPN transport to the VTEP its evpn.vtep field names.
 // Relationship: (:Controller)-[:WATCHES]->(:Any) - Relates a controller to a Kubernetes resource kind or CRD it registers an event handler for.
 // Properties for CRD: apiGroup, apiVersion, hasField, kind, plural, scope
-// Properties for Controller: controllerKind, goSymbol, hasE2EFeature, hasUnitTest
-// Properties for EgressIP: assignedIP, egressIP
+// Properties for Controller: controllerKind, goSymbol, hasE2EFeature, hasUnitTest, writesOwnerController, writesOwnerKind, writesOwnerType
+// Properties for EgressIP: egressIP
 // Properties for EgressService: sourceIPBy
-// Properties for Extraction: chassisCount, extractedAt, extractionMode, extractionType, logicalRouterCount, logicalSwitchCount, namespaceCount, nodesQueried, podCount, portBindingCount, serviceCount
-// Properties for NetworkPolicy: policyType
-// Properties for Node: internalIP, ready
+// Properties for Node: ready
 // Properties for Pod: hostIP, podIP
-// Properties for Service: clusterIP, selector, serviceType
+// Properties for Service: clusterIP, selector
 // Properties for TrafficFlow: gatewayMode, hasDestination, hasSource, natBehavior, ovnRoute, routerPolicy
-// Properties for Unknown: acls, action, actions, address, addresses, bindsLogicalPort, chassisName, datapathType, destination, direction, discoveredOnNode, encapType, encapsulation, externalIP, externalPortRange, flowMatch, hasAnnotation, hasDocumentation, hasLabel, hasTrafficFlowDocumentation, hostname, includesPort, ip, k8sId, k8sOwner, log, logicalDpGroup, logicalIP, logicalPort, mac, match, name, namePattern, namespace, namespaceSelector, natType, nexthop, nodeSelector, onLogicalPort, outputPort, ownerType, phase, pipeline, podSelector, portType, ports, priority, protocol, routeType, routerPortOption, sourceFile, stageName, tableId, tier, timestamp, tunnelKey, uuid, vips
+// Properties for Unknown: acls, action, actions, address, addresses, destination, direction, encapsulation, externalIP, hasDocumentation, hasTrafficFlowDocumentation, hostname, ip, log, logicalIP, mac, match, name, namePattern, namespace, namespaceSelector, natType, nexthop, nodeSelector, ownerType, phase, pipeline, podSelector, portType, ports, priority, protocol, sourceFile, tier, timestamp, uuid, vips

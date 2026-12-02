@@ -1,0 +1,1109 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  creationTimestamp: '2026-12-02T22:10:03Z'
+  generateName: ovnkube-node-
+  generation: 1
+  labels:
+    app: ovnkube-node
+    component: network
+    controller-revision-hash: 7d594f49f4
+    kubernetes.io/os: linux
+    name: ovnkube-node
+    ovn-db-pod: 'true'
+    pod-template-generation: '1'
+    type: infra
+  name: ovnkube-node-7gzzg
+  namespace: ovn-kubernetes
+  ownerReferences:
+  - apiVersion: apps/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: DaemonSet
+    name: ovnkube-node
+    uid: 5d3a9a0c-218b-46e9-9b5f-82f803371637
+  resourceVersion: '1759'
+  uid: b825e6d3-09bd-4770-8cba-995cc9678259
+spec:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchFields:
+          - key: metadata.name
+            operator: In
+            values:
+            - ovn-worker
+  containers:
+  - command:
+    - /root/ovnkube.sh
+    - local-nb-ovsdb
+    env:
+    - name: OVN_DAEMONSET_VERSION
+      value: 1.4.0
+    - name: OVN_LOGLEVEL_NB
+      value: -vconsole:info -vfile:info
+    - name: OVN_GATEWAY_MODE
+      value: local
+    - name: OVN_ROUTE_ADVERTISEMENTS_ENABLE
+      value: 'true'
+    - name: OVN_UPLINK_ENABLE
+      value: 'false'
+    - name: ENABLE_IPSEC
+      value: 'false'
+    - name: K8S_APISERVER
+      valueFrom:
+        configMapKeyRef:
+          key: k8s_apiserver
+          name: ovn-config
+    - name: OVN_KUBERNETES_NAMESPACE
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.namespace
+    - name: K8S_NODE_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.hostIP
+    - name: K8S_NODE
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: spec.nodeName
+    image: localhost/ovn-daemonset-fedora:dev
+    imagePullPolicy: IfNotPresent
+    name: nb-ovsdb
+    readinessProbe:
+      exec:
+        command:
+        - /usr/bin/ovn-kube-util
+        - readiness-probe
+        - -t
+        - ovnnb-db
+      failureThreshold: 3
+      initialDelaySeconds: 30
+      periodSeconds: 60
+      successThreshold: 1
+      timeoutSeconds: 30
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    securityContext:
+      capabilities:
+        add:
+        - NET_ADMIN
+      runAsUser: 0
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: FallbackToLogsOnError
+    volumeMounts:
+    - mountPath: /etc/openvswitch/
+      name: host-etc-ovs
+    - mountPath: /etc/ovn/
+      name: host-var-lib-ovs
+    - mountPath: /var/lib/ovn/
+      name: host-var-lib-ovs
+    - mountPath: /var/log/openvswitch/
+      name: host-var-log-ovs
+    - mountPath: /var/log/ovn/
+      name: host-var-log-ovs
+    - mountPath: /ovn-cert
+      name: host-ovn-cert
+      readOnly: true
+    - mountPath: /run/ovnkube-config
+      name: ovnkube-config
+      readOnly: true
+    - mountPath: /var/run/ovn/
+      name: host-var-run-ovs
+    - mountPath: /var/run/openvswitch/
+      name: host-var-run-ovs
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-g8jj9
+      readOnly: true
+  - command:
+    - /root/ovnkube.sh
+    - local-sb-ovsdb
+    env:
+    - name: OVN_DAEMONSET_VERSION
+      value: 1.4.0
+    - name: OVN_LOGLEVEL_SB
+      value: -vconsole:info -vfile:info
+    - name: K8S_APISERVER
+      valueFrom:
+        configMapKeyRef:
+          key: k8s_apiserver
+          name: ovn-config
+    - name: OVN_KUBERNETES_NAMESPACE
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.namespace
+    - name: K8S_NODE_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.hostIP
+    - name: K8S_NODE
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: spec.nodeName
+    image: localhost/ovn-daemonset-fedora:dev
+    imagePullPolicy: IfNotPresent
+    name: sb-ovsdb
+    readinessProbe:
+      exec:
+        command:
+        - /usr/bin/ovn-kube-util
+        - readiness-probe
+        - -t
+        - ovnsb-db
+      failureThreshold: 3
+      initialDelaySeconds: 30
+      periodSeconds: 60
+      successThreshold: 1
+      timeoutSeconds: 30
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    securityContext:
+      capabilities:
+        add:
+        - NET_ADMIN
+      runAsUser: 0
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: FallbackToLogsOnError
+    volumeMounts:
+    - mountPath: /etc/openvswitch/
+      name: host-etc-ovs
+    - mountPath: /etc/ovn/
+      name: host-var-lib-ovs
+    - mountPath: /var/lib/ovn/
+      name: host-var-lib-ovs
+    - mountPath: /var/log/openvswitch/
+      name: host-var-log-ovs
+    - mountPath: /var/log/ovn/
+      name: host-var-log-ovs
+    - mountPath: /ovn-cert
+      name: host-ovn-cert
+      readOnly: true
+    - mountPath: /run/ovnkube-config
+      name: ovnkube-config
+      readOnly: true
+    - mountPath: /var/run/ovn/
+      name: host-var-run-ovs
+    - mountPath: /var/run/openvswitch/
+      name: host-var-run-ovs
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-g8jj9
+      readOnly: true
+  - command:
+    - /root/ovnkube.sh
+    - run-ovn-northd
+    env:
+    - name: OVN_DAEMONSET_VERSION
+      value: 1.4.0
+    - name: OVN_LOGLEVEL_NORTHD
+      value: -vconsole:info -vfile:info
+    - name: K8S_APISERVER
+      valueFrom:
+        configMapKeyRef:
+          key: k8s_apiserver
+          name: ovn-config
+    - name: OVN_KUBERNETES_NAMESPACE
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.namespace
+    image: localhost/ovn-daemonset-fedora:dev
+    imagePullPolicy: IfNotPresent
+    name: ovn-northd
+    readinessProbe:
+      exec:
+        command:
+        - /usr/bin/ovn-kube-util
+        - readiness-probe
+        - -t
+        - ovn-northd
+      failureThreshold: 3
+      initialDelaySeconds: 30
+      periodSeconds: 60
+      successThreshold: 1
+      timeoutSeconds: 30
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    securityContext:
+      capabilities:
+        add:
+        - SYS_NICE
+      runAsUser: 0
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: FallbackToLogsOnError
+    volumeMounts:
+    - mountPath: /var/run/dbus/
+      name: host-var-run-dbus
+      readOnly: true
+    - mountPath: /var/log/openvswitch/
+      name: host-var-log-ovs
+    - mountPath: /var/log/ovn/
+      name: host-var-log-ovs
+    - mountPath: /var/run/openvswitch/
+      name: host-var-run-ovs
+    - mountPath: /var/run/ovn/
+      name: host-var-run-ovs
+    - mountPath: /ovn-cert
+      name: host-ovn-cert
+      readOnly: true
+    - mountPath: /run/ovnkube-config
+      name: ovnkube-config
+      readOnly: true
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-g8jj9
+      readOnly: true
+  - command:
+    - /root/ovnkube.sh
+    - ovnkube-controller-with-node
+    env:
+    - name: OVN_EGRESSSERVICE_ENABLE
+      value: 'true'
+    - name: OVN_DAEMONSET_VERSION
+      value: 1.4.0
+    - name: OVNKUBE_LOGLEVEL
+      value: '4'
+    - name: OVNKUBE_LOGFILE_MAXSIZE
+      value: '100'
+    - name: OVNKUBE_LOGFILE_MAXBACKUPS
+      value: '5'
+    - name: OVNKUBE_LOGFILE_MAXAGE
+      value: '5'
+    - name: OVNKUBE_LIBOVSDB_CLIENT_LOGFILE
+    - name: OVNKUBE_CONFIG_DURATION_ENABLE
+      value: 'true'
+    - name: OVNKUBE_METRICS_SCALE_ENABLE
+    - name: OVN_NET_CIDR
+      valueFrom:
+        configMapKeyRef:
+          key: net_cidr
+          name: ovn-config
+    - name: OVN_SVC_CIDR
+      valueFrom:
+        configMapKeyRef:
+          key: svc_cidr
+          name: ovn-config
+    - name: K8S_APISERVER
+      valueFrom:
+        configMapKeyRef:
+          key: k8s_apiserver
+          name: ovn-config
+    - name: OVN_MTU
+      valueFrom:
+        configMapKeyRef:
+          key: mtu
+          name: ovn-config
+    - name: OVN_ROUTABLE_MTU
+      valueFrom:
+        configMapKeyRef:
+          key: routable_mtu
+          name: ovn-config
+          optional: true
+    - name: K8S_NODE
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: spec.nodeName
+    - name: K8S_NODE_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.hostIP
+    - name: OVN_KUBERNETES_NAMESPACE
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.namespace
+    - name: OVN_GATEWAY_MODE
+      value: local
+    - name: OVN_GATEWAY_OPTS
+    - name: OVN_HYBRID_OVERLAY_ENABLE
+    - name: OVN_ADMIN_NETWORK_POLICY_ENABLE
+      value: 'true'
+    - name: OVN_EGRESSIP_ENABLE
+      value: 'true'
+    - name: OVN_EGRESSIP_HEALTHCHECK_PORT
+      value: '9107'
+    - name: OVN_EGRESSFIREWALL_ENABLE
+      value: 'true'
+    - name: OVN_EGRESSQOS_ENABLE
+      value: 'true'
+    - name: OVN_HYBRID_OVERLAY_NET_CIDR
+    - name: OVN_DISABLE_SNAT_MULTIPLE_GWS
+    - name: OVN_DISABLE_FORWARDING
+    - name: OVN_ENCAP_PORT
+      value: '6081'
+    - name: OVN_DISABLE_PKT_MTU_CHECK
+    - name: OVN_NETFLOW_TARGETS
+    - name: OVN_SFLOW_TARGETS
+    - name: OVN_IPFIX_TARGETS
+    - name: OVN_IPFIX_SAMPLING
+    - name: OVN_IPFIX_CACHE_MAX_FLOWS
+    - name: OVN_IPFIX_CACHE_ACTIVE_TIMEOUT
+    - name: OVN_V4_JOIN_SUBNET
+      value: 100.64.0.0/16
+    - name: OVN_V6_JOIN_SUBNET
+      value: fd98::/64
+    - name: OVN_V4_MASQUERADE_SUBNET
+      value: 169.254.0.0/17
+    - name: OVN_V6_MASQUERADE_SUBNET
+      value: fd69::/112
+    - name: OVN_MULTICAST_ENABLE
+    - name: OVN_UNPRIVILEGED_MODE
+      value: 'no'
+    - name: OVN_EX_GW_NETWORK_INTERFACE
+    - name: OVN_SSL_ENABLE
+      value: 'no'
+    - name: OVN_REMOTE_PROBE_INTERVAL
+      value: '100000'
+    - name: OVN_MONITOR_ALL
+    - name: OVN_OFCTRL_WAIT_BEFORE_CLEAR
+    - name: OVN_ENABLE_LFLOW_CACHE
+      value: 'true'
+    - name: OVN_LFLOW_CACHE_LIMIT
+    - name: OVN_LFLOW_CACHE_LIMIT_KB
+    - name: OVN_MULTI_NETWORK_ENABLE
+      value: 'true'
+    - name: OVN_NETWORK_SEGMENTATION_ENABLE
+      value: 'true'
+    - name: OVN_DISABLE_UDN_ARP_NDP_FLOOD
+    - name: OVN_ROUTE_ADVERTISEMENTS_ENABLE
+      value: 'true'
+    - name: OVN_UPLINK_ENABLE
+      value: 'false'
+    - name: OVN_EVPN_ENABLE
+      value: 'true'
+    - name: OVN_NETWORK_CONNECT_ENABLE
+    - name: OVN_PRE_CONF_UDN_ADDR_ENABLE
+    - name: OVN_DYNAMIC_UDN_ALLOCATION
+      value: 'false'
+    - name: OVN_DYNAMIC_UDN_GRACE_PERIOD
+      value: 120s
+    - name: OVN_ADVERTISED_UDN_ISOLATION_MODE
+      value: strict
+    - name: OVNKUBE_CLUSTER_DEFAULT_NAD
+    - name: OVN_NO_OVERLAY_ENABLE
+      value: 'false'
+    - name: OVNKUBE_NODE_MGMT_PORT_NETDEV
+    - name: OVNKUBE_NODE_MGMT_PORT_DP_RESOURCE_NAME
+    - name: OVN_EMPTY_LB_EVENTS
+    - name: OVN_ACL_LOGGING_RATE_LIMIT
+      value: '20'
+    - name: OVN_HOST_NETWORK_NAMESPACE
+      valueFrom:
+        configMapKeyRef:
+          key: host_network_namespace
+          name: ovn-config
+    - name: OVN_ENABLE_MULTI_EXTERNAL_GATEWAY
+      value: 'true'
+    - name: OVN_ENABLE_OVNKUBE_IDENTITY
+      value: 'true'
+    - name: OVN_ENABLE_SVC_TEMPLATE_SUPPORT
+      value: 'true'
+    - name: OVN_ENABLE_DNSNAMERESOLVER
+      value: 'false'
+    - name: OVN_ALLOW_ICMP_NETPOL
+      value: 'false'
+    - name: OVN_OBSERV_ENABLE
+      value: 'false'
+    - name: OVN_NETWORK_QOS_ENABLE
+      value: 'false'
+    image: localhost/ovn-daemonset-fedora:dev
+    imagePullPolicy: IfNotPresent
+    name: ovnkube-controller
+    readinessProbe:
+      exec:
+        command:
+        - /usr/bin/ovn-kube-util
+        - readiness-probe
+        - -t
+        - ovnkube-node
+      failureThreshold: 3
+      initialDelaySeconds: 30
+      periodSeconds: 60
+      successThreshold: 1
+      timeoutSeconds: 30
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    securityContext:
+      privileged: true
+      runAsUser: 0
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: FallbackToLogsOnError
+    volumeMounts:
+    - mountPath: /host
+      name: host-slash
+      readOnly: true
+    - mountPath: /var/lib/kubelet
+      name: host-kubelet
+      readOnly: true
+    - mountPath: /host-kubernetes
+      name: host-kubeconfig
+      readOnly: true
+    - mountPath: /var/run/dbus/
+      name: host-var-run-dbus
+      readOnly: true
+    - mountPath: /var/log/ovn-kubernetes/
+      name: host-var-log-ovnkube
+    - mountPath: /var/run/ovn-kubernetes
+      name: host-var-run-ovn-kubernetes
+    - mountPath: /opt/cni/bin
+      name: host-opt-cni-bin
+    - mountPath: /etc/cni/net.d
+      name: host-etc-cni-netd
+    - mountPath: /run/cni
+      name: host-run-cni
+    - mountPath: /var/run/netns
+      mountPropagation: HostToContainer
+      name: host-netns
+    - mountPath: /var/run/openvswitch/
+      name: host-var-run-ovs
+    - mountPath: /var/run/ovn/
+      name: host-var-run-ovs
+    - mountPath: /ovn-cert
+      name: host-ovn-cert
+      readOnly: true
+    - mountPath: /run/ovnkube-config
+      name: ovnkube-config
+      readOnly: true
+    - mountPath: /etc/openvswitch/
+      name: host-etc-ovs
+      readOnly: true
+    - mountPath: /etc/ovn/
+      name: host-var-lib-ovs
+      readOnly: true
+    - mountPath: /var/lib/ovn/
+      name: host-var-lib-ovs
+      readOnly: true
+    - mountPath: /run/systemd/private
+      name: run-systemd
+      readOnly: true
+      subPath: private
+    - mountPath: /var/run/k8s.cni.cncf.io/devinfo/dp
+      name: host-devinfo-dp
+      readOnly: true
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-g8jj9
+      readOnly: true
+  - command:
+    - /root/ovnkube.sh
+    - ovn-controller
+    env:
+    - name: OVN_DAEMONSET_VERSION
+      value: 1.4.0
+    - name: OVN_LOGLEVEL_CONTROLLER
+      value: -vconsole:info
+    - name: K8S_APISERVER
+      valueFrom:
+        configMapKeyRef:
+          key: k8s_apiserver
+          name: ovn-config
+    - name: OVN_KUBERNETES_NAMESPACE
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.namespace
+    image: localhost/ovn-daemonset-fedora:dev
+    imagePullPolicy: IfNotPresent
+    name: ovn-controller
+    readinessProbe:
+      exec:
+        command:
+        - /usr/bin/ovn-kube-util
+        - readiness-probe
+        - -t
+        - ovn-controller
+      failureThreshold: 3
+      initialDelaySeconds: 30
+      periodSeconds: 60
+      successThreshold: 1
+      timeoutSeconds: 30
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    securityContext:
+      capabilities:
+        add:
+        - SYS_NICE
+      runAsUser: 0
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: FallbackToLogsOnError
+    volumeMounts:
+    - mountPath: /var/run/dbus/
+      name: host-var-run-dbus
+      readOnly: true
+    - mountPath: /var/log/openvswitch/
+      name: host-var-log-ovs
+    - mountPath: /var/log/ovn/
+      name: host-var-log-ovs
+    - mountPath: /var/run/openvswitch/
+      name: host-var-run-ovs
+    - mountPath: /var/run/ovn/
+      name: host-var-run-ovs
+    - mountPath: /ovn-cert
+      name: host-ovn-cert
+      readOnly: true
+    - mountPath: /run/ovnkube-config
+      name: ovnkube-config
+      readOnly: true
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-g8jj9
+      readOnly: true
+  - command:
+    - /root/ovnkube.sh
+    - ovs-metrics
+    env:
+    - name: OVN_DAEMONSET_VERSION
+      value: 1.4.0
+    - name: K8S_NODE_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.hostIP
+    image: localhost/ovn-daemonset-fedora:dev
+    imagePullPolicy: IfNotPresent
+    name: ovs-metrics-exporter
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    securityContext:
+      capabilities:
+        add:
+        - NET_ADMIN
+      runAsUser: 0
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: FallbackToLogsOnError
+    volumeMounts:
+    - mountPath: /var/run/dbus/
+      name: host-var-run-dbus
+      readOnly: true
+    - mountPath: /var/log/openvswitch/
+      name: host-var-log-ovs
+    - mountPath: /var/run/openvswitch/
+      name: host-var-run-ovs
+      readOnly: true
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-g8jj9
+      readOnly: true
+  dnsPolicy: Default
+  enableServiceLinks: true
+  hostNetwork: true
+  hostPID: true
+  nodeName: ovn-worker
+  nodeSelector:
+    kubernetes.io/os: linux
+  preemptionPolicy: PreemptLowerPriority
+  priority: 2000001000
+  priorityClassName: system-node-critical
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: ovnkube-node
+  serviceAccountName: ovnkube-node
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - operator: Exists
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/disk-pressure
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/memory-pressure
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/pid-pressure
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/unschedulable
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/network-unavailable
+    operator: Exists
+  volumes:
+  - hostPath:
+      path: /var/run/dbus
+      type: ''
+    name: host-var-run-dbus
+  - hostPath:
+      path: /var/lib/kubelet
+      type: ''
+    name: host-kubelet
+  - hostPath:
+      path: /etc/kubernetes/
+      type: ''
+    name: host-kubeconfig
+  - hostPath:
+      path: /var/log/ovn-kubernetes
+      type: ''
+    name: host-var-log-ovnkube
+  - hostPath:
+      path: /var/run/ovn-kubernetes
+      type: ''
+    name: host-var-run-ovn-kubernetes
+  - hostPath:
+      path: /opt/cni/bin
+      type: ''
+    name: host-opt-cni-bin
+  - hostPath:
+      path: /etc/cni/net.d
+      type: ''
+    name: host-etc-cni-netd
+  - hostPath:
+      path: /run/cni
+      type: DirectoryOrCreate
+    name: host-run-cni
+  - hostPath:
+      path: /
+      type: ''
+    name: host-slash
+  - hostPath:
+      path: /var/run/netns
+      type: ''
+    name: host-netns
+  - hostPath:
+      path: /var/log/openvswitch
+      type: ''
+    name: host-var-log-ovs
+  - hostPath:
+      path: /run/openvswitch
+      type: ''
+    name: host-run-ovs
+  - hostPath:
+      path: /var/run/openvswitch
+      type: ''
+    name: host-var-run-ovs
+  - hostPath:
+      path: /etc/ovn
+      type: DirectoryOrCreate
+    name: host-ovn-cert
+  - configMap:
+      defaultMode: 420
+      name: ovnkube-config
+    name: ovnkube-config
+  - hostPath:
+      path: /etc/openvswitch
+      type: ''
+    name: host-etc-ovs
+  - hostPath:
+      path: /var/lib/openvswitch
+      type: ''
+    name: host-var-lib-ovs
+  - hostPath:
+      path: /run/systemd
+      type: ''
+    name: run-systemd
+  - hostPath:
+      path: /var/run/k8s.cni.cncf.io/devinfo/dp
+      type: ''
+    name: host-devinfo-dp
+  - name: kube-api-access-g8jj9
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+status:
+  allocatedResources:
+    cpu: 600m
+    memory: 1800Mi
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:04Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:03Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:11:06Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:11:06Z'
+    observedGeneration: 1
+    status: 'True'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:03Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - allocatedResources:
+      cpu: 100m
+      memory: 300Mi
+    containerID: containerd://fcfb6ce31484d3eb6b9bb524ca89bd87db27ff1a3c7bee3ca51ae99aeb9b7942
+    image: localhost/ovn-daemonset-fedora:dev
+    imageID: docker.io/library/import-2026-12-02@sha256:6c7c0723dafb3b89affc1120bbd79e6e7bab2155f5281f9f40c347e1271a46fb
+    lastState: {}
+    name: nb-ovsdb
+    ready: true
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:10:04Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        uid: 0
+    volumeMounts:
+    - mountPath: /etc/openvswitch/
+      name: host-etc-ovs
+    - mountPath: /etc/ovn/
+      name: host-var-lib-ovs
+    - mountPath: /var/lib/ovn/
+      name: host-var-lib-ovs
+    - mountPath: /var/log/openvswitch/
+      name: host-var-log-ovs
+    - mountPath: /var/log/ovn/
+      name: host-var-log-ovs
+    - mountPath: /ovn-cert
+      name: host-ovn-cert
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /run/ovnkube-config
+      name: ovnkube-config
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/run/ovn/
+      name: host-var-run-ovs
+    - mountPath: /var/run/openvswitch/
+      name: host-var-run-ovs
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-g8jj9
+      readOnly: true
+      recursiveReadOnly: Disabled
+  - allocatedResources:
+      cpu: 100m
+      memory: 300Mi
+    containerID: containerd://bdd6ba0e9707952cf7198835903bf9b0a18dbea897bd7cad3912864df2589a0e
+    image: localhost/ovn-daemonset-fedora:dev
+    imageID: docker.io/library/import-2026-12-02@sha256:6c7c0723dafb3b89affc1120bbd79e6e7bab2155f5281f9f40c347e1271a46fb
+    lastState: {}
+    name: ovn-controller
+    ready: true
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:10:04Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/dbus/
+      name: host-var-run-dbus
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/log/openvswitch/
+      name: host-var-log-ovs
+    - mountPath: /var/log/ovn/
+      name: host-var-log-ovs
+    - mountPath: /var/run/openvswitch/
+      name: host-var-run-ovs
+    - mountPath: /var/run/ovn/
+      name: host-var-run-ovs
+    - mountPath: /ovn-cert
+      name: host-ovn-cert
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /run/ovnkube-config
+      name: ovnkube-config
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-g8jj9
+      readOnly: true
+      recursiveReadOnly: Disabled
+  - allocatedResources:
+      cpu: 100m
+      memory: 300Mi
+    containerID: containerd://ab2e4ba227351a59afe77539ec041e9c2cea637631d46a03ee8efc3e182c404d
+    image: localhost/ovn-daemonset-fedora:dev
+    imageID: docker.io/library/import-2026-12-02@sha256:6c7c0723dafb3b89affc1120bbd79e6e7bab2155f5281f9f40c347e1271a46fb
+    lastState: {}
+    name: ovn-northd
+    ready: true
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:10:04Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/dbus/
+      name: host-var-run-dbus
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/log/openvswitch/
+      name: host-var-log-ovs
+    - mountPath: /var/log/ovn/
+      name: host-var-log-ovs
+    - mountPath: /var/run/openvswitch/
+      name: host-var-run-ovs
+    - mountPath: /var/run/ovn/
+      name: host-var-run-ovs
+    - mountPath: /ovn-cert
+      name: host-ovn-cert
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /run/ovnkube-config
+      name: ovnkube-config
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-g8jj9
+      readOnly: true
+      recursiveReadOnly: Disabled
+  - allocatedResources:
+      cpu: 100m
+      memory: 300Mi
+    containerID: containerd://63b1aa181f1de1c58ab6fe40b652f73a0f67b1a07c40ad75d6fb391e119172d4
+    image: localhost/ovn-daemonset-fedora:dev
+    imageID: docker.io/library/import-2026-12-02@sha256:6c7c0723dafb3b89affc1120bbd79e6e7bab2155f5281f9f40c347e1271a46fb
+    lastState: {}
+    name: ovnkube-controller
+    ready: true
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:10:04Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        uid: 0
+    volumeMounts:
+    - mountPath: /host
+      name: host-slash
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/lib/kubelet
+      name: host-kubelet
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /host-kubernetes
+      name: host-kubeconfig
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/run/dbus/
+      name: host-var-run-dbus
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/log/ovn-kubernetes/
+      name: host-var-log-ovnkube
+    - mountPath: /var/run/ovn-kubernetes
+      name: host-var-run-ovn-kubernetes
+    - mountPath: /opt/cni/bin
+      name: host-opt-cni-bin
+    - mountPath: /etc/cni/net.d
+      name: host-etc-cni-netd
+    - mountPath: /run/cni
+      name: host-run-cni
+    - mountPath: /var/run/netns
+      name: host-netns
+    - mountPath: /var/run/openvswitch/
+      name: host-var-run-ovs
+    - mountPath: /var/run/ovn/
+      name: host-var-run-ovs
+    - mountPath: /ovn-cert
+      name: host-ovn-cert
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /run/ovnkube-config
+      name: ovnkube-config
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /etc/openvswitch/
+      name: host-etc-ovs
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /etc/ovn/
+      name: host-var-lib-ovs
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/lib/ovn/
+      name: host-var-lib-ovs
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /run/systemd/private
+      name: run-systemd
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/run/k8s.cni.cncf.io/devinfo/dp
+      name: host-devinfo-dp
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-g8jj9
+      readOnly: true
+      recursiveReadOnly: Disabled
+  - allocatedResources:
+      cpu: 100m
+      memory: 300Mi
+    containerID: containerd://aed76dfe5fd8a8a766d09ca0a1630be9400783037456784409693955b198e460
+    image: localhost/ovn-daemonset-fedora:dev
+    imageID: docker.io/library/import-2026-12-02@sha256:6c7c0723dafb3b89affc1120bbd79e6e7bab2155f5281f9f40c347e1271a46fb
+    lastState: {}
+    name: ovs-metrics-exporter
+    ready: true
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:10:05Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/dbus/
+      name: host-var-run-dbus
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/log/openvswitch/
+      name: host-var-log-ovs
+    - mountPath: /var/run/openvswitch/
+      name: host-var-run-ovs
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-g8jj9
+      readOnly: true
+      recursiveReadOnly: Disabled
+  - allocatedResources:
+      cpu: 100m
+      memory: 300Mi
+    containerID: containerd://52bc6367c7261438963c57325049dfe959d47c21c5d654e1e64a9aa4db0c5f13
+    image: localhost/ovn-daemonset-fedora:dev
+    imageID: docker.io/library/import-2026-12-02@sha256:6c7c0723dafb3b89affc1120bbd79e6e7bab2155f5281f9f40c347e1271a46fb
+    lastState: {}
+    name: sb-ovsdb
+    ready: true
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:10:04Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        uid: 0
+    volumeMounts:
+    - mountPath: /etc/openvswitch/
+      name: host-etc-ovs
+    - mountPath: /etc/ovn/
+      name: host-var-lib-ovs
+    - mountPath: /var/lib/ovn/
+      name: host-var-lib-ovs
+    - mountPath: /var/log/openvswitch/
+      name: host-var-log-ovs
+    - mountPath: /var/log/ovn/
+      name: host-var-log-ovs
+    - mountPath: /ovn-cert
+      name: host-ovn-cert
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /run/ovnkube-config
+      name: ovnkube-config
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/run/ovn/
+      name: host-var-run-ovs
+    - mountPath: /var/run/openvswitch/
+      name: host-var-run-ovs
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-g8jj9
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.3
+  hostIPs:
+  - ip: 172.18.0.3
+  observedGeneration: 1
+  phase: Running
+  podIP: 172.18.0.3
+  podIPs:
+  - ip: 172.18.0.3
+  qosClass: Burstable
+  resources:
+    requests:
+      cpu: 590m
+      memory: 1800Mi
+  startTime: '2026-12-02T22:10:03Z'

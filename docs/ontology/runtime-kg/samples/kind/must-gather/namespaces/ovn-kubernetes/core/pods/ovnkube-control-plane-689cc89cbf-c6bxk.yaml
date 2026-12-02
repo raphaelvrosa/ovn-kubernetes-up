@@ -1,0 +1,391 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  creationTimestamp: '2026-12-02T22:10:02Z'
+  generateName: ovnkube-control-plane-689cc89cbf-
+  generation: 1
+  labels:
+    component: network
+    kubernetes.io/os: linux
+    name: ovnkube-control-plane
+    pod-template-hash: 689cc89cbf
+    type: infra
+  name: ovnkube-control-plane-689cc89cbf-c6bxk
+  namespace: ovn-kubernetes
+  ownerReferences:
+  - apiVersion: apps/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ReplicaSet
+    name: ovnkube-control-plane-689cc89cbf
+    uid: f39d8acb-34b5-4152-a5fe-eae0583a6ab9
+  resourceVersion: '1518'
+  uid: 00efc2cc-4f98-4fe6-b261-585477d99300
+spec:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchExpressions:
+          - key: node-role.kubernetes.io/control-plane
+            operator: Exists
+          - key: kubernetes.io/os
+            operator: In
+            values:
+            - linux
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector:
+          matchExpressions:
+          - key: name
+            operator: In
+            values:
+            - ovnkube-control-plane
+        topologyKey: kubernetes.io/hostname
+  containers:
+  - command:
+    - /root/ovnkube.sh
+    - ovn-cluster-manager
+    env:
+    - name: OVN_DAEMONSET_VERSION
+      value: 1.4.0
+    - name: OVNKUBE_LOGLEVEL
+      value: '4'
+    - name: OVNKUBE_LOGFILE_MAXSIZE
+      value: '100'
+    - name: OVNKUBE_LOGFILE_MAXBACKUPS
+      value: '5'
+    - name: OVNKUBE_LOGFILE_MAXAGE
+      value: '5'
+    - name: OVNKUBE_CONFIG_DURATION_ENABLE
+      value: 'true'
+    - name: OVN_NET_CIDR
+      valueFrom:
+        configMapKeyRef:
+          key: net_cidr
+          name: ovn-config
+    - name: OVN_SVC_CIDR
+      valueFrom:
+        configMapKeyRef:
+          key: svc_cidr
+          name: ovn-config
+    - name: K8S_APISERVER
+      valueFrom:
+        configMapKeyRef:
+          key: k8s_apiserver
+          name: ovn-config
+    - name: K8S_NODE
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: spec.nodeName
+    - name: K8S_NODE_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.hostIP
+    - name: OVN_KUBERNETES_NAMESPACE
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.namespace
+    - name: OVN_HYBRID_OVERLAY_ENABLE
+    - name: OVN_ADMIN_NETWORK_POLICY_ENABLE
+      value: 'true'
+    - name: OVN_EGRESSIP_ENABLE
+      value: 'true'
+    - name: OVN_EGRESSSERVICE_ENABLE
+      value: 'true'
+    - name: OVN_EGRESSFIREWALL_ENABLE
+      value: 'true'
+    - name: OVN_EGRESSQOS_ENABLE
+      value: 'true'
+    - name: OVN_MULTI_NETWORK_ENABLE
+      value: 'true'
+    - name: OVN_NETWORK_SEGMENTATION_ENABLE
+      value: 'true'
+    - name: OVN_ROUTE_ADVERTISEMENTS_ENABLE
+      value: 'true'
+    - name: OVN_UPLINK_ENABLE
+      value: 'false'
+    - name: OVN_EVPN_ENABLE
+      value: 'true'
+    - name: OVN_NETWORK_CONNECT_ENABLE
+    - name: OVN_PRE_CONF_UDN_ADDR_ENABLE
+    - name: OVN_DYNAMIC_UDN_ALLOCATION
+      value: 'false'
+    - name: OVN_DYNAMIC_UDN_GRACE_PERIOD
+      value: 120s
+    - name: OVN_ADVERTISED_UDN_ISOLATION_MODE
+      value: strict
+    - name: OVNKUBE_CLUSTER_DEFAULT_NAD
+    - name: OVN_NO_OVERLAY_ENABLE
+      value: 'false'
+    - name: OVN_HYBRID_OVERLAY_NET_CIDR
+    - name: OVN_DISABLE_SNAT_MULTIPLE_GWS
+    - name: OVN_EMPTY_LB_EVENTS
+    - name: OVN_V4_JOIN_SUBNET
+      value: 100.64.0.0/16
+    - name: OVN_V6_JOIN_SUBNET
+      value: fd98::/64
+    - name: OVN_SSL_ENABLE
+      value: 'no'
+    - name: OVN_GATEWAY_MODE
+      value: local
+    - name: OVN_MULTICAST_ENABLE
+    - name: OVN_ACL_LOGGING_RATE_LIMIT
+      value: '20'
+    - name: OVN_HOST_NETWORK_NAMESPACE
+      valueFrom:
+        configMapKeyRef:
+          key: host_network_namespace
+          name: ovn-config
+    - name: OVN_ENABLE_MULTI_EXTERNAL_GATEWAY
+      value: 'true'
+    - name: OVN_NETWORK_QOS_ENABLE
+      value: 'false'
+    - name: OVN_V4_TRANSIT_SUBNET
+      value: 100.88.0.0/16
+    - name: OVN_V6_TRANSIT_SUBNET
+      value: fd97::/64
+    - name: OVN_ENABLE_PERSISTENT_IPS
+      value: 'true'
+    - name: OVN_ENABLE_DNSNAMERESOLVER
+      value: 'false'
+    - name: OVN_ALLOW_ICMP_NETPOL
+      value: 'false'
+    image: localhost/ovn-daemonset-fedora:dev
+    imagePullPolicy: IfNotPresent
+    name: ovnkube-cluster-manager
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    securityContext:
+      runAsUser: 0
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: FallbackToLogsOnError
+    volumeMounts:
+    - mountPath: /var/run/dbus/
+      name: host-var-run-dbus
+      readOnly: true
+    - mountPath: /var/log/ovn-kubernetes/
+      name: host-var-log-ovnkube
+    - mountPath: /var/run/openvswitch/
+      name: host-var-run-ovs
+    - mountPath: /var/run/ovn/
+      name: host-var-run-ovs
+    - mountPath: /ovn-cert
+      name: host-ovn-cert
+      readOnly: true
+    - mountPath: /run/ovnkube-config
+      name: ovnkube-config
+      readOnly: true
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-28bv2
+      readOnly: true
+  dnsPolicy: Default
+  enableServiceLinks: true
+  hostNetwork: true
+  nodeName: ovn-control-plane
+  preemptionPolicy: PreemptLowerPriority
+  priority: 2000000000
+  priorityClassName: system-cluster-critical
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: ovnkube-cluster-manager
+  serviceAccountName: ovnkube-cluster-manager
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - operator: Exists
+  volumes:
+  - hostPath:
+      path: /var/run/dbus
+      type: ''
+    name: host-var-run-dbus
+  - hostPath:
+      path: /var/log/openvswitch
+      type: ''
+    name: host-var-log-ovs
+  - hostPath:
+      path: /var/log/ovn-kubernetes
+      type: ''
+    name: host-var-log-ovnkube
+  - hostPath:
+      path: /var/run/openvswitch
+      type: ''
+    name: host-var-run-ovs
+  - hostPath:
+      path: /etc/ovn
+      type: DirectoryOrCreate
+    name: host-ovn-cert
+  - configMap:
+      defaultMode: 420
+      name: ovnkube-config
+    name: ovnkube-config
+  - name: kube-api-access-28bv2
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+status:
+  allocatedResources:
+    cpu: 100m
+    memory: 300Mi
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:02Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:02Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:38Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:38Z'
+    observedGeneration: 1
+    status: 'True'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:02Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - allocatedResources:
+      cpu: 100m
+      memory: 300Mi
+    containerID: containerd://3af719f4e89b0d4d6396513cd41ed69087257c5da0f929995de751fd4e0a009a
+    image: localhost/ovn-daemonset-fedora:dev
+    imageID: docker.io/library/import-2026-12-02@sha256:6c7c0723dafb3b89affc1120bbd79e6e7bab2155f5281f9f40c347e1271a46fb
+    lastState:
+      terminated:
+        containerID: containerd://b1b2b8b40b87d43cbcc0c4e2c6b1651d1aa8aee4b7d761dd3ac30068a6fdf767
+        exitCode: 1
+        finishedAt: '2026-12-02T22:10:26Z'
+        message: '32] MetricServer collection loop running every 30s
+
+          I1202 22:10:15.571124      21 leaderelection.go:258] "Attempting to acquire
+          leader lease..." lock="ovn-kubernetes/ovn-kubernetes-master"
+
+          I1202 22:10:15.571139      21 server.go:289] Metric Server starts to listen
+          on 172.18.0.4:9411
+
+          I1202 22:10:15.601418      21 leaderelection.go:272] "Successfully acquired
+          lease" lock="ovn-kubernetes/ovn-kubernetes-master"
+
+          I1202 22:10:15.601651      21 event.go:383] Event(v1.ObjectReference{Kind:"Lease",
+          Namespace:"ovn-kubernetes", Name:"ovn-kubernetes-master", UID:"804a7e54-cadc-47db-8231-35a5e2429d28",
+          APIVersion:"coordination.k8s.io/v1", ResourceVersion:"1344", FieldPath:""}):
+          type: ''Normal'' reason: ''LeaderElection'' ovn-control-plane became leader
+
+          I1202 22:10:15.601729      21 ovnkube.go:393] Won leader election; in active
+          mode
+
+          I1202 22:10:15.744898      21 ovnkube.go:663] Stopping ovnkube...
+
+          I1202 22:10:15.759536      21 factory.go:765] Stopping watch factory
+
+          I1202 22:10:15.759690      21 ovnkube.go:667] Stopped ovnkube
+
+          E1202 22:10:15.759730      21 ovnkube.go:395] failed to run ovnkube: failed
+          to create new cluster manager: failed to initialize tunnel keys allocator:
+          failed to list existing NADs: the server could not find the requested resource
+          (get network-attachment-definitions.k8s.cni.cncf.io)
+
+          I1202 22:10:15.759805      21 server.go:302] Stopping metrics server at
+          address "172.18.0.4:9411"
+
+          I1202 22:10:15.779700      21 ovnkube.go:402] No longer leader; exiting
+
+          I1202 22:10:15.779785      21 event.go:383] Event(v1.ObjectReference{Kind:"Lease",
+          Namespace:"ovn-kubernetes", Name:"ovn-kubernetes-master", UID:"804a7e54-cadc-47db-8231-35a5e2429d28",
+          APIVersion:"coordination.k8s.io/v1", ResourceVersion:"1348", FieldPath:""}):
+          type: ''Normal'' reason: ''LeaderElection'' ovn-control-plane stopped leading
+
+          info: Waiting for process_ready ovnkube-cluster-manager to come up, waiting
+          5s ...
+
+          info: Waiting for process_ready ovnkube-cluster-manager to come up, waiting
+          5s ...
+
+          error: process_ready ovnkube-cluster-manager did not come up, exiting
+
+          '
+        reason: Error
+        startedAt: '2026-12-02T22:10:15Z'
+    name: ovnkube-cluster-manager
+    ready: true
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    restartCount: 2
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:10:38Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/dbus/
+      name: host-var-run-dbus
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/log/ovn-kubernetes/
+      name: host-var-log-ovnkube
+    - mountPath: /var/run/openvswitch/
+      name: host-var-run-ovs
+    - mountPath: /var/run/ovn/
+      name: host-var-run-ovs
+    - mountPath: /ovn-cert
+      name: host-ovn-cert
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /run/ovnkube-config
+      name: ovnkube-config
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-28bv2
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.4
+  hostIPs:
+  - ip: 172.18.0.4
+  observedGeneration: 1
+  phase: Running
+  podIP: 172.18.0.4
+  podIPs:
+  - ip: 172.18.0.4
+  qosClass: Burstable
+  resources:
+    requests:
+      cpu: 79m
+      memory: 300Mi
+  startTime: '2026-12-02T22:10:02Z'

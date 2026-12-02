@@ -1,0 +1,17 @@
+_uuid               : 2e856b61-b192-407b-9885-13a39c530c28
+chassis_name        : "75c14725-76fd-4d09-a528-95df8e0f8047"
+ip                  : "172.18.0.4"
+options             : {csum="true"}
+type                : geneve
+
+_uuid               : 1efc9f62-a809-4353-a6f4-79d9f9bd6c7d
+chassis_name        : "48318b4f-7fde-4d9d-aadd-a2fc5f1a7251"
+ip                  : "172.18.0.2"
+options             : {csum="true"}
+type                : geneve
+
+_uuid               : 5cb08b42-0d7c-41b6-bfbd-321f4e1d6e34
+chassis_name        : "bcc746c1-2913-4f97-86f8-bbbaab845cca"
+ip                  : "172.18.0.3"
+options             : {csum="true"}
+type                : geneve

@@ -1,0 +1,29 @@
+_uuid               : 8901d719-56f3-4a13-9505-92100e986b82
+encaps              : [56c83ca3-51bc-443f-b342-5a87c316d497]
+external_ids        : {}
+hostname            : ovn-control-plane
+name                : "75c14725-76fd-4d09-a528-95df8e0f8047"
+nb_cfg              : 0
+other_config        : {ct-commit-nat-v2="true", ct-commit-to-zone="true", ct-label-flush="true", ct-next-zone="true", ct-state-save="true", datapath-type=system, fdb-timestamp="true", iface-types="afxdp,afxdp-nonpmd,bareudp,erspan,geneve,gre,gtpu,internal,ip6erspan,ip6gre,patch,srv6,system,tap,vxlan", is-interconn="true", is-remote="false", ls-dpg-column="true", mac-binding-timestamp="true", ovn-bridge-mappings="physnet:breth0", ovn-chassis-mac-mappings="", ovn-cms-options="", ovn-enable-lflow-cache="true", ovn-evpn-local-ip="", ovn-evpn-vxlan-ports="", ovn-limit-lflow-cache="", ovn-memlimit-lflow-cache-kb="", ovn-monitor-all="true", ovn-sample-with-registers="true", ovn-trim-limit-lflow-cache="", ovn-trim-timeout-ms="", ovn-trim-wmark-perc-lflow-cache=""}
+transport_zones     : []
+vtep_logical_switches: []
+
+_uuid               : 4e8b86b9-c3f2-4bd1-98b4-23f481524b68
+encaps              : [593fcd7c-ce21-49c2-9145-956658f3e63c]
+external_ids        : {}
+hostname            : ovn-worker
+name                : "bcc746c1-2913-4f97-86f8-bbbaab845cca"
+nb_cfg              : 0
+other_config        : {is-remote="true"}
+transport_zones     : []
+vtep_logical_switches: []
+
+_uuid               : cbb94497-17b4-45c6-bb5b-8c4f3b2f0840
+encaps              : [8a3054bc-3da6-4ded-858a-bcea14476398]
+external_ids        : {}
+hostname            : ovn-worker2
+name                : "48318b4f-7fde-4d9d-aadd-a2fc5f1a7251"
+nb_cfg              : 0
+other_config        : {is-remote="true"}
+transport_zones     : []
+vtep_logical_switches: []

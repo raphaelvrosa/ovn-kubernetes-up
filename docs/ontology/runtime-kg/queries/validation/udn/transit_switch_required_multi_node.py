@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
-# ABOUT: Validation: multi-node UDNs without a transit switch (disabled: detects node
-# ABOUT: switches by an AWS host-name pattern).
+# ABOUT: Validation: zones of a multi-zone cluster where a Layer3 user defined network has its node
+# ABOUT: switch but no transit switch. Uses Node names, NADs, [:BELONGS_TO_UDN] and switch zones.
 """
 Transit Switch Required for Multi-Node UDN Validation
 ======================================================
-Detects multi-node UDNs without transit switches.
+Detects Layer3 networks that cannot reach other zones from one zone.
 
-Invariant: UDNs with pods on multiple nodes must have a transit switch
+Invariant: in interconnect mode the zone controller of a Layer3 network
+creates, in its zone, the node switch <prefix><node> and the transit switch
+<prefix>transit_switch (zone_ic_handler.go, getTransitSwitchName), where
+<prefix> is the network name with '-' and '/' replaced by '.' followed by '_'
+(GetUserDefinedNetworkPrefix). Pods reach other zones only through the
+transit switch, so a zone that has the node switch but not the transit
+switch cuts its pods off from the rest of the network.
 
-Transit switches enable cross-node pod communication within a UDN:
-- Connect remote tunnel ports from each node
-- Use GENEVE/STT tunnels with join subnet IPs
-- Enable pod-to-pod traffic across physical nodes
+The check applies when the graph holds more than one zone (an interconnect
+cluster). Layer2 networks are not checked: their topology has no
+transit_switch.
 
-Without a transit switch, pods on different nodes cannot communicate
-even though they're in the same UDN.
-
-Common causes of violations:
-- Transit switch creation failed during UDN setup
-- OVN database corruption
-- Race condition in multi-node UDN initialization
-- Manual deletion of transit infrastructure
+Common causes:
+- The network controller in that zone failed during setup
+- The transit switch was deleted
 """
 
 import sys
@@ -33,52 +33,34 @@ from typing import List
 
 
 class TransitSwitchRequiredMultiNodeValidation(InvariantValidation):
-    """Detect multi-node UDNs without transit switches."""
+    """Detect zones where a Layer3 UDN has a node switch but no transit switch."""
 
     def __init__(self, neo4j_session):
         super().__init__(neo4j_session)
         self.name = "transit_switch_required_multi_node"
-        self.description = "Verify multi-node UDNs have transit switches"
+        self.description = "Verify every zone of a multi-zone cluster has the transit switch of each Layer3 UDN"
         self.severity = "CRITICAL"  # No transit switch = no cross-node communication
-        self.threshold = 0  # Any multi-node UDN without transit is critical
-        self.remediation_template = """
-Multi-node UDN missing transit switch:
-1. Check UDN controller logs for transit switch creation errors
-2. Verify OVN logical switches include transit_switch
-3. Check for remote tunnel ports on transit switch
-4. Verify GENEVE tunnel encapsulation is configured
-5. Recreate UDN if transit infrastructure is missing
-"""
+        self.threshold = 0
 
     def get_query_string(self) -> str:
-        """
-        Find multi-node UDNs without transit switches.
-
-        Multi-node detection:
-        - UDN has pods on more than one node
-        OR
-        - UDN has node-specific switches on multiple nodes
-
-        Transit switch naming: {network}_transit_switch
-        """
+        """Find (network, zone) pairs with a node switch and no transit switch."""
         return """
-        MATCH (udn:UserDefinedNetwork)-[:HAS_NAD]->(nad:NetworkAttachmentDefinition)
-
-        // Find UDN with multiple node switches (indicates multi-node deployment)
-        OPTIONAL MATCH (nad)<-[:BELONGS_TO_UDN]-(node_ls:LogicalSwitch)
-        WHERE node_ls.name =~ '.*_ip-.*'
-        WITH udn, nad, count(DISTINCT node_ls) as node_count
-        WHERE node_count > 1
-          AND NOT EXISTS {
-              MATCH (nad)<-[:BELONGS_TO_UDN]-(transit_ls:LogicalSwitch)
-              WHERE transit_ls.name CONTAINS 'transit_switch'
+        MATCH (any:LogicalSwitch)
+        WITH count(DISTINCT any.zone) AS zones
+        WHERE zones > 1
+        MATCH (nad:NetworkAttachmentDefinition {topology: 'layer3'})
+        WITH DISTINCT nad.network_name AS network_name,
+             replace(replace(nad.network_name, '-', '.'), '/', '.') + '_' AS prefix
+        MATCH (node:Node)
+        MATCH (node_ls:LogicalSwitch {name: prefix + node.name})
+        WHERE NOT EXISTS {
+            MATCH (:LogicalSwitch {name: prefix + 'transit_switch', zone: node_ls.zone})
           }
-
-        RETURN udn.namespace AS namespace,
-               udn.name AS name,
-               udn.topology AS topology,
-               nad.network_name AS network_name,
-               node_count AS node_count
+        RETURN network_name,
+               node.name AS node_name,
+               node_ls.zone AS zone,
+               prefix + 'transit_switch' AS expected_transit_switch
+        ORDER BY network_name, zone
         """
 
     def parse_results(self, cypher_results) -> List[ViolationDetail]:
@@ -86,60 +68,26 @@ Multi-node UDN missing transit switch:
         violations = []
 
         for record in cypher_results:
-            namespace = record.get("namespace", "")
-            name = record.get("name", "")
-            topology = record.get("topology", "")
             network_name = record.get("network_name", "")
-            node_count = record.get("node_count", 0)
+            node = record.get("node_name", "")
+            zone = record.get("zone", "")
+            expected = record.get("expected_transit_switch", "")
 
-            expected_transit_switch = f"{network_name.replace('-', '.')}_transit_switch"
+            violations.append(ViolationDetail(
+                issue=f"Layer3 network '{network_name}' has no transit switch in zone '{zone}' - "
+                      f"pods on {node} cannot reach other nodes",
+                resource_type="LogicalSwitch",
+                resource_name=expected,
+                remediation=f"""Zone {zone} has the node switch of {network_name} but not {expected}.
 
-            violation = ViolationDetail(
-                issue=f"Multi-node UDN '{namespace}/{name}' has no transit switch - cross-node pod communication will fail",
-                resource_type="UserDefinedNetwork",
-                resource_name=name,
-                namespace=namespace,
-                remediation=f"""Multi-node UDN '{name}' missing transit switch.
-
-Detected {node_count} nodes with UDN switches - requires transit switch for cross-node communication.
-
-Expected transit switch: {expected_transit_switch}
-
-Transit switch should have:
-  - Remote tunnel ports from each node
-  - GENEVE encapsulation using join subnet
-  - tstor (transit-switch-to-router) ports
-
-Troubleshooting:
-1. Check UDN status:
-   kubectl get udn {name} -n {namespace} -o yaml
-
-2. List all switches for this UDN:
-   ovn-nbctl ls-list | grep {network_name.replace('-', '.')}
-
-3. Check for transit switch:
-   ovn-nbctl show {expected_transit_switch}
-
-4. Verify remote ports exist:
-   ovn-nbctl lsp-list {expected_transit_switch}
-
-5. Check cluster-network-operator logs:
-   kubectl logs -n openshift-network-operator deployment/network-operator | grep transit
-
-6. If missing, delete and recreate UDN:
-   kubectl delete udn {name} -n {namespace}
-   kubectl apply -f <udn-manifest.yaml>
-
-7. Verify pods can communicate across nodes after recreation
+1. List the network's switches in that zone (ovnkube-node pod on node {zone}:
+   kubectl -n ovn-kubernetes get pods -l app=ovnkube-node --field-selector spec.nodeName={zone}):
+   kubectl -n ovn-kubernetes exec <pod> -c nb-ovsdb -- ovn-nbctl ls-list
+2. Look for errors about the network in that pod's controller log:
+   kubectl -n ovn-kubernetes logs <pod> -c ovnkube-controller | grep '{network_name}'
 """,
-                metadata={
-                    "topology": topology,
-                    "network_name": network_name,
-                    "node_count": node_count,
-                    "expected_transit_switch": expected_transit_switch,
-                    "impact": "pods on different nodes cannot communicate"
-                }
-            )
-            violations.append(violation)
+                metadata={"network_name": network_name, "node": node, "zone": zone,
+                          "expected_transit_switch": expected}
+            ))
 
         return violations

@@ -33,6 +33,7 @@ ovnk:neo4jLabel a owl:AnnotationProperty ; rdfs:label "label" ; rdfs:comment "La
 ovnk:neo4jRelationship a owl:AnnotationProperty ; rdfs:label "rel" ; rdfs:comment "Rel." .
 ovnk:ovsdbTable a owl:AnnotationProperty ; rdfs:label "table" ; rdfs:comment "Table." .
 ovnk:NBDBResource a owl:Class ; rdfs:label "NB" ; rdfs:comment "NB row." .
+ovnk:writesOwnerType a owl:DatatypeProperty ; rdfs:label "writes owner type" ; rdfs:comment "Owner type." .
 """
 
 GENERATED = HEAD + """
@@ -43,8 +44,16 @@ ovnk:LogicalSwitch a owl:Class ; rdfs:label "Logical_Switch" ; ovnk:ovsdbTable "
 """
 
 RELATIONS = HEAD + """
-ctrl:a ovnk:dependsOn ctrl:b .
+ctrl:a ovnk:dependsOn ctrl:b ; ovnk:writesOwnerType "EgressIP" .
 """
+
+GO_OWNER_TYPES = '''\
+const (
+	EgressIPOwnerType ownerType = "EgressIP"
+	// NetworkPolicyPortIndexOwnerType is the old version of NetworkPolicyOwnerType, kept for sync only
+	NetworkPolicyPortIndexOwnerType ownerType = "NetworkPolicyPortIndexOwnerType"
+)
+'''
 
 EXTRACTOR = '''\
 CYPHER = """
@@ -64,6 +73,9 @@ def repo(tmp_path):
     (schema / "generated/controllers.ttl").write_text(GENERATED, encoding="utf-8")
     (schema / "handwritten/relations.ttl").write_text(RELATIONS, encoding="utf-8")
     (tmp_path / "docs/page.md").write_text("# page\n", encoding="utf-8")
+    go_file = tmp_path / check_ontology.OWNER_TYPES_FILE
+    go_file.parent.mkdir(parents=True)
+    go_file.write_text(GO_OWNER_TYPES, encoding="utf-8")
     extractors = tmp_path / "extractors"
     extractors.mkdir()
     (extractors / "extract.py").write_text(EXTRACTOR, encoding="utf-8")
@@ -85,6 +97,7 @@ def _static_problems(repo: Path):
     problems += check_ontology.check_paths(repo, graphs)
     problems += check_ontology.check_extractors(
         graphs, check_ontology.extractor_sources(repo, ["extractors"]))
+    problems += check_ontology.check_owner_types(repo, graphs)
     return problems
 
 
@@ -165,6 +178,23 @@ def test_unmodelled_extractor_label_and_relationship(repo):
     assert _static_problems(repo) == [
         "extractor: node label Router (in extract.py) has no class with ovnk:neo4jLabel",
         "extractor: relationship ROUTES_TO (in extract.py) has no property with ovnk:neo4jRelationship"]
+
+
+def test_owner_type_in_the_code_without_a_controller(repo):
+    _append(repo / check_ontology.OWNER_TYPES_FILE, 'const EgressQoSOwnerType ownerType = "EgressQoS"\n')
+    assert _static_problems(repo) == [
+        f"owner-type: EgressQoS ({check_ontology.OWNER_TYPES_FILE}) has no controller with ovnk:writesOwnerType"]
+
+
+def test_owner_type_recorded_but_absent_from_the_code(repo):
+    _append(_schema(repo) / "handwritten/relations.ttl", 'ctrl:b ovnk:writesOwnerType "Gone" .\n')
+    assert _static_problems(repo) == [
+        f"owner-type: ctrl:b ovnk:writesOwnerType 'Gone' is not an owner type in {check_ontology.OWNER_TYPES_FILE}"]
+
+
+def test_missing_owner_types_file_is_reported(repo):
+    (repo / check_ontology.OWNER_TYPES_FILE).unlink()
+    assert _static_problems(repo) == [f"owner-type: {check_ontology.OWNER_TYPES_FILE} not found"]
 
 
 def test_extractor_scan_ignores_python_slices_and_type_hints():

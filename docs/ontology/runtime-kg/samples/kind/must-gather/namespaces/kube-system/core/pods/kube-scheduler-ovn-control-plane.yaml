@@ -1,0 +1,162 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    kubernetes.io/config.hash: 8e51f5f491265903da412c2d8dca9cf8
+    kubernetes.io/config.mirror: 8e51f5f491265903da412c2d8dca9cf8
+    kubernetes.io/config.seen: '2026-12-02T22:04:05.847604833Z'
+    kubernetes.io/config.source: file
+  creationTimestamp: '2026-12-02T22:04:05Z'
+  generation: 1
+  labels:
+    component: kube-scheduler
+    tier: control-plane
+  name: kube-scheduler-ovn-control-plane
+  namespace: kube-system
+  ownerReferences:
+  - apiVersion: v1
+    controller: true
+    kind: Node
+    name: ovn-control-plane
+    uid: 7fb38ce2-194f-415f-8bad-e0e05b809366
+  resourceVersion: '435'
+  uid: 4cae9c5e-7064-44a7-8dc9-ae5f1eab6c4e
+spec:
+  containers:
+  - command:
+    - kube-scheduler
+    - --authentication-kubeconfig=/etc/kubernetes/scheduler.conf
+    - --authorization-kubeconfig=/etc/kubernetes/scheduler.conf
+    - --bind-address=127.0.0.1
+    - --kubeconfig=/etc/kubernetes/scheduler.conf
+    - --leader-elect=true
+    - --v=4
+    image: registry.k8s.io/kube-scheduler:v1.37.0
+    imagePullPolicy: IfNotPresent
+    livenessProbe:
+      failureThreshold: 8
+      httpGet:
+        host: 127.0.0.1
+        path: /livez
+        port: probe-port
+        scheme: HTTPS
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      successThreshold: 1
+      timeoutSeconds: 15
+    name: kube-scheduler
+    ports:
+    - containerPort: 10259
+      hostPort: 10259
+      name: probe-port
+      protocol: TCP
+    readinessProbe:
+      failureThreshold: 3
+      httpGet:
+        host: 127.0.0.1
+        path: /readyz
+        port: probe-port
+        scheme: HTTPS
+      periodSeconds: 1
+      successThreshold: 1
+      timeoutSeconds: 15
+    resources:
+      requests:
+        cpu: 100m
+    startupProbe:
+      failureThreshold: 24
+      httpGet:
+        host: 127.0.0.1
+        path: /livez
+        port: probe-port
+        scheme: HTTPS
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      successThreshold: 1
+      timeoutSeconds: 15
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /etc/kubernetes/scheduler.conf
+      name: kubeconfig
+      readOnly: true
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  hostNetwork: true
+  nodeName: ovn-control-plane
+  preemptionPolicy: PreemptLowerPriority
+  priority: 2000001000
+  priorityClassName: system-node-critical
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    operator: Exists
+  volumes:
+  - hostPath:
+      path: /etc/kubernetes/scheduler.conf
+      type: FileOrCreate
+    name: kubeconfig
+status:
+  allocatedResources:
+    cpu: 100m
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:04:05Z'
+    status: 'True'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:04:05Z'
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:04:20Z'
+    status: 'True'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:04:20Z'
+    status: 'True'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:04:05Z'
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - allocatedResources:
+      cpu: 100m
+    containerID: containerd://d36ea38b3da24c817b5bd7a8e66f1a9abf7969d2a1fc2cccc79063ccf7ca8805
+    image: registry.k8s.io/kube-scheduler-amd64:v1.37.0
+    imageID: docker.io/library/import-2026-08-26@sha256:213e68034d4be2f89076d1d446501434d1bfdff862916392708f095f5fecb6e1
+    lastState: {}
+    name: kube-scheduler
+    ready: true
+    resources:
+      requests:
+        cpu: 100m
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:03:58Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        uid: 0
+  hostIP: 172.18.0.4
+  hostIPs:
+  - ip: 172.18.0.4
+  phase: Running
+  podIP: 172.18.0.4
+  podIPs:
+  - ip: 172.18.0.4
+  qosClass: Burstable
+  resources:
+    requests:
+      cpu: 100m
+  startTime: '2026-12-02T22:04:05Z'

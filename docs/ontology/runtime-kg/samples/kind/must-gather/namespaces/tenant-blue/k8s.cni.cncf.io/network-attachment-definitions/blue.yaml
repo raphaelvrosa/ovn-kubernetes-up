@@ -1,0 +1,29 @@
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  annotations:
+    k8s.ovn.org/network-id: '1'
+    k8s.ovn.org/network-name: tenant-blue_blue
+    k8s.ovn.org/tunnel-keys: 'null'
+    kubectl.kubernetes.io/last-applied-configuration: '{"apiVersion":"k8s.ovn.org/v1","kind":"UserDefinedNetwork","metadata":{"annotations":{},"name":"blue","namespace":"tenant-blue"},"spec":{"layer3":{"role":"Primary","subnets":[{"cidr":"10.20.0.0/16","hostSubnet":24}]},"topology":"Layer3"}}
+
+      '
+  creationTimestamp: '2026-12-02T22:16:11Z'
+  finalizers:
+  - k8s.ovn.org/user-defined-network-protection
+  generation: 1
+  labels:
+    k8s.ovn.org/user-defined-network: ''
+  name: blue
+  namespace: tenant-blue
+  ownerReferences:
+  - apiVersion: k8s.ovn.org/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: UserDefinedNetwork
+    name: blue
+    uid: 2e4a4c69-3b04-42bd-9c0b-5cdf20745359
+  resourceVersion: '2498'
+  uid: e6816dd8-6d84-4764-a3a3-b8d98cf43c35
+spec:
+  config: '{"cniVersion":"1.1.0","joinSubnet":"100.65.0.0/16,fd99::/64","name":"tenant-blue_blue","netAttachDefName":"tenant-blue/blue","role":"primary","subnets":"10.20.0.0/16/24","topology":"layer3","type":"ovn-k8s-cni-overlay"}'

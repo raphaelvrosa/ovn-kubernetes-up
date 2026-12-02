@@ -1,0 +1,32 @@
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  annotations:
+    k8s.ovn.org/network-id: '3'
+    k8s.ovn.org/network-name: cluster_udn_red
+    k8s.ovn.org/route-advertisements: '["red"]'
+    k8s.ovn.org/route-advertisements-intent: '{"red":{"uid":"73541b1a-1648-426c-879d-ff9ffab7fdc5","generation":1,"targetVRF":"red"}}'
+    k8s.ovn.org/tunnel-keys: '[16711686,16715779]'
+    kubectl.kubernetes.io/last-applied-configuration: '{"apiVersion":"k8s.ovn.org/v1","kind":"ClusterUserDefinedNetwork","metadata":{"annotations":{},"labels":{"name":"red"},"name":"red"},"spec":{"namespaceSelector":{"matchLabels":{"network":"red"}},"network":{"evpn":{"macVRF":{"vni":10100},"vtep":"evpn-vtep"},"layer2":{"role":"Primary","subnets":["10.60.0.0/16"]},"topology":"Layer2","transport":"EVPN"}}}
+
+      '
+  creationTimestamp: '2026-12-02T22:16:12Z'
+  finalizers:
+  - k8s.ovn.org/user-defined-network-protection
+  generation: 1
+  labels:
+    k8s.ovn.org/user-defined-network: ''
+    name: red
+  name: red
+  namespace: tenant-red
+  ownerReferences:
+  - apiVersion: k8s.ovn.org/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ClusterUserDefinedNetwork
+    name: red
+    uid: f036c68a-bce6-4026-8bf9-5b313e8c317e
+  resourceVersion: '2580'
+  uid: 735b9354-a9a4-40c5-9637-9359855658ab
+spec:
+  config: '{"cniVersion":"1.1.0","evpn":{"vtep":"evpn-vtep","macVRF":{"vni":10100,"vid":2}},"joinSubnet":"100.65.0.0/16,fd99::/64","name":"cluster_udn_red","netAttachDefName":"tenant-red/red","role":"primary","subnets":"10.60.0.0/16","topology":"layer2","transitSubnet":"100.88.0.0/16","transport":"evpn","type":"ovn-k8s-cni-overlay"}'

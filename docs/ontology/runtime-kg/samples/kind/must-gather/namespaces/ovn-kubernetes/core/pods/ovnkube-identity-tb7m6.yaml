@@ -1,0 +1,205 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  creationTimestamp: '2026-12-02T22:10:02Z'
+  generateName: ovnkube-identity-
+  generation: 1
+  labels:
+    app: ovnkube-identity
+    component: network
+    controller-revision-hash: 5986f8f7f5
+    kubernetes.io/os: linux
+    name: ovnkube-identity
+    pod-template-generation: '1'
+    type: infra
+  name: ovnkube-identity-tb7m6
+  namespace: ovn-kubernetes
+  ownerReferences:
+  - apiVersion: apps/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: DaemonSet
+    name: ovnkube-identity
+    uid: 75d28251-92ce-484a-8e13-c7d7d94de045
+  resourceVersion: '1824'
+  uid: 21a83b49-006e-4a5d-bcc9-335ec89a746d
+spec:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchFields:
+          - key: metadata.name
+            operator: In
+            values:
+            - ovn-control-plane
+  containers:
+  - command:
+    - /root/ovnkube.sh
+    - ovnkube-identity
+    env:
+    - name: OVN_DAEMONSET_VERSION
+      value: 1.4.0
+    - name: K8S_APISERVER
+      valueFrom:
+        configMapKeyRef:
+          key: k8s_apiserver
+          name: ovn-config
+    - name: OVNKUBE_LOGLEVEL
+      value: '4'
+    - name: OVN_HYBRID_OVERLAY_ENABLE
+    image: localhost/ovn-daemonset-fedora:dev
+    imagePullPolicy: IfNotPresent
+    name: ovnkube-identity
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    securityContext:
+      runAsUser: 0
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: FallbackToLogsOnError
+    volumeMounts:
+    - mountPath: /etc/webhook-cert/
+      name: webhook-cert
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vn8hq
+      readOnly: true
+  dnsPolicy: Default
+  enableServiceLinks: true
+  hostNetwork: true
+  nodeName: ovn-control-plane
+  nodeSelector:
+    kubernetes.io/os: linux
+    node-role.kubernetes.io/control-plane: ''
+  preemptionPolicy: PreemptLowerPriority
+  priority: 2000000000
+  priorityClassName: system-cluster-critical
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: ovnkube-identity
+  serviceAccountName: ovnkube-identity
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - operator: Exists
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/disk-pressure
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/memory-pressure
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/pid-pressure
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/unschedulable
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/network-unavailable
+    operator: Exists
+  volumes:
+  - name: webhook-cert
+    secret:
+      defaultMode: 420
+      secretName: ovnkube-webhook-cert
+  - name: kube-api-access-vn8hq
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+status:
+  allocatedResources:
+    cpu: 100m
+    memory: 300Mi
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:03Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:02Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:03Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:03Z'
+    observedGeneration: 1
+    status: 'True'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:02Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - allocatedResources:
+      cpu: 100m
+      memory: 300Mi
+    containerID: containerd://5f03c6db17efdb9e11b078159f79951b57ae2c2730d4b12945345833a7e71209
+    image: localhost/ovn-daemonset-fedora:dev
+    imageID: docker.io/library/import-2026-12-02@sha256:6c7c0723dafb3b89affc1120bbd79e6e7bab2155f5281f9f40c347e1271a46fb
+    lastState: {}
+    name: ovnkube-identity
+    ready: true
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:10:03Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        uid: 0
+    volumeMounts:
+    - mountPath: /etc/webhook-cert/
+      name: webhook-cert
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-vn8hq
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.4
+  hostIPs:
+  - ip: 172.18.0.4
+  observedGeneration: 1
+  phase: Running
+  podIP: 172.18.0.4
+  podIPs:
+  - ip: 172.18.0.4
+  qosClass: Burstable
+  resources:
+    requests:
+      cpu: 79m
+      memory: 300Mi
+  startTime: '2026-12-02T22:10:02Z'

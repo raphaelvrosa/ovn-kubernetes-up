@@ -1,0 +1,25 @@
+apiVersion: frrk8s.metallb.io/v1beta1
+kind: BGPSessionState
+metadata:
+  creationTimestamp: '2026-12-02T22:13:33Z'
+  generateName: ovn-worker2-
+  generation: 1
+  labels:
+    frrk8s.metallb.io/node: ovn-worker2
+    frrk8s.metallb.io/peer: 172.18.0.5
+    frrk8s.metallb.io/vrf: ''
+  name: ovn-worker2-gzpsv
+  namespace: frr-k8s-system
+  ownerReferences:
+  - apiVersion: v1
+    kind: Pod
+    name: frr-k8s-daemon-nlt57
+    uid: 1db88141-890d-400b-999d-0ba7e8cc04c5
+  resourceVersion: '2194'
+  uid: ac51d08b-b9cf-4644-b40c-4e9f644bb362
+spec: {}
+status:
+  bfdStatus: N/A
+  bgpStatus: Established
+  node: ovn-worker2
+  peer: 172.18.0.5

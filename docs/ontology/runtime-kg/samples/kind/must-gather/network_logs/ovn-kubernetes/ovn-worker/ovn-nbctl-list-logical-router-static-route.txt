@@ -1,0 +1,450 @@
+_uuid               : a7f4ecc0-8d77-45b7-8c5d-de071389f5b4
+bfd                 : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+ip_prefix           : "10.40.0.0/24"
+nexthop             : "10.40.0.2"
+options             : {}
+output_port         : []
+policy              : src-ip
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 89c89c20-8443-4264-a0fe-89a206d395d4
+bfd                 : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+ip_prefix           : "10.40.0.0/16"
+nexthop             : "100.65.0.1"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 7b16a8e1-58db-4d61-8e23-97bd366d139e
+bfd                 : []
+external_ids        : {ic-node=ovn-worker2, "k8s.ovn.org/network"=tenant-blue_blue}
+ip_prefix           : "10.20.0.0/24"
+nexthop             : "100.88.0.4"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : cca87982-db09-43a4-9a44-76de649c7338
+bfd                 : []
+external_ids        : {ic-node=ovn-control-plane, "k8s.ovn.org/network"=tenant-blue_blue}
+ip_prefix           : "100.65.0.2/32"
+nexthop             : "100.88.0.2"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 030abac2-5c70-458a-8f1d-bd42124159f1
+bfd                 : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+ip_prefix           : "169.254.0.0/17"
+nexthop             : "169.254.0.4"
+options             : {}
+output_port         : rtoe-GR_cluster_udn_red_ovn-worker
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : b7007d02-880e-416a-98e8-d8a392e2c994
+bfd                 : []
+external_ids        : {}
+ip_prefix           : "10.20.0.0/16"
+nexthop             : "100.65.0.3"
+options             : {}
+output_port         : []
+policy              : src-ip
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 6ef29543-833a-4c94-a6e7-b0928efaf777
+bfd                 : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+ip_prefix           : "100.65.0.3"
+nexthop             : "100.65.0.3"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 147a9b43-7053-4304-96c4-20b86276602e
+bfd                 : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+ip_prefix           : "10.20.0.0/16"
+nexthop             : "100.65.0.1"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 5b18b824-c633-474f-a399-1adb8994e746
+bfd                 : []
+external_ids        : {ic-node=ovn-worker2, "k8s.ovn.org/network"=tenant-blue_blue}
+ip_prefix           : "100.65.0.4/32"
+nexthop             : "100.88.0.4"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : d27ebae4-4d2a-4773-8b1a-dcafcc369d57
+bfd                 : []
+external_ids        : {"k8s.ovn.org/owner-controller"=RouteImport}
+ip_prefix           : "172.18.0.4/32"
+nexthop             : "172.18.0.4"
+options             : {}
+output_port         : rtoe-GR_ovn-worker
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 0912f224-c942-4322-93e0-9586c5427a0c
+bfd                 : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+ip_prefix           : "0.0.0.0/0"
+nexthop             : "172.18.0.1"
+options             : {}
+output_port         : rtoe-GR_cluster_udn_red_ovn-worker
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 253f62c5-106e-43a0-be88-81d85ee40185
+bfd                 : []
+external_ids        : {}
+ip_prefix           : "10.40.0.0/16"
+nexthop             : "100.65.0.3"
+options             : {}
+output_port         : []
+policy              : src-ip
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 64e26ea6-466f-4d56-8a85-4de2bc8220dc
+bfd                 : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+ip_prefix           : "100.65.0.3"
+nexthop             : "100.65.0.3"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 525a5266-7cda-4789-b7ce-5bc038882460
+bfd                 : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+ip_prefix           : "10.60.0.0/16"
+nexthop             : "10.60.0.2"
+options             : {}
+output_port         : []
+policy              : src-ip
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 9d737547-6539-48e5-b8b2-ef6aa48ec95d
+bfd                 : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+ip_prefix           : "10.20.2.0/24"
+nexthop             : "10.20.2.2"
+options             : {}
+output_port         : []
+policy              : src-ip
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 18de5989-f2b5-4d19-9cee-912bd2aa6f91
+bfd                 : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+ip_prefix           : "100.65.0.3"
+nexthop             : "100.88.0.7"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : c6b7d4ea-0b8a-4ff0-9d4c-1059903eb7e9
+bfd                 : []
+external_ids        : {}
+ip_prefix           : "0.0.0.0/0"
+nexthop             : "172.18.0.1"
+options             : {}
+output_port         : rtoe-GR_ovn-worker
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 8e534d4a-b231-485c-aac5-3da902432dea
+bfd                 : []
+external_ids        : {ic-node=ovn-worker2, "k8s.ovn.org/network"=default}
+ip_prefix           : "10.244.0.0/24"
+nexthop             : "100.88.0.4"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : baa5e40a-e51f-4f1b-aa90-1b5313ae0710
+bfd                 : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+ip_prefix           : "169.254.0.0/17"
+nexthop             : "169.254.0.4"
+options             : {}
+output_port         : rtoe-GR_cluster_udn_green_ovn-worker
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 9f6380ab-2461-46f3-9725-a8fbcbd10819
+bfd                 : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+ip_prefix           : "10.60.0.0/16"
+nexthop             : "100.88.0.6"
+options             : {}
+output_port         : rtotr-GR_cluster_udn_red_ovn-worker
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : f5ee202c-c8f0-4dfc-b16c-9e817a3e92ba
+bfd                 : []
+external_ids        : {ic-node=ovn-worker2, "k8s.ovn.org/network"=default}
+ip_prefix           : "100.64.0.4/32"
+nexthop             : "100.88.0.4"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 9c2a486c-9d98-4234-ad87-d2361198f143
+bfd                 : []
+external_ids        : {ic-node=ovn-worker2, "k8s.ovn.org/network"=cluster_udn_green}
+ip_prefix           : "10.40.1.0/24"
+nexthop             : "100.88.0.4"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 5a7457ad-6698-4783-b95f-542c56aa81e6
+bfd                 : []
+external_ids        : {ic-node=ovn-control-plane, "k8s.ovn.org/network"=tenant-blue_blue}
+ip_prefix           : "10.20.1.0/24"
+nexthop             : "100.88.0.2"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 9077368e-63a6-48c7-aa69-7ad86af6b9ab
+bfd                 : []
+external_ids        : {"k8s.ovn.org/owner-controller"=RouteImport}
+ip_prefix           : "172.18.0.4/32"
+nexthop             : "172.18.0.4"
+options             : {}
+output_port         : rtoe-GR_cluster_udn_green_ovn-worker
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : b88cd78e-6566-42ce-837f-722f3e5faa67
+bfd                 : []
+external_ids        : {"k8s.ovn.org/node-masquerade-subnet"=""}
+ip_prefix           : "169.254.0.0/17"
+nexthop             : "169.254.0.4"
+options             : {}
+output_port         : rtoe-GR_ovn-worker
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 5f3ee68e-a723-4b47-80c7-9d881d626723
+bfd                 : []
+external_ids        : {"k8s.ovn.org/owner-controller"=RouteImport}
+ip_prefix           : "172.26.0.0/16"
+nexthop             : "172.18.0.5"
+options             : {}
+output_port         : rtoe-GR_cluster_udn_green_ovn-worker
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 2d2ef7b0-dfad-439f-b750-32fdcf1e60a9
+bfd                 : []
+external_ids        : {}
+ip_prefix           : "100.64.0.3"
+nexthop             : "100.64.0.3"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : d68795d0-2302-48a7-b311-439592e56935
+bfd                 : []
+external_ids        : {"k8s.ovn.org/owner-controller"=RouteImport}
+ip_prefix           : "172.18.0.2/32"
+nexthop             : "172.18.0.2"
+options             : {}
+output_port         : rtoe-GR_cluster_udn_green_ovn-worker
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 811db831-ae87-4f10-8de7-9800a85fb2ac
+bfd                 : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+ip_prefix           : "169.254.0.0/17"
+nexthop             : "169.254.0.4"
+options             : {}
+output_port         : rtoe-GR_tenant.blue_blue_ovn-worker
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : e3d13071-67fb-4922-91c0-ad50beac34a3
+bfd                 : []
+external_ids        : {}
+ip_prefix           : "10.244.0.0/16"
+nexthop             : "100.64.0.1"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : a0ed7613-406d-4618-a5cb-c4a124eac0b6
+bfd                 : []
+external_ids        : {ic-node=ovn-worker2, "k8s.ovn.org/network"=cluster_udn_green}
+ip_prefix           : "100.65.0.4/32"
+nexthop             : "100.88.0.4"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : ee001395-d112-473a-958c-517d376e4d92
+bfd                 : []
+external_ids        : {"k8s.ovn.org/owner-controller"=RouteImport}
+ip_prefix           : "172.18.0.2/32"
+nexthop             : "172.18.0.2"
+options             : {}
+output_port         : rtoe-GR_ovn-worker
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 70593ad6-0804-4140-acca-65ae7c72a10c
+bfd                 : []
+external_ids        : {}
+ip_prefix           : "10.244.2.0/24"
+nexthop             : "10.244.2.2"
+options             : {}
+output_port         : []
+policy              : src-ip
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 1a38d8f7-6091-4491-9f36-0c3fb6e107d7
+bfd                 : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+ip_prefix           : "0.0.0.0/0"
+nexthop             : "172.18.0.1"
+options             : {}
+output_port         : rtoe-GR_tenant.blue_blue_ovn-worker
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 7e3d8498-3268-4561-9fb8-0b30875d7b01
+bfd                 : []
+external_ids        : {"k8s.ovn.org/owner-controller"=RouteImport}
+ip_prefix           : "172.26.0.0/16"
+nexthop             : "172.18.0.5"
+options             : {}
+output_port         : rtoe-GR_ovn-worker
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 89153158-fad6-4da0-89ff-d6c542078c07
+bfd                 : []
+external_ids        : {ic-node=ovn-control-plane, "k8s.ovn.org/network"=cluster_udn_green}
+ip_prefix           : "10.40.2.0/24"
+nexthop             : "100.88.0.2"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 7762631b-8a13-447a-8be5-c6f2dd444aa2
+bfd                 : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+ip_prefix           : "0.0.0.0/0"
+nexthop             : "172.18.0.1"
+options             : {}
+output_port         : rtoe-GR_cluster_udn_green_ovn-worker
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 127fa53c-df85-48d2-a44c-260d355e6b63
+bfd                 : []
+external_ids        : {}
+ip_prefix           : "10.244.0.0/16"
+nexthop             : "100.64.0.3"
+options             : {}
+output_port         : []
+policy              : src-ip
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 4742d49c-4d5c-4722-8c62-07b8d6155fc0
+bfd                 : []
+external_ids        : {ic-node=ovn-control-plane, "k8s.ovn.org/network"=cluster_udn_green}
+ip_prefix           : "100.65.0.2/32"
+nexthop             : "100.88.0.2"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 2fccc57c-cb1f-467f-bdeb-29bc9bd50b25
+bfd                 : []
+external_ids        : {ic-node=ovn-control-plane, "k8s.ovn.org/network"=default}
+ip_prefix           : "100.64.0.2/32"
+nexthop             : "100.88.0.2"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []
+
+_uuid               : 47f4fcdd-f4e4-4931-a04b-ee1afed1042a
+bfd                 : []
+external_ids        : {ic-node=ovn-control-plane, "k8s.ovn.org/network"=default}
+ip_prefix           : "10.244.1.0/24"
+nexthop             : "100.88.0.2"
+options             : {}
+output_port         : []
+policy              : []
+route_table         : ""
+selection_fields    : []

@@ -140,3 +140,39 @@ class TestUDNExtractor:
               UDN_YAML.replace("blue-network", "it's").replace("namespace: blue", "namespace: x"))
         text = "\n".join(UDNExtractor(tmp_path).extract_all())
         assert "name: 'it\\'s'" in text
+
+
+EVPN_CUDN = {
+    "apiVersion": "k8s.ovn.org/v1", "kind": "ClusterUserDefinedNetwork", "metadata": {"name": "red"},
+    "spec": {"namespaceSelector": {}, "network": {
+        "topology": "Layer3", "transport": "EVPN",
+        "layer3": {"role": "Primary", "subnets": [{"cidr": "10.50.0.0/16"}]},
+        "evpn": {"vtep": "evpn-vtep", "ipVRF": {"vni": 200, "routeTarget": "64512:200"},
+                 "macVRF": {"vni": 100}}}},
+}
+
+
+def test_cluster_udn_records_its_evpn_transport(tmp_path):
+    write(tmp_path / "cluster-scoped-resources/k8s.ovn.org/clusteruserdefinednetworks/red.yaml",
+          json.dumps(EVPN_CUDN))
+    text = "\n".join(UDNExtractor(tmp_path).extract_all())
+    assert "transport: 'EVPN'" in text
+    assert "evpn_vtep: 'evpn-vtep'" in text
+    assert "ip_vrf_vni: 200" in text and "ip_vrf_route_target: '64512:200'" in text
+    assert "mac_vrf_vni: 100" in text and "mac_vrf_route_target: ''" in text
+
+
+def test_cluster_udn_without_transport_uses_the_overlay(must_gather):
+    text = "\n".join(UDNExtractor(must_gather).extract_all())
+    cudn = [s for s in text.split(";") if "ClusterUserDefinedNetwork {" in s][0]
+    assert "transport: ''" in cudn and "evpn_vtep: ''" in cudn and "ip_vrf_vni: null" in cudn
+
+
+def test_nad_records_transport_and_evpn_config(tmp_path):
+    doc = json.loads(nad_yaml("red", "red"))
+    doc["spec"]["config"] = json.dumps({"type": "ovn-k8s-cni-overlay", "transport": "evpn",
+                                        "evpn": {"vtep": "evpn-vtep", "ipVRF": {"vni": 200, "vid": 12}}})
+    write(tmp_path / "namespaces/red/k8s.cni.cncf.io/network-attachment-definitions/red.yaml", json.dumps(doc))
+    text = "\n".join(UDNExtractor(tmp_path).extract_all())
+    assert "transport: 'evpn'" in text
+    assert '"vid": 12' in text

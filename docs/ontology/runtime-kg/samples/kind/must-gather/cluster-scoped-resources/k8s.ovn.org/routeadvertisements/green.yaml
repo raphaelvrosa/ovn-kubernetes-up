@@ -1,0 +1,41 @@
+apiVersion: k8s.ovn.org/v1
+kind: RouteAdvertisements
+metadata:
+  annotations:
+    kubectl.kubernetes.io/last-applied-configuration: '{"apiVersion":"k8s.ovn.org/v1","kind":"RouteAdvertisements","metadata":{"annotations":{},"name":"green"},"spec":{"advertisements":["PodNetwork"],"frrConfigurationSelector":{"matchLabels":{"name":"receive-all"}},"networkSelectors":[{"clusterUserDefinedNetworkSelector":{"networkSelector":{"matchLabels":{"advertise":"bgp"}}},"networkSelectionType":"ClusterUserDefinedNetworks"}],"nodeSelector":{}}}
+
+      '
+  creationTimestamp: '2026-12-02T22:16:11Z'
+  generation: 1
+  name: green
+  resourceVersion: '2574'
+  uid: f4be2316-f780-49e0-9646-29d16050be12
+spec:
+  advertisements:
+  - PodNetwork
+  frrConfigurationSelector:
+    matchLabels:
+      name: receive-all
+  networkSelectors:
+  - clusterUserDefinedNetworkSelector:
+      networkSelector:
+        matchLabels:
+          advertise: bgp
+    networkSelectionType: ClusterUserDefinedNetworks
+  nodeSelector: {}
+status:
+  conditions:
+  - lastTransitionTime: '2026-12-02T22:16:12Z'
+    message: ovn-kubernetes cluster-manager validated the resource and requested the
+      necessary configuration changes
+    observedGeneration: 1
+    reason: Accepted
+    status: 'True'
+    type: Accepted
+  - lastTransitionTime: '2026-12-02T22:16:12Z'
+    message: All requested node configurations were applied
+    observedGeneration: 1
+    reason: ConfigurationSucceeded
+    status: 'False'
+    type: Degraded
+  status: Accepted

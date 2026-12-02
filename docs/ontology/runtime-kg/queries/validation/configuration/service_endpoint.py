@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-# ABOUT: Validation: Services without an OVN load balancer (disabled: needs a
-# ABOUT: Service to LoadBalancer relationship the extractors do not emit).
+# ABOUT: Validation: Services with a cluster IP that have no OVN load balancer in some zone.
+# ABOUT: Uses Service.type, Service.clusterIP and (:Service)-[:HAS_LOAD_BALANCER]->(:LoadBalancer).
 """
 Service Endpoint Validation
 ===========================
-Detects Services with selectors that don't match any Pods.
+Detects Services that OVN does not implement in a zone.
 
-Invariant: Service selectors should match at least one running Pod
+Invariant: the services controller of every zone creates load balancers
+(k8s.ovn.org/kind=Service, k8s.ovn.org/owner=<namespace>/<name>) for every
+Service of type ClusterIP, NodePort or LoadBalancer whose cluster IP is set,
+also when it has no endpoints. Headless Services (clusterIP None) and
+ExternalName Services get none (syncServiceForNetwork in
+go-controller/pkg/ovn/controller/services).
 
 Common causes:
-- Service created before Pods
-- Label mismatch between Service and Pods
-- Pods in CrashLoopBackOff/Error state
-- Service misconfiguration
+- The zone's ovnkube-controller failed to sync the Service
+- The zone's controller is not running or is behind
 """
 
 import sys
@@ -25,34 +28,32 @@ from typing import List
 
 
 class ServiceEndpointValidation(InvariantValidation):
-    """Detect Services without matching Pods."""
+    """Detect Services without a load balancer in a zone."""
 
     def __init__(self, neo4j_session):
         super().__init__(neo4j_session)
         self.name = "service_endpoint_validation"
-        self.description = "Find Services with no matching Pod endpoints"
+        self.description = "Find Services with a cluster IP that have no OVN load balancer in a zone"
         self.severity = "WARNING"
         self.threshold = 3
         self.category = "configuration"
 
     def get_query_string(self) -> str:
-        """
-        Find Services that don't have corresponding LoadBalancers in OVN.
-
-        Note: This is a simplified check. In production, we'd parse the
-        Service selector and match against Pod labels.
-        """
+        """Find (Service, zone) pairs without a load balancer."""
         return """
+        MATCH (ls:LogicalSwitch)
+        WITH DISTINCT ls.zone AS zone
         MATCH (svc:Service)
-        WHERE svc.namespace IS NOT NULL
-          AND svc.spec IS NOT NULL
+        WHERE svc.type IN ['ClusterIP', 'NodePort', 'LoadBalancer']
+          AND NOT svc.clusterIP IN ['', 'None']
           AND NOT EXISTS {
-            MATCH (svc)-[:HAS_LOAD_BALANCER]->(:LoadBalancer)
+            MATCH (svc)-[:HAS_LOAD_BALANCER]->(:LoadBalancer {zone: zone})
           }
         RETURN svc.name AS service_name,
                svc.namespace AS namespace,
-               svc.spec AS spec,
-               svc.type AS service_type
+               svc.type AS service_type,
+               zone
+        ORDER BY namespace, service_name, zone
         LIMIT 100
         """
 
@@ -63,54 +64,24 @@ class ServiceEndpointValidation(InvariantValidation):
         for record in cypher_results:
             service_name = record.get("service_name", "")
             namespace = record.get("namespace", "")
-            spec = record.get("spec", {})
-            service_type = record.get("service_type", "ClusterIP")
+            zone = record.get("zone", "")
 
-            # Extract selector from spec
-            selector = {}
-            if isinstance(spec, dict):
-                selector = spec.get("selector", {})
-
-            violation = ViolationDetail(
-                issue=f"Service '{service_name}' in namespace '{namespace}' has no LoadBalancer in OVN",
+            violations.append(ViolationDetail(
+                issue=f"Service '{namespace}/{service_name}' has no OVN load balancer in zone '{zone}'",
                 resource_type="Service",
                 resource_name=service_name,
                 namespace=namespace,
-                remediation=f"""Service '{service_name}' has no corresponding LoadBalancer in OVN NBDB.
+                remediation=f"""Service {namespace}/{service_name} is not implemented in zone {zone}.
 
-Investigation:
-1. Check Service configuration:
-   oc get service {service_name} -n {namespace} -o yaml
-
-2. Check Service endpoints:
-   oc get endpoints {service_name} -n {namespace}
-
-3. Check if any Pods match the selector:
-   oc get pods -n {namespace} -l {','.join([f'{k}={v}' for k, v in selector.items()]) if selector else 'app=<selector>'}
-
-4. Check LoadBalancer in OVN NBDB:
-   oc exec ovnkube-master-xxxxx -- ovn-nbctl find Load_Balancer | grep {namespace}_{service_name}
-
-5. Check ovnkube-master logs for Service sync errors:
-   oc logs -n ovn-kubernetes ovnkube-master-xxxxx | grep "Service.*{namespace}/{service_name}"
-
-Common Causes:
-- Service created but no matching Pods exist yet (expected if deployment pending)
-- Label selector mismatch between Service and Pods
-- Service controller failed to create LoadBalancer
-- ExternalName or Headless service (expected - no LoadBalancer needed)
-
-Resolution:
-- For ClusterIP/NodePort/LoadBalancer services, verify Pods exist with matching labels
-- Check Service controller logs for errors
-- If Service type is ExternalName or Headless (clusterIP: None), this is expected
+1. Check the Service:
+   kubectl get service {service_name} -n {namespace} -o yaml
+2. Look for its load balancers in that zone (ovnkube-node pod on node {zone}:
+   kubectl -n ovn-kubernetes get pods -l app=ovnkube-node --field-selector spec.nodeName={zone}):
+   kubectl -n ovn-kubernetes exec <pod> -c nb-ovsdb -- ovn-nbctl find Load_Balancer 'external_ids:"k8s.ovn.org/owner"="{namespace}/{service_name}"'
+3. Look for sync errors in that pod's controller log:
+   kubectl -n ovn-kubernetes logs <pod> -c ovnkube-controller | grep '{namespace}/{service_name}'
 """,
-                metadata={{
-                    "selector": selector,
-                    "service_type": service_type,
-                    "spec": spec
-                }}
-            )
-            violations.append(violation)
+                metadata={"service_type": record.get("service_type", ""), "zone": zone}
+            ))
 
         return violations

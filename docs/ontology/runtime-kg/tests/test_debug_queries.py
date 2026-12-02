@@ -23,7 +23,7 @@ class TestDebugQueries:
         queries = DebugQueries.list_queries()
 
         assert isinstance(queries, list)
-        assert len(queries) == 8
+        assert len(queries) == 7
 
         # Check all expected queries are present
         expected = [
@@ -33,12 +33,15 @@ class TestDebugQueries:
             'service_endpoint_mapping',
             'network_policy_impact',
             'egress_ip_assignment',
-            'port_group_membership',
-            'router_path_trace'
+            'port_group_membership'
         ]
 
         for query_name in expected:
             assert query_name in queries
+
+        # A namespace pair does not determine a path; pod_connectivity_path covers it.
+        assert 'router_path_trace' not in queries
+        assert not hasattr(DebugQueries, 'router_path_trace')
 
     def test_get_query_description(self):
         """Test getting query descriptions."""
@@ -175,24 +178,7 @@ class TestDebugQueries:
         query = query_dict['query']
         assert 'PortGroup' in query
         assert 'LogicalSwitchPort' in query
-        assert 'CONTAINS' in query
-
-    def test_router_path_trace(self):
-        """Test router_path_trace query generation."""
-        query_dict = DebugQueries.router_path_trace('default', 'kube-system')
-
-        # Check structure
-        assert query_dict['name'] == 'router_path_trace'
-
-        # Check params
-        assert query_dict['params']['src_namespace'] == 'default'
-        assert query_dict['params']['dst_namespace'] == 'kube-system'
-
-        # Check query
-        query = query_dict['query']
-        assert 'LogicalRouter' in query
-        assert 'LogicalRouterPort' in query
-        assert 'path' in query
+        assert 'MEMBER_OF' in query
 
     def test_all_queries_have_required_fields(self):
         """Test that all queries return proper structure."""
@@ -203,8 +189,7 @@ class TestDebugQueries:
             DebugQueries.service_endpoint_mapping('ns', 'svc'),
             DebugQueries.network_policy_impact('ns', 'policy'),
             DebugQueries.egress_ip_assignment('ns'),
-            DebugQueries.port_group_membership('pg'),
-            DebugQueries.router_path_trace('ns1', 'ns2')
+            DebugQueries.port_group_membership('pg')
         ]
 
         for query_dict in queries:
@@ -226,6 +211,22 @@ class TestDebugQueries:
             # Check query contains basic Cypher keywords
             query = query_dict['query']
             assert 'MATCH' in query or 'match' in query
+
+    def test_queries_use_only_relationships_the_graph_has(self):
+        """APPLIED_TO, BACKED_BY and CONTAINS are not written; selectors are JSON text."""
+        for query_name in DebugQueries.list_queries():
+            method = getattr(DebugQueries, query_name)
+            args = ['ns', 'a', 'ns', 'b'] if query_name == 'pod_connectivity_path' else (
+                ['pg'] if query_name == 'port_group_membership' else (
+                    ['ns'] if query_name == 'egress_ip_assignment' else ['ns', 'name']))
+            query = method(*args)['query']
+            for missing in (':APPLIED_TO', ':BACKED_BY', ':CONTAINS]'):
+                assert missing not in query, (query_name, missing)
+            assert 'keys(' not in query, query_name
+
+    def test_unknown_query_description(self):
+        """An unknown name gets the fallback description."""
+        assert DebugQueries.get_query_description('router_path_trace') == 'No description available'
 
     def test_query_naming_convention(self):
         """Test that query names follow snake_case convention."""

@@ -1,0 +1,285 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  creationTimestamp: '2026-12-02T22:10:02Z'
+  generateName: ovs-node-
+  generation: 1
+  labels:
+    app: ovs-node
+    component: network
+    controller-revision-hash: 5676f6bbc9
+    kubernetes.io/os: linux
+    name: ovs-node
+    pod-template-generation: '1'
+    type: infra
+  name: ovs-node-m59ls
+  namespace: ovn-kubernetes
+  ownerReferences:
+  - apiVersion: apps/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: DaemonSet
+    name: ovs-node
+    uid: 304229c8-ef9a-4891-8b58-5dd6b4e3e13a
+  resourceVersion: '1719'
+  uid: 8d5321e7-0430-4b03-8afe-ba173ead4f57
+spec:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchFields:
+          - key: metadata.name
+            operator: In
+            values:
+            - ovn-worker2
+  containers:
+  - command:
+    - /root/ovnkube.sh
+    - ovs-server
+    env:
+    - name: OVN_DAEMONSET_VERSION
+      value: 1.4.0
+    image: localhost/ovn-daemonset-fedora:dev
+    imagePullPolicy: IfNotPresent
+    lifecycle:
+      preStop:
+        exec:
+          command:
+          - /root/ovnkube.sh
+          - cleanup-ovs-server
+    livenessProbe:
+      exec:
+        command:
+        - /usr/share/openvswitch/scripts/ovs-ctl
+        - status
+      failureThreshold: 3
+      initialDelaySeconds: 30
+      periodSeconds: 60
+      successThreshold: 1
+      timeoutSeconds: 30
+    name: ovs-daemons
+    readinessProbe:
+      exec:
+        command:
+        - /usr/bin/ovn-kube-util
+        - readiness-probe
+        - -t
+        - ovs-daemons
+      failureThreshold: 3
+      initialDelaySeconds: 30
+      periodSeconds: 60
+      successThreshold: 1
+      timeoutSeconds: 30
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    securityContext:
+      privileged: true
+      runAsUser: 0
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: FallbackToLogsOnError
+    volumeMounts:
+    - mountPath: /lib/modules
+      name: host-modules
+      readOnly: true
+    - mountPath: /run/openvswitch
+      name: host-run-ovs
+    - mountPath: /var/run/openvswitch
+      name: host-var-run-ovs
+    - mountPath: /sys
+      name: host-sys
+    - mountPath: /etc/openvswitch
+      name: host-config-openvswitch
+    - mountPath: /var/run/dbus/
+      name: host-var-run-dbus
+    - mountPath: /var/log/openvswitch/
+      name: host-var-log-ovs
+    - mountPath: /var/lib/openvswitch/
+      name: host-var-lib-ovs
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-72kkn
+      readOnly: true
+  dnsPolicy: Default
+  enableServiceLinks: true
+  hostNetwork: true
+  hostPID: true
+  nodeName: ovn-worker2
+  nodeSelector:
+    kubernetes.io/os: linux
+  preemptionPolicy: PreemptLowerPriority
+  priority: 2000001000
+  priorityClassName: system-node-critical
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - operator: Exists
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/disk-pressure
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/memory-pressure
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/pid-pressure
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/unschedulable
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/network-unavailable
+    operator: Exists
+  volumes:
+  - hostPath:
+      path: /lib/modules
+      type: ''
+    name: host-modules
+  - hostPath:
+      path: /var/run/dbus
+      type: ''
+    name: host-var-run-dbus
+  - hostPath:
+      path: /var/log/openvswitch
+      type: ''
+    name: host-var-log-ovs
+  - hostPath:
+      path: /run/openvswitch
+      type: ''
+    name: host-run-ovs
+  - hostPath:
+      path: /var/run/openvswitch
+      type: ''
+    name: host-var-run-ovs
+  - hostPath:
+      path: /sys
+      type: ''
+    name: host-sys
+  - hostPath:
+      path: /etc/origin/openvswitch
+      type: ''
+    name: host-config-openvswitch
+  - hostPath:
+      path: /var/lib/openvswitch
+      type: ''
+    name: host-var-lib-ovs
+  - name: kube-api-access-72kkn
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+status:
+  allocatedResources:
+    cpu: 100m
+    memory: 300Mi
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:02Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:02Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:11:03Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:11:03Z'
+    observedGeneration: 1
+    status: 'True'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:02Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - allocatedResources:
+      cpu: 100m
+      memory: 300Mi
+    containerID: containerd://2f430a3b5819863ecdfa7957a893ea1361a18b9399d9212595953e725d0a6926
+    image: localhost/ovn-daemonset-fedora:dev
+    imageID: docker.io/library/import-2026-12-02@sha256:6c7c0723dafb3b89affc1120bbd79e6e7bab2155f5281f9f40c347e1271a46fb
+    lastState: {}
+    name: ovs-daemons
+    ready: true
+    resources:
+      requests:
+        cpu: 100m
+        memory: 300Mi
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:10:03Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        uid: 0
+    volumeMounts:
+    - mountPath: /lib/modules
+      name: host-modules
+      readOnly: true
+      recursiveReadOnly: Disabled
+    - mountPath: /run/openvswitch
+      name: host-run-ovs
+    - mountPath: /var/run/openvswitch
+      name: host-var-run-ovs
+    - mountPath: /sys
+      name: host-sys
+    - mountPath: /etc/openvswitch
+      name: host-config-openvswitch
+    - mountPath: /var/run/dbus/
+      name: host-var-run-dbus
+    - mountPath: /var/log/openvswitch/
+      name: host-var-log-ovs
+    - mountPath: /var/lib/openvswitch/
+      name: host-var-lib-ovs
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-72kkn
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.2
+  hostIPs:
+  - ip: 172.18.0.2
+  observedGeneration: 1
+  phase: Running
+  podIP: 172.18.0.2
+  podIPs:
+  - ip: 172.18.0.2
+  qosClass: Burstable
+  resources:
+    requests:
+      cpu: 79m
+      memory: 300Mi
+  startTime: '2026-12-02T22:10:02Z'

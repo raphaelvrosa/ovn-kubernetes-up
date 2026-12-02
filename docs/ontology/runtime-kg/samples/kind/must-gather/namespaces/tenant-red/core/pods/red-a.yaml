@@ -1,0 +1,146 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    k8s.ovn.org/pod-networks: '{"default":{"ip_addresses":["10.244.2.5/24"],"mac_address":"0a:58:0a:f4:02:05","routes":[{"dest":"10.244.0.0/16","nextHop":"10.244.2.1"},{"dest":"100.64.0.0/16","nextHop":"10.244.2.1"}],"ip_address":"10.244.2.5/24","role":"infrastructure-locked"},"tenant-red/red":{"ip_addresses":["10.60.0.4/16"],"mac_address":"0a:58:0a:3c:00:04","gateway_ips":["10.60.0.1"],"routes":[{"dest":"10.96.0.0/16","nextHop":"10.60.0.1"},{"dest":"100.65.0.0/16","nextHop":"10.60.0.1"}],"ip_address":"10.60.0.4/16","gateway_ip":"10.60.0.1","tunnel_id":2,"role":"primary"}}'
+    k8s.v1.cni.cncf.io/network-status: "[{\n    \"name\": \"ovn-kubernetes\",\n  \
+      \  \"interface\": \"eth0\",\n    \"ips\": [\n        \"10.244.2.5\"\n    ],\n\
+      \    \"mac\": \"0a:58:0a:f4:02:05\",\n    \"dns\": {}\n},{\n    \"name\": \"\
+      ovn-kubernetes\",\n    \"interface\": \"ovn-udn1\",\n    \"ips\": [\n      \
+      \  \"10.60.0.4\"\n    ],\n    \"mac\": \"0a:58:0a:3c:00:04\",\n    \"default\"\
+      : true,\n    \"dns\": {}\n}]"
+    kubectl.kubernetes.io/last-applied-configuration: '{"apiVersion":"v1","kind":"Pod","metadata":{"annotations":{},"name":"red-a","namespace":"tenant-red"},"spec":{"containers":[{"args":["netexec","--http-port=8080"],"image":"registry.k8s.io/e2e-test-images/agnhost:2.53","name":"web"}],"nodeName":"ovn-worker"}}
+
+      '
+  creationTimestamp: '2026-12-02T22:16:12Z'
+  generation: 1
+  name: red-a
+  namespace: tenant-red
+  resourceVersion: '2655'
+  uid: 6e695763-c18b-4265-bfcd-c05fa687ad7d
+spec:
+  containers:
+  - args:
+    - netexec
+    - --http-port=8080
+    image: registry.k8s.io/e2e-test-images/agnhost:2.53
+    imagePullPolicy: IfNotPresent
+    name: web
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-wnkx7
+      readOnly: true
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  nodeName: ovn-worker
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+  volumes:
+  - name: kube-api-access-wnkx7
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+status:
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:16:13Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:16:12Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:16:33Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:16:33Z'
+    observedGeneration: 1
+    status: 'True'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:16:12Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - containerID: containerd://b5778a1902e66ede562c5f08c2017faef913825ad1c2ebf73df9c2745a7b4ece
+    image: registry.k8s.io/e2e-test-images/agnhost:2.53
+    imageID: registry.k8s.io/e2e-test-images/agnhost@sha256:99c6b4bb4a1e1df3f0b3752168c89358794d02258ebebc26bf21c29399011a85
+    lastState: {}
+    name: web
+    ready: true
+    resources: {}
+    restartCount: 0
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:16:33Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        - 1
+        - 2
+        - 3
+        - 4
+        - 6
+        - 10
+        - 11
+        - 20
+        - 26
+        - 27
+        uid: 0
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-wnkx7
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.3
+  hostIPs:
+  - ip: 172.18.0.3
+  observedGeneration: 1
+  phase: Running
+  podIP: 10.244.2.5
+  podIPs:
+  - ip: 10.244.2.5
+  qosClass: BestEffort
+  resources: {}
+  startTime: '2026-12-02T22:16:12Z'

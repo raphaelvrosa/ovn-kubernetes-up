@@ -43,7 +43,8 @@ class ChassisBindingValidation(ConsistencyValidation):
         RETURN pb.uuid AS pb_uuid,
                pb.logical_port AS logical_port,
                pb.chassis AS missing_chassis,
-               pb.datapath AS datapath
+               pb.datapath AS datapath,
+               pb.zone AS zone
         """
 
     def parse_results(self, cypher_results) -> List[ViolationDetail]:
@@ -55,6 +56,7 @@ class ChassisBindingValidation(ConsistencyValidation):
             logical_port = record.get("logical_port", "")
             missing_chassis = record.get("missing_chassis", "")
             datapath = record.get("datapath", "")
+            zone = record.get("zone", "")
 
             violation = ViolationDetail(
                 issue=f"PortBinding for '{logical_port}' references non-existent chassis '{missing_chassis}'",
@@ -63,20 +65,17 @@ class ChassisBindingValidation(ConsistencyValidation):
                 resource_uuid=pb_uuid,
                 remediation=f"""PortBinding references chassis '{missing_chassis}' which doesn't exist.
 
-Investigation:
-1. Check if chassis exists in SBDB:
-   oc exec ovnkube-master-xxxxx -- ovn-sbctl find Chassis name={missing_chassis}
+The chassis column holds a Chassis row UUID of zone {zone}'s SBDB.
 
-2. List all chassis:
-   oc exec ovnkube-master-xxxxx -- ovn-sbctl list Chassis
-
-3. Check if node was deleted:
-   oc get nodes | grep {missing_chassis}
-
-4. If node deleted, this PortBinding is orphaned and should be cleaned up.
-
-5. If node exists but chassis missing, check ovn-controller on node:
-   oc logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovn-controller
+1. Find the ovnkube-node pod of zone {zone}:
+   kubectl -n ovn-kubernetes get pods -l app=ovnkube-node --field-selector spec.nodeName={zone}
+2. Look for the chassis and list the ones that exist:
+   kubectl -n ovn-kubernetes exec <pod> -c nb-ovsdb -- ovn-sbctl list Chassis {missing_chassis}
+   kubectl -n ovn-kubernetes exec <pod> -c nb-ovsdb -- ovn-sbctl --columns=_uuid,name,hostname list Chassis
+3. Check whether the node it belonged to was deleted:
+   kubectl get nodes
+4. On a node that exists, check the ovn-controller log of its ovnkube-node pod:
+   kubectl -n ovn-kubernetes logs <pod> -c ovn-controller
 """,
                 metadata={
                     "missing_chassis": missing_chassis,

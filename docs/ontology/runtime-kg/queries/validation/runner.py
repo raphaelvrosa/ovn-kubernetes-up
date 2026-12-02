@@ -65,8 +65,15 @@ from queries.validation.performance import (
 )
 
 # Infrastructure validations (Week 10)
+from queries.validation.feature import (
+    BGPSessionsValidation,
+    EgressIPRerouteValidation,
+    EVPNVTEPValidation,
+    RouteAdvertisementsValidation
+)
 from queries.validation.infrastructure import (
-    ChassisNodeMappingValidation
+    ChassisNodeMappingValidation,
+    UnattributedOVNRowsValidation
 )
 
 # User Defined Network validations
@@ -169,6 +176,13 @@ class ValidationRunner:
 
             # Infrastructure validations (Week 10)
             ChassisNodeMappingValidation,
+            UnattributedOVNRowsValidation,
+
+            # Feature validations
+            EgressIPRerouteValidation,
+            RouteAdvertisementsValidation,
+            BGPSessionsValidation,
+            EVPNVTEPValidation,
 
             # User Defined Network validations
             UDNMustHaveNADValidation,

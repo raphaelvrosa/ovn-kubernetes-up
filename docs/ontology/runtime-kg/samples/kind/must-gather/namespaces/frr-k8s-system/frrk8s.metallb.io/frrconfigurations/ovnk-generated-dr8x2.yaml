@@ -1,0 +1,53 @@
+apiVersion: frrk8s.metallb.io/v1beta1
+kind: FRRConfiguration
+metadata:
+  annotations:
+    k8s.ovn.org/route-advertisements: red/receive-all/ovn-control-plane
+    k8s.ovn.org/route-advertisements-validated: 'true'
+  creationTimestamp: '2026-12-02T22:16:12Z'
+  generateName: ovnk-generated-
+  generation: 1
+  labels:
+    k8s.ovn.org/route-advertisements: red
+    k8s.ovn.org/route-advertisements-node: ovn-control-plane
+  name: ovnk-generated-dr8x2
+  namespace: frr-k8s-system
+  resourceVersion: '2573'
+  uid: 36251916-9efc-4960-8573-ca8b741fda83
+spec:
+  bgp:
+    routers:
+    - asn: 64512
+      neighbors:
+      - address: 172.18.0.5
+        asn: 64512
+        disableMP: true
+        dualStackAddressFamily: false
+        passwordSecret: {}
+        toAdvertise:
+          allowed:
+            mode: filtered
+            prefixes:
+            - 172.18.0.4/32
+          nextHop: {}
+        toReceive:
+          allowed:
+            mode: filtered
+            prefixes:
+            - prefix: 172.26.0.0/16
+            - ge: 32
+              le: 32
+              prefix: 172.18.0.0/16
+      prefixes:
+      - 172.18.0.4/32
+  nodeSelector:
+    matchLabels:
+      kubernetes.io/hostname: ovn-control-plane
+  raw:
+    priority: 10
+    rawConfig: "router bgp 64512\n address-family ipv4 unicast\n  neighbor 172.18.0.5\
+      \ allowas-in origin\n exit-address-family\n address-family ipv6 unicast\n  neighbor\
+      \ fc00:f853:ccd:e793::5 allowas-in origin\n exit-address-family\n address-family\
+      \ l2vpn evpn\n  neighbor 172.18.0.5 activate\n  neighbor 172.18.0.5 allowas-in\
+      \ origin\n  neighbor fc00:f853:ccd:e793::5 activate\n  neighbor fc00:f853:ccd:e793::5\
+      \ allowas-in origin\n  advertise-all-vni\n exit-address-family\nexit\n!\n"

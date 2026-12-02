@@ -1,0 +1,47 @@
+_uuid               : dc4d9850-c278-491e-a171-df6ed199e445
+load_balancer       : []
+name                : tenant.blue_blue_clusterSwitchLBGroup
+
+_uuid               : 59269330-115d-48ab-b9ee-a1273c5556a7
+load_balancer       : []
+name                : tenant.blue_blue_clusterLBGroup
+
+_uuid               : c7f7c450-db0c-4fb1-a51b-4f4c0ce8c064
+load_balancer       : []
+name                : cluster_udn_red_clusterRouterLBGroup
+
+_uuid               : b7bcc949-8e91-4d05-a79c-eeeabf7245c1
+load_balancer       : []
+name                : cluster_udn_green_clusterRouterLBGroup
+
+_uuid               : 201b6269-c246-41f8-aca2-9458d600fd1e
+load_balancer       : []
+name                : tenant.blue_blue_clusterRouterLBGroup
+
+_uuid               : 4f4f9b9c-c64a-4c7b-b129-4a8bc2052489
+load_balancer       : []
+name                : cluster_udn_green_clusterLBGroup
+
+_uuid               : 0eff9834-6145-4eb7-982d-12eef9e35ddc
+load_balancer       : []
+name                : cluster_udn_red_clusterLBGroup
+
+_uuid               : 7be0c5b4-1f5d-4256-87a2-8819a368554d
+load_balancer       : []
+name                : clusterSwitchLBGroup
+
+_uuid               : e72d5d4d-7d10-4074-993a-58c4f00b5349
+load_balancer       : []
+name                : cluster_udn_green_clusterSwitchLBGroup
+
+_uuid               : e5e29055-dbf8-4924-b093-8710c9784464
+load_balancer       : []
+name                : cluster_udn_red_clusterSwitchLBGroup
+
+_uuid               : 8ca8e615-7653-4c75-b4aa-d5e2de6eb272
+load_balancer       : [2989e42a-9c5e-482a-8aa1-267e7d9240e8, 7057ba63-5163-43da-bef9-5b9575dc97f4, b637b7a2-a48f-4358-8412-e82a92a25fed]
+name                : clusterLBGroup
+
+_uuid               : c3a0c276-7cf8-4f46-b8bf-c1142f1a8659
+load_balancer       : []
+name                : clusterRouterLBGroup

@@ -1,0 +1,50 @@
+apiVersion: k8s.ovn.org/v1
+kind: ClusterUserDefinedNetwork
+metadata:
+  annotations:
+    kubectl.kubernetes.io/last-applied-configuration: '{"apiVersion":"k8s.ovn.org/v1","kind":"ClusterUserDefinedNetwork","metadata":{"annotations":{},"labels":{"name":"red"},"name":"red"},"spec":{"namespaceSelector":{"matchLabels":{"network":"red"}},"network":{"evpn":{"macVRF":{"vni":10100},"vtep":"evpn-vtep"},"layer2":{"role":"Primary","subnets":["10.60.0.0/16"]},"topology":"Layer2","transport":"EVPN"}}}
+
+      '
+  creationTimestamp: '2026-12-02T22:16:12Z'
+  finalizers:
+  - k8s.ovn.org/user-defined-network-protection
+  generation: 1
+  labels:
+    name: red
+  name: red
+  resourceVersion: '2582'
+  uid: f036c68a-bce6-4026-8bf9-5b313e8c317e
+spec:
+  namespaceSelector:
+    matchLabels:
+      network: red
+  network:
+    evpn:
+      macVRF:
+        vni: 10100
+      vtep: evpn-vtep
+    layer2:
+      role: Primary
+      subnets:
+      - 10.60.0.0/16
+    topology: Layer2
+    transport: EVPN
+status:
+  conditions:
+  - lastTransitionTime: '2026-12-02T22:16:13Z'
+    message: Transport has been configured as 'EVPN'.
+    reason: EVPNTransportAccepted
+    status: 'True'
+    type: TransportAccepted
+  - lastTransitionTime: '2026-12-02T22:16:12Z'
+    message: 'NetworkAttachmentDefinition has been created in following namespaces:
+      [tenant-red]'
+    reason: NetworkAttachmentDefinitionCreated
+    status: 'True'
+    type: NetworkCreated
+  - lastTransitionTime: '2026-12-02T22:16:12Z'
+    message: Network allocation succeeded for all synced nodes.
+    reason: NetworkAllocationSucceeded
+    status: 'True'
+    type: NetworkAllocationSucceeded
+  vrfName: red

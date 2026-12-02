@@ -1,0 +1,284 @@
+_uuid               : 9c6d7a10-f40d-4a14-aeb8-621811fa9dc4
+dhcp_relay          : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "0a:58:64:41:00:03"
+name                : rtoj-GR_cluster_udn_green_ovn-worker
+networks            : ["100.65.0.3/16"]
+options             : {gateway_mtu="1400"}
+peer                : []
+status              : {}
+
+_uuid               : 90217c20-c4c6-4c8f-af91-e668b67d5813
+dhcp_relay          : []
+enabled             : []
+external_ids        : {}
+gateway_chassis     : [2957110f-053c-4df2-ba3c-d2cd236bac41]
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "0a:58:0a:f4:02:01"
+name                : rtos-ovn-worker
+networks            : ["10.244.2.1/24"]
+options             : {gateway_mtu="1400"}
+peer                : []
+status              : {hosting-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca"}
+
+_uuid               : c838a250-091d-4bff-b826-c899ed885468
+dhcp_relay          : []
+enabled             : []
+external_ids        : {}
+gateway_chassis     : [fe3f49ad-ce36-474d-8fb9-adc0d28da560]
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "0a:58:0a:3c:00:01"
+name                : trtos-cluster_udn_red_ovn_layer2_switch
+networks            : ["10.60.0.1/16"]
+options             : {gateway_mtu="1400", requested-tnl-key="1"}
+peer                : []
+status              : {hosting-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca"}
+
+_uuid               : d00036b1-f19b-4329-ad13-6d4bad7372b3
+dhcp_relay          : []
+enabled             : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "0a:58:64:40:00:03"
+name                : rtoj-GR_ovn-worker
+networks            : ["100.64.0.3/16"]
+options             : {gateway_mtu="1400"}
+peer                : []
+status              : {}
+
+_uuid               : 96ddd8e1-0172-4aea-ad67-2ebb8c090cb3
+dhcp_relay          : []
+enabled             : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "0a:58:64:40:00:01"
+name                : rtoj-ovn_cluster_router
+networks            : ["100.64.0.1/16"]
+options             : {}
+peer                : []
+status              : {}
+
+_uuid               : a965ad23-a25e-403d-98fa-a130de7e7d4a
+dhcp_relay          : []
+enabled             : []
+external_ids        : {}
+gateway_chassis     : [c90e268e-156e-43cb-ac81-1f928baf04cc]
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "0a:58:0a:14:02:01"
+name                : rtos-tenant.blue_blue_ovn-worker
+networks            : ["10.20.2.1/24"]
+options             : {gateway_mtu="1400"}
+peer                : []
+status              : {hosting-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca"}
+
+_uuid               : 9f1824a7-4402-4353-b0c0-15ad06ab7099
+dhcp_relay          : []
+enabled             : []
+external_ids        : {gateway-physical-ip=yes}
+gateway_chassis     : []
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "6e:d0:ee:45:53:d9"
+name                : rtoe-GR_ovn-worker
+networks            : ["172.18.0.3/16"]
+options             : {}
+peer                : []
+status              : {}
+
+_uuid               : 74f99799-5850-4845-8258-3923c2a1fada
+dhcp_relay          : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "0a:58:64:41:00:01"
+name                : rtoj-tenant.blue_blue_ovn_cluster_router
+networks            : ["100.65.0.1/16"]
+options             : {}
+peer                : []
+status              : {}
+
+_uuid               : 071fbd29-3d66-4a03-ae7a-cc929eae7047
+dhcp_relay          : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "0a:58:64:41:00:01"
+name                : rtoj-cluster_udn_green_ovn_cluster_router
+networks            : ["100.65.0.1/16"]
+options             : {}
+peer                : []
+status              : {}
+
+_uuid               : 76893bb9-6dcf-473b-b5e4-24ee51e2083f
+dhcp_relay          : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+gateway_chassis     : []
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "0a:58:64:41:00:03"
+name                : rtotr-GR_cluster_udn_red_ovn-worker
+networks            : ["100.65.0.3/16", "100.88.0.7/31"]
+options             : {gateway_mtu="1400"}
+peer                : trtor-GR_cluster_udn_red_ovn-worker
+status              : {}
+
+_uuid               : ab5330fa-06bc-418b-a744-d75d7252ae7a
+dhcp_relay          : []
+enabled             : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "0a:58:64:58:00:03"
+name                : rtots-ovn-worker
+networks            : ["100.88.0.3/16"]
+options             : {mcast_flood="true"}
+peer                : []
+status              : {}
+
+_uuid               : 0ee7726a-7822-4c6e-827c-2fbd00aca535
+dhcp_relay          : []
+enabled             : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "0a:58:64:58:00:03"
+name                : cluster_udn_green_rtots-ovn-worker
+networks            : ["100.88.0.3/16"]
+options             : {mcast_flood="true"}
+peer                : []
+status              : {}
+
+_uuid               : 81167c4c-25f6-410e-9483-79b562bafcd9
+dhcp_relay          : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+gateway_chassis     : []
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "0a:58:64:58:00:06"
+name                : trtor-GR_cluster_udn_red_ovn-worker
+networks            : ["100.88.0.6/31"]
+options             : {requested-tnl-key="13"}
+peer                : rtotr-GR_cluster_udn_red_ovn-worker
+status              : {}
+
+_uuid               : 05a177ed-2ef2-4866-b4e7-ebd007939f53
+dhcp_relay          : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "6e:d0:ee:45:53:d9"
+name                : rtoe-GR_cluster_udn_green_ovn-worker
+networks            : ["169.254.0.13/32", "172.18.0.3/16"]
+options             : {}
+peer                : []
+status              : {}
+
+_uuid               : d0d3670d-6334-45ba-80e3-914fe0f68124
+dhcp_relay          : []
+enabled             : []
+external_ids        : {}
+gateway_chassis     : []
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "0a:58:64:58:00:03"
+name                : tenant.blue_blue_rtots-ovn-worker
+networks            : ["100.88.0.3/16"]
+options             : {mcast_flood="true"}
+peer                : []
+status              : {}
+
+_uuid               : a66ae3ce-f0e9-431b-8403-5c80db54963d
+dhcp_relay          : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+gateway_chassis     : []
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "6e:d0:ee:45:53:d9"
+name                : rtoe-GR_cluster_udn_red_ovn-worker
+networks            : ["169.254.0.15/32", "172.18.0.3/16"]
+options             : {}
+peer                : []
+status              : {}
+
+_uuid               : bc1067de-401f-446e-a339-7ce587779db8
+dhcp_relay          : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "0a:58:64:41:00:03"
+name                : rtoj-GR_tenant.blue_blue_ovn-worker
+networks            : ["100.65.0.3/16"]
+options             : {gateway_mtu="1400"}
+peer                : []
+status              : {}
+
+_uuid               : 4b7fc58f-bcc8-4be2-881e-4049bdc7043e
+dhcp_relay          : []
+enabled             : []
+external_ids        : {}
+gateway_chassis     : [8bb8ca10-90b5-47f9-998d-5bd6a13029b8]
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "0a:58:0a:28:00:01"
+name                : rtos-cluster_udn_green_ovn-worker
+networks            : ["10.40.0.1/24"]
+options             : {gateway_mtu="1400"}
+peer                : []
+status              : {hosting-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca"}
+
+_uuid               : f4ac7abf-cc90-455a-865c-47de97250272
+dhcp_relay          : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+gateway_chassis     : []
+ha_chassis_group    : []
+ipv6_prefix         : []
+ipv6_ra_configs     : {}
+mac                 : "6e:d0:ee:45:53:d9"
+name                : rtoe-GR_tenant.blue_blue_ovn-worker
+networks            : ["169.254.0.11/32", "172.18.0.3/16"]
+options             : {}
+peer                : []
+status              : {}

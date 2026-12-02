@@ -1,0 +1,288 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  creationTimestamp: '2026-12-02T22:10:22Z'
+  generateName: kube-multus-ds-
+  generation: 1
+  labels:
+    app: multus
+    controller-revision-hash: 767668d694
+    name: multus
+    pod-template-generation: '1'
+    tier: node
+  name: kube-multus-ds-ztbf5
+  namespace: kube-system
+  ownerReferences:
+  - apiVersion: apps/v1
+    blockOwnerDeletion: true
+    controller: true
+    kind: DaemonSet
+    name: kube-multus-ds
+    uid: df53c419-0290-4e15-b7b6-84dd835cd7f3
+  resourceVersion: '1750'
+  uid: b2c79788-2d0e-43b3-8643-e1e29e4be3c2
+spec:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchFields:
+          - key: metadata.name
+            operator: In
+            values:
+            - ovn-control-plane
+  containers:
+  - args:
+    - --multus-conf-file=auto
+    - --multus-autoconfig-dir=/host/etc/cni/net.d
+    - --cni-conf-dir=/host/etc/cni/net.d
+    command:
+    - /thin_entrypoint
+    image: ghcr.io/k8snetworkplumbingwg/multus-cni:v4.1.3
+    imagePullPolicy: IfNotPresent
+    name: kube-multus
+    resources:
+      limits:
+        cpu: 100m
+        memory: 200Mi
+      requests:
+        cpu: 100m
+        memory: 200Mi
+    securityContext:
+      privileged: true
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: FallbackToLogsOnError
+    volumeMounts:
+    - mountPath: /host/etc/cni/net.d
+      name: cni
+    - mountPath: /host/opt/cni/bin
+      name: cnibin
+    - mountPath: /tmp/multus-conf
+      name: multus-cfg
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-29c28
+      readOnly: true
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  hostNetwork: true
+  initContainers:
+  - args:
+    - --type
+    - thin
+    command:
+    - /install_multus
+    image: ghcr.io/k8snetworkplumbingwg/multus-cni:v4.1.3
+    imagePullPolicy: IfNotPresent
+    name: install-multus-binary
+    resources:
+      requests:
+        cpu: 10m
+        memory: 15Mi
+    securityContext:
+      privileged: true
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: FallbackToLogsOnError
+    volumeMounts:
+    - mountPath: /host/opt/cni/bin
+      mountPropagation: Bidirectional
+      name: cnibin
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-29c28
+      readOnly: true
+  nodeName: ovn-control-plane
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: multus
+  serviceAccountName: multus
+  terminationGracePeriodSeconds: 10
+  tolerations:
+  - effect: NoSchedule
+    operator: Exists
+  - effect: NoExecute
+    operator: Exists
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/disk-pressure
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/memory-pressure
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/pid-pressure
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/unschedulable
+    operator: Exists
+  - effect: NoSchedule
+    key: node.kubernetes.io/network-unavailable
+    operator: Exists
+  volumes:
+  - hostPath:
+      path: /etc/cni/net.d
+      type: ''
+    name: cni
+  - hostPath:
+      path: /opt/cni/bin
+      type: ''
+    name: cnibin
+  - configMap:
+      defaultMode: 420
+      items:
+      - key: cni-conf.json
+        path: 70-multus.conf
+      name: multus-cni-config
+    name: multus-cfg
+  - name: kube-api-access-29c28
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+status:
+  allocatedResources:
+    cpu: 100m
+    memory: 200Mi
+  conditions:
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:22Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodReadyToStartContainers
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:24Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Initialized
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:11:05Z'
+    observedGeneration: 1
+    status: 'True'
+    type: Ready
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:11:05Z'
+    observedGeneration: 1
+    status: 'True'
+    type: ContainersReady
+  - lastProbeTime: null
+    lastTransitionTime: '2026-12-02T22:10:22Z'
+    observedGeneration: 1
+    status: 'True'
+    type: PodScheduled
+  containerStatuses:
+  - allocatedResources:
+      cpu: 100m
+      memory: 200Mi
+    containerID: containerd://1dc1b3ba5d9875e2591bd91f4a75807680c427e084f99c355d58ebaffc7738d6
+    image: ghcr.io/k8snetworkplumbingwg/multus-cni:v4.1.3
+    imageID: docker.io/library/import-2026-12-02@sha256:17b114523d722ae3afea0ae81a6953eb167f09f0a3a4b9ca8ab4e670d2888a98
+    lastState:
+      terminated:
+        containerID: containerd://e46f2173e991efff286c748c84fbecde9e5edd73f3886ac9ea3d3533dd72c90d
+        exitCode: 0
+        finishedAt: '2026-12-02T22:10:41Z'
+        reason: Completed
+        startedAt: '2026-12-02T22:10:40Z'
+    name: kube-multus
+    ready: true
+    resources:
+      limits:
+        cpu: 100m
+        memory: 200Mi
+      requests:
+        cpu: 100m
+        memory: 200Mi
+    restartCount: 3
+    started: true
+    state:
+      running:
+        startedAt: '2026-12-02T22:11:05Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        uid: 0
+    volumeMounts:
+    - mountPath: /host/etc/cni/net.d
+      name: cni
+    - mountPath: /host/opt/cni/bin
+      name: cnibin
+    - mountPath: /tmp/multus-conf
+      name: multus-cfg
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-29c28
+      readOnly: true
+      recursiveReadOnly: Disabled
+  hostIP: 172.18.0.4
+  hostIPs:
+  - ip: 172.18.0.4
+  initContainerStatuses:
+  - allocatedResources:
+      cpu: 10m
+      memory: 15Mi
+    containerID: containerd://1902b9676b938b724eda1ac252cc0184caf99975b67e3babbbfc8b9447809801
+    image: ghcr.io/k8snetworkplumbingwg/multus-cni:v4.1.3
+    imageID: docker.io/library/import-2026-12-02@sha256:17b114523d722ae3afea0ae81a6953eb167f09f0a3a4b9ca8ab4e670d2888a98
+    lastState: {}
+    name: install-multus-binary
+    ready: true
+    resources:
+      requests:
+        cpu: 10m
+        memory: 15Mi
+    restartCount: 0
+    started: false
+    state:
+      terminated:
+        containerID: containerd://1902b9676b938b724eda1ac252cc0184caf99975b67e3babbbfc8b9447809801
+        exitCode: 0
+        finishedAt: '2026-12-02T22:10:23Z'
+        reason: Completed
+        startedAt: '2026-12-02T22:10:22Z'
+    user:
+      linux:
+        gid: 0
+        supplementalGroups:
+        - 0
+        uid: 0
+    volumeMounts:
+    - mountPath: /host/opt/cni/bin
+      name: cnibin
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-29c28
+      readOnly: true
+      recursiveReadOnly: Disabled
+  observedGeneration: 1
+  phase: Running
+  podIP: 172.18.0.4
+  podIPs:
+  - ip: 172.18.0.4
+  qosClass: Burstable
+  resources:
+    limits:
+      cpu: 100m
+      memory: 200Mi
+    requests:
+      cpu: 79m
+      memory: 200Mi
+  startTime: '2026-12-02T22:10:22Z'

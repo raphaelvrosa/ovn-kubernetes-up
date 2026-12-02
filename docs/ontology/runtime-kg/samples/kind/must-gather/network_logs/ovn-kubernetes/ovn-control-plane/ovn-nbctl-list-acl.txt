@@ -1,0 +1,475 @@
+_uuid               : febeb040-9858-4c4d-908c-a6fd2cdb45d7
+action              : allow
+direction           : to-lport
+external_ids        : {direction=Ingress, "k8s.ovn.org/id"="default-network-controller:UDNIsolation:AllowHostARPPrimaryUDN:Ingress", "k8s.ovn.org/name"=AllowHostARPPrimaryUDN, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=UDNIsolation}
+label               : 0
+log                 : false
+match               : "outport == @a8747502060113802905 && (( arp && arp.spa == 10.244.1.2 ))"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 0
+
+_uuid               : 794e7982-f068-47a9-827d-ac5cffa270df
+action              : allow-related
+direction           : to-lport
+external_ids        : {ip="10.244.1.2", "k8s.ovn.org/id"="default-network-controller:NetpolNode:ovn-control-plane:10.244.1.2", "k8s.ovn.org/name"=ovn-control-plane, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=NetpolNode}
+label               : 0
+log                 : false
+match               : "ip4.src==10.244.1.2"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : 05002b72-bb82-4273-9bf6-43abb5d76af2
+action              : pass
+direction           : from-lport
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:AdvertisedNetwork:default:0", "k8s.ovn.org/name"=default, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=AdvertisedNetwork, network="0"}
+label               : 0
+log                 : false
+match               : "((ip4.src == 10.244.0.0/16) && (ip4.dst == 10.244.0.0/16))"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {apply-after-lb="true"}
+priority            : 1100
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 0
+
+_uuid               : e69a21e2-d818-4200-ace4-52d861b4f1ff
+action              : allow-related
+direction           : to-lport
+external_ids        : {direction=Ingress, "k8s.ovn.org/id"="cluster_udn_red-network-controller:NetpolDefault:allow-hairpinning:Ingress", "k8s.ovn.org/name"=allow-hairpinning, "k8s.ovn.org/owner-controller"=cluster_udn_red-network-controller, "k8s.ovn.org/owner-type"=NetpolDefault}
+label               : 0
+log                 : false
+match               : "ip4.src == 169.254.0.5"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : 596f3433-5fe4-47f2-8ee2-a6c06449e7a3
+action              : allow
+direction           : from-lport
+external_ids        : {direction=Egress, "k8s.ovn.org/id"="default-network-controller:NetpolNamespace:demo:Egress:arpAllow", "k8s.ovn.org/name"=demo, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=NetpolNamespace, type=arpAllow}
+label               : 0
+log                 : false
+match               : "inport == @a3145404650104062749 && (arp || nd)"
+meter               : acl-logging
+name                : "NP:demo:Egress"
+network_function_group: []
+options             : {apply-after-lb="true"}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : e638b8c3-54dc-4348-bcd5-68b368d635b1
+action              : pass
+direction           : from-lport
+external_ids        : {"k8s.ovn.org/id"="cluster_udn_red-network-controller:AdvertisedNetwork:cluster_udn_red:3", "k8s.ovn.org/name"=cluster_udn_red, "k8s.ovn.org/owner-controller"=cluster_udn_red-network-controller, "k8s.ovn.org/owner-type"=AdvertisedNetwork, network="3"}
+label               : 0
+log                 : false
+match               : "((ip4.src == 10.60.0.0/16) && (ip4.dst == 10.60.0.0/16))"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {apply-after-lb="true"}
+priority            : 1100
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 0
+
+_uuid               : 4df4f124-f2a9-4e97-a3b1-5cc6d57c38df
+action              : drop
+direction           : from-lport
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:AdvertisedNetwork:advertised-network-subnets:", "k8s.ovn.org/name"=advertised-network-subnets, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=AdvertisedNetwork, network=""}
+label               : 0
+log                 : false
+match               : "(ip4.src == $a10109792604843350142 && ip4.dst == $a10109792604843350142)"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {apply-after-lb="true"}
+priority            : 1050
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 0
+
+_uuid               : e313ba64-f00d-41dc-8fdc-2b811549f176
+action              : allow-related
+direction           : from-lport
+external_ids        : {direction=Egress, "k8s.ovn.org/id"="default-network-controller:NetpolDefault:allow-hairpinning:Egress", "k8s.ovn.org/name"=allow-hairpinning, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=NetpolDefault}
+label               : 0
+log                 : false
+match               : "ip4.src == 169.254.0.5"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {apply-after-lb="true"}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : 4e088af4-dae9-4459-9939-19b48945b1e1
+action              : drop
+direction           : to-lport
+external_ids        : {direction=Ingress, "k8s.ovn.org/id"="cluster_udn_red-network-controller:UDNIsolation:DenyOnMACVRF-GatewayARP:Ingress", "k8s.ovn.org/name"=DenyOnMACVRF-GatewayARP, "k8s.ovn.org/owner-controller"=cluster_udn_red-network-controller, "k8s.ovn.org/owner-type"=UDNIsolation}
+label               : 0
+log                 : false
+match               : "outport==\"macvrf-cluster_udn_red_ovn_layer2_switch\" && eth.dst==0a:58:0a:3c:00:01 && arp && arp.op==1 && arp.tpa==10.60.0.1"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {}
+priority            : 1000
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : 62f3ae04-8b85-4fc4-984c-c84a4c9cdcb1
+action              : allow
+direction           : to-lport
+external_ids        : {direction=Ingress, "k8s.ovn.org/id"="default-network-controller:NetpolNamespace:demo:Ingress:arpAllow", "k8s.ovn.org/name"=demo, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=NetpolNamespace, type=arpAllow}
+label               : 0
+log                 : false
+match               : "outport == @a9578480312565175245 && (arp || nd)"
+meter               : acl-logging
+name                : "NP:demo:Ingress"
+network_function_group: []
+options             : {}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : 718471e4-6783-4e95-ab0d-5843a14f8a0f
+action              : drop
+direction           : to-lport
+external_ids        : {direction=Ingress, "k8s.ovn.org/id"="default-network-controller:NetpolNamespace:demo:Ingress:defaultDeny", "k8s.ovn.org/name"=demo, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=NetpolNamespace, type=defaultDeny}
+label               : 0
+log                 : false
+match               : "outport == @a9578480312565175245"
+meter               : acl-logging
+name                : "NP:demo:Ingress"
+network_function_group: []
+options             : {}
+priority            : 1000
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : f1822c64-ef73-4099-882c-23d482ff1b79
+action              : allow-related
+direction           : to-lport
+external_ids        : {ip="10.20.1.2", "k8s.ovn.org/id"="tenant-blue_blue-network-controller:NetpolNode:tenant.blue_blue_ovn-control-plane:10.20.1.2", "k8s.ovn.org/name"=tenant.blue_blue_ovn-control-plane, "k8s.ovn.org/owner-controller"=tenant-blue_blue-network-controller, "k8s.ovn.org/owner-type"=NetpolNode}
+label               : 0
+log                 : false
+match               : "ip4.src==10.20.1.2"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : 3bb4e845-72b1-47f9-85bf-2bf295f43550
+action              : allow
+direction           : from-lport
+external_ids        : {direction=Egress, "k8s.ovn.org/id"="default-network-controller:UDNIsolation:AllowHostARPPrimaryUDN:Egress", "k8s.ovn.org/name"=AllowHostARPPrimaryUDN, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=UDNIsolation}
+label               : 0
+log                 : false
+match               : "inport == @a8747502060113802905 && (( arp && arp.tpa == 10.244.1.2 ))"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 0
+
+_uuid               : e822b1a5-f8f4-4705-a0f7-2bcb1565ae8f
+action              : allow-related
+direction           : from-lport
+external_ids        : {direction=Egress, "k8s.ovn.org/id"="cluster_udn_green-network-controller:NetpolDefault:allow-hairpinning:Egress", "k8s.ovn.org/name"=allow-hairpinning, "k8s.ovn.org/owner-controller"=cluster_udn_green-network-controller, "k8s.ovn.org/owner-type"=NetpolDefault}
+label               : 0
+log                 : false
+match               : "ip4.src == 169.254.0.5"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {apply-after-lb="true"}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : 18654566-d6a9-45f2-a8fa-d6f298fb8553
+action              : allow-related
+direction           : to-lport
+external_ids        : {ip="10.60.0.2", "k8s.ovn.org/id"="cluster_udn_red-network-controller:NetpolNode:cluster_udn_red_ovn_layer2_switch:10.60.0.2", "k8s.ovn.org/name"=cluster_udn_red_ovn_layer2_switch, "k8s.ovn.org/owner-controller"=cluster_udn_red-network-controller, "k8s.ovn.org/owner-type"=NetpolNode}
+label               : 0
+log                 : false
+match               : "ip4.src==10.60.0.2"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : 57667cc6-32ae-4e58-862e-6ca5781276ec
+action              : allow-related
+direction           : to-lport
+external_ids        : {direction=Ingress, "k8s.ovn.org/id"="cluster_udn_green-network-controller:NetpolDefault:allow-hairpinning:Ingress", "k8s.ovn.org/name"=allow-hairpinning, "k8s.ovn.org/owner-controller"=cluster_udn_green-network-controller, "k8s.ovn.org/owner-type"=NetpolDefault}
+label               : 0
+log                 : false
+match               : "ip4.src == 169.254.0.5"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : 40256437-ef9a-4c0f-89ec-6bd053a42c2f
+action              : allow-related
+direction           : to-lport
+external_ids        : {direction=Ingress, "k8s.ovn.org/id"="tenant-blue_blue-network-controller:NetpolDefault:allow-hairpinning:Ingress", "k8s.ovn.org/name"=allow-hairpinning, "k8s.ovn.org/owner-controller"=tenant-blue_blue-network-controller, "k8s.ovn.org/owner-type"=NetpolDefault}
+label               : 0
+log                 : false
+match               : "ip4.src == 169.254.0.5"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : f8faa9f7-cd5b-4f1d-9dd6-8041ba15615f
+action              : allow-related
+direction           : to-lport
+external_ids        : {direction=Ingress, gress-index="0", ip-block-index="-1", "k8s.ovn.org/id"="default-network-controller:NetworkPolicy:demo:allow-web:Ingress:0:tcp:-1", "k8s.ovn.org/name"="demo:allow-web", "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=NetworkPolicy, port-policy-protocol=tcp}
+label               : 0
+log                 : false
+match               : "ip4 && tcp && tcp.dst==8080 && outport == @a545722896612785607"
+meter               : acl-logging
+name                : "NP:demo:allow-web:Ingress:0"
+network_function_group: []
+options             : {}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : 71070088-0f2a-4ddb-89d2-677c5b5f0ce8
+action              : allow-related
+direction           : from-lport
+external_ids        : {direction=Egress, "k8s.ovn.org/id"="cluster_udn_red-network-controller:NetpolDefault:allow-hairpinning:Egress", "k8s.ovn.org/name"=allow-hairpinning, "k8s.ovn.org/owner-controller"=cluster_udn_red-network-controller, "k8s.ovn.org/owner-type"=NetpolDefault}
+label               : 0
+log                 : false
+match               : "ip4.src == 169.254.0.5"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {apply-after-lb="true"}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : b2d61e48-0ed8-4b0e-8661-e935ab556457
+action              : drop
+direction           : from-lport
+external_ids        : {direction=Egress, "k8s.ovn.org/id"="default-network-controller:NetpolNamespace:demo:Egress:defaultDeny", "k8s.ovn.org/name"=demo, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=NetpolNamespace, type=defaultDeny}
+label               : 0
+log                 : false
+match               : "inport == @a3145404650104062749"
+meter               : acl-logging
+name                : "NP:demo:Egress"
+network_function_group: []
+options             : {apply-after-lb="true"}
+priority            : 1000
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : ae29e169-1c69-4c60-8571-5ae37da7fce4
+action              : allow-related
+direction           : to-lport
+external_ids        : {direction=Ingress, "k8s.ovn.org/id"="default-network-controller:UDNIsolation:AllowHostPrimaryUDN:Ingress", "k8s.ovn.org/name"=AllowHostPrimaryUDN, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=UDNIsolation}
+label               : 0
+log                 : false
+match               : "outport == @a8747502060113802905 && (ip4.src==10.244.1.2)"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 0
+
+_uuid               : 6215486a-59a3-4704-9598-f2164d9030b4
+action              : drop
+direction           : to-lport
+external_ids        : {direction=Ingress, "k8s.ovn.org/id"="default-network-controller:UDNIsolation:DenyPrimaryUDN:Ingress", "k8s.ovn.org/name"=DenyPrimaryUDN, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=UDNIsolation}
+label               : 0
+log                 : false
+match               : "outport == @a8747502060113802905"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {}
+priority            : 1000
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 0
+
+_uuid               : 7a9909ea-5556-4a29-a6b4-621188115614
+action              : drop
+direction           : to-lport
+external_ids        : {"k8s.ovn.org/id"="default-network-controller:EgressFirewall:demo:0", "k8s.ovn.org/name"=demo, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressFirewall, rule-index="0"}
+label               : 0
+log                 : false
+match               : "(ip4.dst == 203.0.113.0/24) && inport == @a2274421293716613418"
+meter               : acl-logging
+name                : "EF:demo:0"
+network_function_group: []
+options             : {}
+priority            : 10000
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : 7aa1117b-e499-45d6-9a75-9ad9e391a65f
+action              : allow-related
+direction           : to-lport
+external_ids        : {direction=Ingress, "k8s.ovn.org/id"="default-network-controller:NetpolDefault:allow-hairpinning:Ingress", "k8s.ovn.org/name"=allow-hairpinning, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=NetpolDefault}
+label               : 0
+log                 : false
+match               : "ip4.src == 169.254.0.5"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : 6b2c117b-bd74-4ecc-99a6-653b90e0098e
+action              : allow-related
+direction           : from-lport
+external_ids        : {direction=Egress, "k8s.ovn.org/id"="tenant-blue_blue-network-controller:NetpolDefault:allow-hairpinning:Egress", "k8s.ovn.org/name"=allow-hairpinning, "k8s.ovn.org/owner-controller"=tenant-blue_blue-network-controller, "k8s.ovn.org/owner-type"=NetpolDefault}
+label               : 0
+log                 : false
+match               : "ip4.src == 169.254.0.5"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {apply-after-lb="true"}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : 5da4dc0c-8860-4129-9099-8846743feca4
+action              : drop
+direction           : from-lport
+external_ids        : {direction=Egress, "k8s.ovn.org/id"="default-network-controller:UDNIsolation:DenyPrimaryUDN:Egress", "k8s.ovn.org/name"=DenyPrimaryUDN, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=UDNIsolation}
+label               : 0
+log                 : false
+match               : "inport == @a8747502060113802905"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {}
+priority            : 1000
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 0
+
+_uuid               : 4a9e54dc-1428-4636-96dd-5c791900464e
+action              : allow-related
+direction           : to-lport
+external_ids        : {ip="10.40.2.2", "k8s.ovn.org/id"="cluster_udn_green-network-controller:NetpolNode:cluster_udn_green_ovn-control-plane:10.40.2.2", "k8s.ovn.org/name"=cluster_udn_green_ovn-control-plane, "k8s.ovn.org/owner-controller"=cluster_udn_green-network-controller, "k8s.ovn.org/owner-type"=NetpolNode}
+label               : 0
+log                 : false
+match               : "ip4.src==10.40.2.2"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {}
+priority            : 1001
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 2
+
+_uuid               : d1a770de-1172-4dd8-a66f-d7ac169ef71c
+action              : pass
+direction           : from-lport
+external_ids        : {"k8s.ovn.org/id"="cluster_udn_green-network-controller:AdvertisedNetwork:cluster_udn_green:2", "k8s.ovn.org/name"=cluster_udn_green, "k8s.ovn.org/owner-controller"=cluster_udn_green-network-controller, "k8s.ovn.org/owner-type"=AdvertisedNetwork, network="2"}
+label               : 0
+log                 : false
+match               : "((ip4.src == 10.40.0.0/16) && (ip4.dst == 10.40.0.0/16))"
+meter               : acl-logging
+name                : []
+network_function_group: []
+options             : {apply-after-lb="true"}
+priority            : 1100
+sample_est          : []
+sample_new          : []
+severity            : []
+tier                : 0

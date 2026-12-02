@@ -36,10 +36,10 @@ class NBDBSBDBSyncValidation(ConsistencyValidation):
         self.threshold = 0
         self.remediation_template = """
 NBDB-SBDB sync issue detected:
-1. Check ovn-controller logs on the node
-2. Verify OVN southbound connectivity from node
-3. Check ovn-northd status
-4. Look for network partitions
+1. Check the ovn-northd log of the zone's ovnkube-node pod:
+   kubectl -n ovn-kubernetes logs <pod> -c ovn-northd
+2. Compare the zone's Northbound port with its Southbound binding:
+   kubectl -n ovn-kubernetes exec <pod> -c nb-ovsdb -- ovn-sbctl find Port_Binding logical_port=<lsp name>
 """
 
     def get_query_string(self) -> str:
@@ -56,7 +56,8 @@ NBDB-SBDB sync issue detected:
         RETURN lsp.uuid AS lsp_uuid,
                lsp.name AS lsp_name,
                lsp.addresses AS lsp_addresses,
-               lsp.options AS lsp_options
+               lsp.options AS lsp_options,
+               lsp.zone AS zone
         """
 
     def parse_results(self, cypher_results) -> List[ViolationDetail]:
@@ -79,6 +80,7 @@ NBDB-SBDB sync issue detected:
 
             # Try to get node from options
             node = lsp_options.get("requested-chassis", "unknown") if isinstance(lsp_options, dict) else "unknown"
+            zone = record.get("zone", "")
 
             violation = ViolationDetail(
                 issue=f"LSP '{lsp_name}' is UP in NBDB but has no PortBinding in SBDB",
@@ -88,20 +90,14 @@ NBDB-SBDB sync issue detected:
                 namespace=namespace,
                 remediation=f"""NBDB-SBDB sync issue for LSP '{lsp_name}' (pod '{pod_name}').
 
-Investigation steps:
-1. Check if pod is actually running:
-   oc get pod {pod_name} -n {namespace}
-
-2. Check ovn-controller logs on node '{node}':
-   oc logs -n ovn-kubernetes ovnkube-node-xxxxx -c ovn-controller
-
-3. Check PortBinding table in SBDB:
-   oc exec ovnkube-master-xxxxx -- ovn-sbctl find Port_Binding logical_port={lsp_name}
-
-4. Check ovn-northd logs:
-   oc logs -n ovn-kubernetes ovnkube-master-xxxxx | grep northd
-
-5. Verify SBDB connectivity from node.
+1. Check that the pod is running:
+   kubectl get pod {pod_name} -n {namespace}
+2. Find the ovnkube-node pod of zone {zone}:
+   kubectl -n ovn-kubernetes get pods -l app=ovnkube-node --field-selector spec.nodeName={zone}
+3. Check the binding in that zone's SBDB:
+   kubectl -n ovn-kubernetes exec <pod> -c nb-ovsdb -- ovn-sbctl find Port_Binding logical_port={lsp_name}
+4. ovn-northd of that zone creates the binding; check its log:
+   kubectl -n ovn-kubernetes logs <pod> -c ovn-northd
 """,
                 metadata={
                     "lsp_addresses": lsp_addresses,

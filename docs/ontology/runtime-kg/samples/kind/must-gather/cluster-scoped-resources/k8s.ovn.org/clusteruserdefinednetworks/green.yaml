@@ -1,0 +1,41 @@
+apiVersion: k8s.ovn.org/v1
+kind: ClusterUserDefinedNetwork
+metadata:
+  annotations:
+    kubectl.kubernetes.io/last-applied-configuration: '{"apiVersion":"k8s.ovn.org/v1","kind":"ClusterUserDefinedNetwork","metadata":{"annotations":{},"labels":{"advertise":"bgp"},"name":"green"},"spec":{"namespaceSelector":{"matchLabels":{"network":"green"}},"network":{"layer3":{"role":"Primary","subnets":[{"cidr":"10.40.0.0/16","hostSubnet":24}]},"topology":"Layer3"}}}
+
+      '
+  creationTimestamp: '2026-12-02T22:16:11Z'
+  finalizers:
+  - k8s.ovn.org/user-defined-network-protection
+  generation: 1
+  labels:
+    advertise: bgp
+  name: green
+  resourceVersion: '2537'
+  uid: 8766865c-676e-43cb-907d-ba5ebecd1610
+spec:
+  namespaceSelector:
+    matchLabels:
+      network: green
+  network:
+    layer3:
+      role: Primary
+      subnets:
+      - cidr: 10.40.0.0/16
+        hostSubnet: 24
+    topology: Layer3
+status:
+  conditions:
+  - lastTransitionTime: '2026-12-02T22:16:12Z'
+    message: 'NetworkAttachmentDefinition has been created in following namespaces:
+      [tenant-green]'
+    reason: NetworkAttachmentDefinitionCreated
+    status: 'True'
+    type: NetworkCreated
+  - lastTransitionTime: '2026-12-02T22:16:11Z'
+    message: Network allocation succeeded for all synced nodes.
+    reason: NetworkAllocationSucceeded
+    status: 'True'
+    type: NetworkAllocationSucceeded
+  vrfName: green

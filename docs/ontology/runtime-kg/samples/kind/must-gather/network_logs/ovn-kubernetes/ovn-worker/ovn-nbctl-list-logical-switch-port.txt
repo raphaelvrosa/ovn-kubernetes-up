@@ -1,0 +1,739 @@
+_uuid               : 8281fc20-3db2-4c24-a109-dafbb6c4bef6
+addresses           : [router]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {node=ovn-worker}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : tstor-ovn-worker
+options             : {requested-tnl-key="3", router-port=rtots-ovn-worker}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : 688ba4c2-0a06-45b2-98fb-72619e48ffb4
+addresses           : [router]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : jtor-tenant.blue_blue_ovn_cluster_router
+options             : {router-port=rtoj-tenant.blue_blue_ovn_cluster_router}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : 7f67b6a2-dfb7-40e0-81c7-8e4ed47def70
+addresses           : ["0a:58:0a:14:02:02 10.20.2.2"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : k8s-tenant.blue_blue_ovn-worker
+options             : {}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : ""
+up                  : true
+
+_uuid               : 8b1a7ee2-fb71-4842-a84c-0182c9a5fcef
+addresses           : ["0a:58:0a:f4:02:02 10.244.2.2"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : k8s-ovn-worker
+options             : {}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : ""
+up                  : true
+
+_uuid               : 8d2437a3-fe3c-444b-8705-5c10afb081b6
+addresses           : [router]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : jtor-ovn_cluster_router
+options             : {router-port=rtoj-ovn_cluster_router}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : 376f8083-f4c1-4398-b70f-25aedb157a08
+addresses           : [router]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : jtor-GR_tenant.blue_blue_ovn-worker
+options             : {router-port=rtoj-GR_tenant.blue_blue_ovn-worker}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : 4a0cc583-d7d9-495a-8ea5-019b184acd4e
+addresses           : [unknown]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : macvrf-cluster_udn_red_ovn_layer2_switch
+options             : {}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : ""
+up                  : true
+
+_uuid               : b8d17644-b5ac-4c2d-8281-2be53d3c1010
+addresses           : ["0a:58:0a:f4:02:05 10.244.2.5"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {namespace=tenant-red, pod="true"}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : tenant-red_red-a
+options             : {iface-id-ver="6e695763-c18b-4265-bfcd-c05fa687ad7d", requested-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca"}
+parent_name         : []
+peer                : []
+port_security       : ["0a:58:0a:f4:02:05 10.244.2.5"]
+tag                 : []
+tag_request         : []
+type                : ""
+up                  : true
+
+_uuid               : 2f94a185-815e-4320-b261-e611d82fff8e
+addresses           : ["0a:58:0a:3c:00:04 10.60.0.4"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/nad"="tenant-red/red", "k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2, namespace=tenant-red, pod="true"}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : tenant.red.red_tenant-red_red-a
+options             : {iface-id-ver="6e695763-c18b-4265-bfcd-c05fa687ad7d", requested-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca"}
+parent_name         : []
+peer                : []
+port_security       : ["0a:58:0a:3c:00:04 10.60.0.4"]
+tag                 : []
+tag_request         : []
+type                : ""
+up                  : true
+
+_uuid               : 00d90a86-2657-48ee-b2bf-d6ce2e8230cf
+addresses           : [router]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : stotr-cluster_udn_red_ovn_layer2_switch
+options             : {router-port=trtos-cluster_udn_red_ovn_layer2_switch}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : dd589487-91ae-4656-88df-3f53c4633c14
+addresses           : ["0a:58:64:58:00:04 100.88.0.4/16"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {node=ovn-worker2}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : tenant.blue_blue_tstor-ovn-worker2
+options             : {requested-chassis="48318b4f-7fde-4d9d-aadd-a2fc5f1a7251", requested-tnl-key="4"}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : remote
+up                  : true
+
+_uuid               : 4f5a6427-5bfd-4183-8fcd-57d644880930
+addresses           : [unknown]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : breth0_tenant.blue_blue_ovn-worker
+options             : {network_name=physnet}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : localnet
+up                  : false
+
+_uuid               : 35d6918a-b741-4d15-b205-6e12e0969e30
+addresses           : ["0a:58:0a:f4:02:04 10.244.2.4"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {namespace=tenant-blue, pod="true"}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : tenant-blue_blue-a
+options             : {iface-id-ver="4d93a172-8d63-46c9-938e-8ca865644cff", requested-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca"}
+parent_name         : []
+peer                : []
+port_security       : ["0a:58:0a:f4:02:04 10.244.2.4"]
+tag                 : []
+tag_request         : []
+type                : ""
+up                  : true
+
+_uuid               : 53c08b2a-defb-46d3-9ae9-3b601a16bc1d
+addresses           : [router]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : jtor-GR_cluster_udn_green_ovn-worker
+options             : {router-port=rtoj-GR_cluster_udn_green_ovn-worker}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : e7c6e3cb-c659-4316-9c57-dbad0848860c
+addresses           : ["0a:58:64:58:00:02 100.88.0.2/16"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {node=ovn-control-plane}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : tstor-ovn-control-plane
+options             : {requested-chassis="75c14725-76fd-4d09-a528-95df8e0f8047", requested-tnl-key="2"}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : remote
+up                  : true
+
+_uuid               : d8d7a72d-ae05-451b-9c6b-9f7b5351a14c
+addresses           : ["6e:d0:ee:45:53:d9"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : etor-GR_cluster_udn_green_ovn-worker
+options             : {router-port=rtoe-GR_cluster_udn_green_ovn-worker}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : 23070ced-fe28-40af-9e95-6fe273da6f8f
+addresses           : ["0a:58:64:58:00:04 100.88.0.4/16"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {node=ovn-worker2}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : tstor-ovn-worker2
+options             : {requested-chassis="48318b4f-7fde-4d9d-aadd-a2fc5f1a7251", requested-tnl-key="4"}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : remote
+up                  : true
+
+_uuid               : 74a422ce-16c7-4912-b281-c89f6fc8d8b7
+addresses           : ["6e:d0:ee:45:53:d9"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : etor-GR_ovn-worker
+options             : {exclude-lb-vips-from-garp="true", nat-addresses=router, router-port=rtoe-GR_ovn-worker}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : 9183e010-b4fd-419c-9562-a1b91b7dc081
+addresses           : [router]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {node=ovn-worker}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : cluster_udn_green_tstor-ovn-worker
+options             : {requested-tnl-key="3", router-port=cluster_udn_green_rtots-ovn-worker}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : 68d08f31-a27f-48c7-8370-ba98e4f26a82
+addresses           : ["0a:58:0a:3c:00:02 10.60.0.2"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : k8s-cluster_udn_red_ovn-worker
+options             : {}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : ""
+up                  : true
+
+_uuid               : e4e989b1-e037-4a7c-810d-de633fd19f7c
+addresses           : [router]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {node=ovn-worker}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : tenant.blue_blue_tstor-ovn-worker
+options             : {requested-tnl-key="3", router-port=tenant.blue_blue_rtots-ovn-worker}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : 549dbcd3-f2e7-479c-98b6-842642f36f7e
+addresses           : [router]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : jtor-GR_ovn-worker
+options             : {router-port=rtoj-GR_ovn-worker}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : 057ee554-4464-42dc-a247-933409356629
+addresses           : ["6e:d0:ee:45:53:d9"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : etor-GR_tenant.blue_blue_ovn-worker
+options             : {router-port=rtoe-GR_tenant.blue_blue_ovn-worker}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : c9640a94-a401-485a-8769-3e6876dba092
+addresses           : ["0a:58:0a:f4:02:03 10.244.2.3"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {namespace=demo, pod="true"}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : demo_web-a
+options             : {iface-id-ver="abb942a1-3638-4252-ba68-4828f58fac20", requested-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca"}
+parent_name         : []
+peer                : []
+port_security       : ["0a:58:0a:f4:02:03 10.244.2.3"]
+tag                 : []
+tag_request         : []
+type                : ""
+up                  : true
+
+_uuid               : 23dd9a15-c181-4bb1-a447-f8c2218fcaf7
+addresses           : [router]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : stor-tenant.blue_blue_ovn-worker
+options             : {router-port=rtos-tenant.blue_blue_ovn-worker}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : 60faf0d6-cc13-4870-a4f1-bf3ff1aad029
+addresses           : ["0a:58:64:58:00:02 100.88.0.2/16"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {node=ovn-control-plane}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : tenant.blue_blue_tstor-ovn-control-plane
+options             : {requested-chassis="75c14725-76fd-4d09-a528-95df8e0f8047", requested-tnl-key="2"}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : remote
+up                  : true
+
+_uuid               : ee143f56-fe25-4053-ba85-5ef39cca8126
+addresses           : [router]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : jtor-cluster_udn_green_ovn_cluster_router
+options             : {router-port=rtoj-cluster_udn_green_ovn_cluster_router}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : 35861f76-055c-41df-9a48-b9131807c165
+addresses           : [unknown]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : breth0_cluster_udn_green_ovn-worker
+options             : {network_name=physnet}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : localnet
+up                  : false
+
+_uuid               : 61f10636-03bd-4dfa-b581-8067e285c6f4
+addresses           : ["0a:58:0a:14:02:03 10.20.2.3"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/nad"="tenant-blue/blue", "k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3, namespace=tenant-blue, pod="true"}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : tenant.blue.blue_tenant-blue_blue-a
+options             : {iface-id-ver="4d93a172-8d63-46c9-938e-8ca865644cff", requested-chassis="bcc746c1-2913-4f97-86f8-bbbaab845cca"}
+parent_name         : []
+peer                : []
+port_security       : ["0a:58:0a:14:02:03 10.20.2.3"]
+tag                 : []
+tag_request         : []
+type                : ""
+up                  : true
+
+_uuid               : 2c4cc117-c712-4596-9ca8-6ca9b4a89805
+addresses           : ["0a:58:0a:28:00:02 10.40.0.2"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : k8s-cluster_udn_green_ovn-worker
+options             : {}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : ""
+up                  : true
+
+_uuid               : 47f41d58-d44f-4eaa-939d-c5c339156a99
+addresses           : ["6e:d0:ee:45:53:d9"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : etor-GR_cluster_udn_red_ovn-worker
+options             : {router-port=rtoe-GR_cluster_udn_red_ovn-worker}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : 2fcbd679-8727-4cd4-b17f-5f5dfd4121a2
+addresses           : [router]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : stor-ovn-worker
+options             : {arp_proxy="0a:58:a9:fe:01:01 169.254.1.1 fe80::1 10.244.0.0/16", router-port=rtos-ovn-worker}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : 9658ff5a-47a7-4412-9f12-612122c95443
+addresses           : [unknown]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : breth0_cluster_udn_red_ovn-worker
+options             : {network_name=physnet}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : localnet
+up                  : false
+
+_uuid               : 0ac1657d-d651-4282-8018-9b3f982ac9b6
+addresses           : ["0a:58:64:58:00:04 100.88.0.4/16"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {node=ovn-worker2}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : cluster_udn_green_tstor-ovn-worker2
+options             : {requested-chassis="48318b4f-7fde-4d9d-aadd-a2fc5f1a7251", requested-tnl-key="4"}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : remote
+up                  : true
+
+_uuid               : 1e2b639e-336d-4d96-89d6-d85b677a82ad
+addresses           : ["0a:58:64:58:00:02 100.88.0.2/16"]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {node=ovn-control-plane}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : cluster_udn_green_tstor-ovn-control-plane
+options             : {requested-chassis="75c14725-76fd-4d09-a528-95df8e0f8047", requested-tnl-key="2"}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : remote
+up                  : true
+
+_uuid               : dfb0a8bf-8571-4165-8663-64306d8faa05
+addresses           : [router]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : stor-cluster_udn_green_ovn-worker
+options             : {router-port=rtos-cluster_udn_green_ovn-worker}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : router
+up                  : true
+
+_uuid               : cd84599f-e801-4d55-a400-6243cebe1b2a
+addresses           : [unknown]
+dhcpv4_options      : []
+dhcpv6_options      : []
+dynamic_addresses   : []
+enabled             : []
+external_ids        : {}
+ha_chassis_group    : []
+health_checks       : []
+mirror_rules        : []
+name                : breth0_ovn-worker
+options             : {network_name=physnet}
+parent_name         : []
+peer                : []
+port_security       : []
+tag                 : []
+tag_request         : []
+type                : localnet
+up                  : false

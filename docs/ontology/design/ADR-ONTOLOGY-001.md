@@ -1,5 +1,26 @@
 # ADR-ONTOLOGY-001: OVN-Kubernetes Ontology Design
 
+> **Status note.** The decisions below (OWL/Turtle, the `ovnk:`, `ctrl:`,
+> `crd:`, `ovn:` and `flow:` namespaces) still hold, but the files this record
+> names were replaced; see [../schema/README.md](../schema/README.md):
+>
+> | Named here | Replaced by |
+> |---|---|
+> | `base.ttl` | `schema/core.ttl`, the only hand-written file that declares `ovnk:` classes and properties |
+> | `controller.ttl` | `schema/generated/controllers.ttl`, generated from `docs/controllers/controllers.yaml`, plus `schema/handwritten/controller-relations.ttl` for watch, write and dependency relations |
+> | `crd.ttl` | `schema/generated/crds.ttl`, generated from `helm/ovn-kubernetes/crds` and `go-controller/pkg/crd` |
+> | `ovn.ttl` | `schema/generated/ovn-nbdb.ttl` and `ovn-sbdb.ttl` (table classes from the libovsdb models) plus `schema/handwritten/ovn-topology.ttl` (topology roles) |
+> | `traffic-flow.ttl` | `schema/handwritten/traffic-flow.ttl` |
+> | `riot --validate ...` | `make -C docs/ontology check` (`scripts/check_ontology.py`) |
+>
+> Everything is merged into `schema/merged/ovnk-merged.ttl` by
+> `scripts/build_ontology.py` (`make -C docs/ontology ontology`). The modules do
+> not import each other. Counts of controllers, CRDs, tables and flows below are
+> from when the record was written, and its Turtle and SPARQL examples use
+> terms and individuals the current ontology does not define (for example
+> `ovnk:hasE2ETest`, `ovnk:latency`, `ctrl:pod-zone-controller`). For the current
+> terms, query the merged file as in [../SPARQL_QUERY_GUIDE.md](../SPARQL_QUERY_GUIDE.md).
+
 **Status**: Accepted
 **Date**: 2026-04-20
 **Deciders**: Documentation Team

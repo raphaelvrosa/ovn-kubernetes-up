@@ -9,13 +9,13 @@ CLI tool to run predefined debugging queries against Neo4j.
 Usage:
     # Pod connectivity path
     python3 run_debug_query.py connectivity \\
-        --pod1 default/nginx \\
-        --pod2 kube-system/coredns
+        --pod1 demo/web-a \\
+        --pod2 demo/web-b
 
     # Service endpoints
     python3 run_debug_query.py service-endpoints \\
-        --namespace default \\
-        --service my-service
+        --namespace demo \\
+        --service web
 
     # List all queries
     python3 run_debug_query.py list
@@ -183,16 +183,16 @@ Examples:
 
   # Pod connectivity path
   python3 run_debug_query.py connectivity \\
-    --pod1 default/nginx \\
-    --pod2 kube-system/coredns
+    --pod1 demo/web-a \\
+    --pod2 demo/web-b
 
   # Service endpoints
   python3 run_debug_query.py service-endpoints \\
-    --namespace default --service my-service
+    --namespace demo --service web
 
   # NetworkPolicy impact
   python3 run_debug_query.py network-policy \\
-    --namespace default --policy deny-all
+    --namespace demo --policy allow-web
 """
     )
 
@@ -201,7 +201,7 @@ Examples:
         choices=[
             'list', 'connectivity', 'missing-acls',
             'nat-rules', 'service-endpoints', 'network-policy',
-            'egress-ip', 'port-group', 'router-path'
+            'egress-ip', 'port-group'
         ],
         help='Query to run'
     )
@@ -311,14 +311,6 @@ Examples:
                 print("ERROR: --port-group required for port-group query")
                 sys.exit(1)
             query_dict = DebugQueries.port_group_membership(args.port_group)
-
-        elif args.query == 'router-path':
-            if not args.pod1 or not args.pod2:
-                print("ERROR: --pod1 and --pod2 required for router-path query")
-                sys.exit(1)
-            ns1, _ = parse_pod_arg(args.pod1)
-            ns2, _ = parse_pod_arg(args.pod2)
-            query_dict = DebugQueries.router_path_trace(ns1, ns2)
 
         # Run query
         if query_dict:

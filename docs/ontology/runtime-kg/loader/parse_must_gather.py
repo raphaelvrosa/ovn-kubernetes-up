@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-# ABOUT: Runs the Kubernetes, OVN NBDB/SBDB and UDN extractors over a must-gather and writes
-# ABOUT: the Cypher statements to a file or loads them into Neo4j with the loader.
+# ABOUT: Runs every extractor (Kubernetes, OVN NBDB/SBDB, UDN, routing, controllers) over a must-gather
+# ABOUT: and writes the Cypher statements to a file or loads them into Neo4j with the loader.
 """
 Must-Gather Parser - Orchestrates all extractors
 ================================================
-Orchestrates the K8s, OVN NBDB, OVN SBDB and UDN extractors to generate the knowledge graph.
+Orchestrates the K8s, OVN NBDB, OVN SBDB, UDN, route advertisement and EVPN, and
+controller extractors to generate the knowledge graph. The controller extractor
+reads the ontology of this repository (docs/ontology/schema/merged/ovnk-merged.ttl).
 
 Usage:
     python3 parse_must_gather.py --input /path/to/must-gather --output runtime_graph.cql
@@ -26,6 +28,8 @@ from extractors.extract_k8s_resources import K8sResourceExtractor
 from extractors.extract_ovn_nbdb import OVNNBDBExtractor
 from extractors.extract_ovn_sbdb import OVNSBDBExtractor
 from extractors.extract_udn import UDNExtractor
+from extractors.extract_routing import RoutingExtractor
+from extractors.extract_controllers import ControllerExtractor
 from loader.load_to_neo4j import Neo4jLoader
 
 # Configure logging
@@ -47,6 +51,8 @@ class MustGatherParser:
             'nbdb': {},
             'sbdb': {},
             'udn': {},
+            'routing': {},
+            'controllers': {},
             'total_statements': 0,
             'total_errors': 0
         }
@@ -65,7 +71,9 @@ class MustGatherParser:
             ("Kubernetes Resources", self._extract_k8s),
             ("OVN Northbound DB", self._extract_nbdb),
             ("OVN Southbound DB", self._extract_sbdb),
-            ("User Defined Networks", self._extract_udn)
+            ("User Defined Networks", self._extract_udn),
+            ("Route Advertisements and EVPN", self._extract_routing),
+            ("Controllers", self._extract_controllers),
         ]
 
         with tqdm(total=len(extractors), desc="Extracting resources") as pbar:
@@ -234,6 +242,30 @@ class MustGatherParser:
 
         logger.info(f"UDN extraction: {len(statements)} statements, {extractor.stats.get('errors', 0)} errors")
 
+    def _extract_routing(self):
+        """Extract RouteAdvertisements, frr-k8s and VTEP resources."""
+        logger.info("Extracting route advertisement and EVPN resources...")
+
+        extractor = RoutingExtractor(self.must_gather_path)
+        statements = extractor.extract_all()
+
+        self.cypher_statements.extend(statements)
+        self.stats['routing'] = extractor.stats
+
+        logger.info(f"Routing extraction: {len(statements)} statements, {extractor.stats.get('errors', 0)} errors")
+
+    def _extract_controllers(self):
+        """Add the controllers of the ontology and link OVN rows to the ones that write them."""
+        logger.info("Extracting controllers from the ontology...")
+
+        extractor = ControllerExtractor()
+        statements = extractor.extract_all()
+
+        self.cypher_statements.extend(statements)
+        self.stats['controllers'] = extractor.stats
+
+        logger.info(f"Controller extraction: {len(statements)} statements, {extractor.stats.get('errors', 0)} errors")
+
     def _log_summary(self):
         """Log extraction summary."""
         logger.info("=" * 60)
@@ -262,6 +294,12 @@ class MustGatherParser:
         logger.info("")
         logger.info("User Defined Networks:")
         for resource_type, count in self.stats['udn'].items():
+            if resource_type != 'errors' and count > 0:
+                logger.info(f"  {resource_type.replace('_', ' ').title()}: {count}")
+
+        logger.info("")
+        logger.info("Route Advertisements and EVPN:")
+        for resource_type, count in self.stats['routing'].items():
             if resource_type != 'errors' and count > 0:
                 logger.info(f"  {resource_type.replace('_', ' ').title()}: {count}")
 

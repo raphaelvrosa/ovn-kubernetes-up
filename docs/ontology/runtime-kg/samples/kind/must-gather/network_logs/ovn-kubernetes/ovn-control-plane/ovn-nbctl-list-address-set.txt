@@ -1,0 +1,47 @@
+_uuid               : 79ee2eb8-2177-4060-b53a-383210b682b2
+addresses           : ["10.96.0.1", "10.96.0.10"]
+external_ids        : {ip-family=v4, "k8s.ovn.org/id"="udn-enabled-svc:UDNEnabledService:udn-enabled-svc-cluster-ips:v4", "k8s.ovn.org/name"=udn-enabled-svc-cluster-ips, "k8s.ovn.org/owner-controller"=udn-enabled-svc, "k8s.ovn.org/owner-type"=UDNEnabledService}
+name                : a3613486944346402462
+options             : {}
+
+_uuid               : d4971228-7182-49b3-9281-e4b31de1c635
+addresses           : []
+external_ids        : {ip-family=v4, "k8s.ovn.org/id"="default-network-controller:EgressIP:egressip-served-pods:v4:default", "k8s.ovn.org/name"=egressip-served-pods, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=default}
+name                : a8519615025667110816
+options             : {}
+
+_uuid               : f5a860cb-d63d-4d39-9ca2-988d2c9c5715
+addresses           : []
+external_ids        : {ip-family=v4, "k8s.ovn.org/id"="default-network-controller:EgressIP:egressip-served-pods:v4:tenant-blue_blue", "k8s.ovn.org/name"=egressip-served-pods, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=tenant-blue_blue}
+name                : a13034631766585475295
+options             : {}
+
+_uuid               : b6370f73-130e-4ae6-81bf-8b8f92395597
+addresses           : []
+external_ids        : {ip-family=v4, "k8s.ovn.org/id"="default-network-controller:EgressIP:egressip-served-pods:v4:cluster_udn_green", "k8s.ovn.org/name"=egressip-served-pods, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=cluster_udn_green}
+name                : a9243140183485747721
+options             : {}
+
+_uuid               : adce17f4-0f3b-45dc-87b2-f3d49bbc8381
+addresses           : []
+external_ids        : {ip-family=v4, "k8s.ovn.org/id"="default-network-controller:EgressIP:egressip-served-pods:v4:cluster_udn_red", "k8s.ovn.org/name"=egressip-served-pods, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=cluster_udn_red}
+name                : a7735441176786954837
+options             : {}
+
+_uuid               : c86728ad-161f-4210-a2f9-59db5dbc0dcf
+addresses           : ["10.244.0.0/16", "10.40.0.0/16", "10.60.0.0/16"]
+external_ids        : {ip-family=v4, "k8s.ovn.org/id"="default-network-controller:AdvertisedNetwork:advertised-network-subnets:v4", "k8s.ovn.org/name"=advertised-network-subnets, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=AdvertisedNetwork}
+name                : a10109792604843350142
+options             : {}
+
+_uuid               : 2d2e51f5-0c77-4ff8-b3c1-453531cde3e6
+addresses           : []
+external_ids        : {ip-family=v4, "k8s.ovn.org/id"="default-network-controller:EgressService:egresssvc-served-pods:v4", "k8s.ovn.org/name"=egresssvc-served-pods, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressService}
+name                : a13607449821398607916
+options             : {}
+
+_uuid               : d223a27d-e4b5-43e0-a154-222c078f64ca
+addresses           : ["172.18.0.2", "172.18.0.3", "172.18.0.4", "172.19.0.2", "172.19.0.3", "172.19.0.4"]
+external_ids        : {ip-family=v4, "k8s.ovn.org/id"="default-network-controller:ClusterNodeIPs:node-ips:v4", "k8s.ovn.org/name"=node-ips, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=ClusterNodeIPs}
+name                : a1042611113178530741
+options             : {}

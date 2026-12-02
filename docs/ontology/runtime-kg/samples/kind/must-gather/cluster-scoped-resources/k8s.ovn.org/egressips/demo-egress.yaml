@@ -1,0 +1,24 @@
+apiVersion: k8s.ovn.org/v1
+kind: EgressIP
+metadata:
+  annotations:
+    k8s.ovn.org/egressip-mark: '50001'
+  creationTimestamp: '2026-12-02T22:16:11Z'
+  generation: 2
+  name: demo-egress
+  resourceVersion: '2599'
+  uid: a2fd9a22-ddc5-424d-b62f-7fb3ae217dfa
+spec:
+  egressIPs:
+  - 172.18.0.200
+  egressNodeSelector:
+    matchExpressions:
+    - key: k8s.ovn.org/egress-assignable
+      operator: Exists
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: demo
+status:
+  items:
+  - egressIP: 172.18.0.200
+    node: ovn-worker2

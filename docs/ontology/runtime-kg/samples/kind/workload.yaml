@@ -1,0 +1,242 @@
+# ABOUT: Small workload applied to a KIND cluster before collecting the committed must-gather sample.
+# ABOUT: Covers pods, Service, policies, EgressIPs, a primary UDN, a BGP-advertised CUDN and an EVPN CUDN.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web-a
+  namespace: demo
+  labels: {app: web}
+spec:
+  nodeName: ovn-worker
+  containers:
+    - name: web
+      image: registry.k8s.io/e2e-test-images/agnhost:2.53
+      args: ["netexec", "--http-port=8080"]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web-b
+  namespace: demo
+  labels: {app: web}
+spec:
+  nodeName: ovn-worker2
+  containers:
+    - name: web
+      image: registry.k8s.io/e2e-test-images/agnhost:2.53
+      args: ["netexec", "--http-port=8080"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: demo
+spec:
+  selector: {app: web}
+  ports:
+    - port: 80
+      targetPort: 8080
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-web
+  namespace: demo
+spec:
+  podSelector:
+    matchLabels: {app: web}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: 8080
+          protocol: TCP
+---
+apiVersion: k8s.ovn.org/v1
+kind: EgressFirewall
+metadata:
+  name: default
+  namespace: demo
+spec:
+  egress:
+    - type: Deny
+      to:
+        cidrSelector: 203.0.113.0/24
+---
+# Needs a node labelled k8s.ovn.org/egress-assignable=""; 172.18.0.200 is an
+# unused address on the KIND docker network 172.18.0.0/16.
+apiVersion: k8s.ovn.org/v1
+kind: EgressIP
+metadata:
+  name: demo-egress
+spec:
+  egressIPs: [172.18.0.200]
+  namespaceSelector:
+    matchLabels: {kubernetes.io/metadata.name: demo}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-blue
+  labels:
+    k8s.ovn.org/primary-user-defined-network: ""
+---
+apiVersion: k8s.ovn.org/v1
+kind: UserDefinedNetwork
+metadata:
+  name: blue
+  namespace: tenant-blue
+spec:
+  topology: Layer3
+  layer3:
+    role: Primary
+    subnets:
+      - cidr: 10.20.0.0/16
+        hostSubnet: 24
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: blue-a
+  namespace: tenant-blue
+spec:
+  nodeName: ovn-worker
+  containers:
+    - name: web
+      image: registry.k8s.io/e2e-test-images/agnhost:2.53
+      args: ["netexec", "--http-port=8080"]
+---
+# EgressIP for the pods of the primary UDN in tenant-blue; 172.18.0.201 is an
+# unused address on the KIND docker network.
+apiVersion: k8s.ovn.org/v1
+kind: EgressIP
+metadata:
+  name: blue-egress
+spec:
+  egressIPs: [172.18.0.201]
+  namespaceSelector:
+    matchLabels: {kubernetes.io/metadata.name: tenant-blue}
+---
+# A primary Layer3 ClusterUserDefinedNetwork whose pod network is advertised
+# over BGP through the receive-all FRRConfiguration that kind.sh creates.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-green
+  labels:
+    k8s.ovn.org/primary-user-defined-network: ""
+    network: green
+---
+apiVersion: k8s.ovn.org/v1
+kind: ClusterUserDefinedNetwork
+metadata:
+  name: green
+  labels: {advertise: bgp}
+spec:
+  namespaceSelector:
+    matchLabels: {network: green}
+  network:
+    topology: Layer3
+    layer3:
+      role: Primary
+      subnets:
+        - cidr: 10.40.0.0/16
+          hostSubnet: 24
+---
+apiVersion: k8s.ovn.org/v1
+kind: RouteAdvertisements
+metadata:
+  name: green
+spec:
+  advertisements: [PodNetwork]
+  networkSelectors:
+    - networkSelectionType: ClusterUserDefinedNetworks
+      clusterUserDefinedNetworkSelector:
+        networkSelector:
+          matchLabels: {advertise: bgp}
+  nodeSelector: {}
+  frrConfigurationSelector:
+    matchLabels: {name: receive-all}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: green-a
+  namespace: tenant-green
+spec:
+  nodeName: ovn-worker2
+  containers:
+    - name: web
+      image: registry.k8s.io/e2e-test-images/agnhost:2.53
+      args: ["netexec", "--http-port=8080"]
+---
+# EVPN: an Unmanaged VTEP on the KIND docker network, whose addresses the nodes
+# already hold, and a primary Layer2 CUDN with a MAC-VRF on it, advertised into
+# its own VRF.
+apiVersion: k8s.ovn.org/v1
+kind: VTEP
+metadata:
+  name: evpn-vtep
+spec:
+  cidrs: [172.18.0.0/16]
+  mode: Unmanaged
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-red
+  labels:
+    k8s.ovn.org/primary-user-defined-network: ""
+    network: red
+---
+apiVersion: k8s.ovn.org/v1
+kind: ClusterUserDefinedNetwork
+metadata:
+  name: red
+  labels: {name: red}
+spec:
+  namespaceSelector:
+    matchLabels: {network: red}
+  network:
+    topology: Layer2
+    layer2:
+      role: Primary
+      subnets: [10.60.0.0/16]
+    transport: EVPN
+    evpn:
+      vtep: evpn-vtep
+      macVRF:
+        vni: 10100
+---
+apiVersion: k8s.ovn.org/v1
+kind: RouteAdvertisements
+metadata:
+  name: red
+spec:
+  advertisements: [PodNetwork]
+  targetVRF: red
+  networkSelectors:
+    - networkSelectionType: ClusterUserDefinedNetworks
+      clusterUserDefinedNetworkSelector:
+        networkSelector:
+          matchLabels: {name: red}
+  nodeSelector: {}
+  frrConfigurationSelector:
+    matchLabels: {name: receive-all}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: red-a
+  namespace: tenant-red
+spec:
+  nodeName: ovn-worker
+  containers:
+    - name: web
+      image: registry.k8s.io/e2e-test-images/agnhost:2.53
+      args: ["netexec", "--http-port=8080"]

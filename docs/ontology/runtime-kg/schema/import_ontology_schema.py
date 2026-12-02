@@ -150,11 +150,14 @@ class OntologySchemaImporter:
             domain_name = self._get_local_name(domain) if domain else "Any"
             range_name = self._get_local_name(range_val) if range_val else "Any"
 
-            relationship_pattern = f"// Relationship: (:{domain_name})-[:{self._to_relationship_name(prop_name)}]->(:{range_name})"
-            if comment:
-                relationship_pattern += f" - {comment}"
-
-            self.cypher_statements.append(relationship_pattern)
+            # Reason: the extractors write the types recorded as ovnk:neo4jRelationship; a
+            # name derived from the property (hasQoS -> HAS_QO_S) can differ from them.
+            recorded = sorted(str(v) for v in self.graph.objects(prop, OVNK.neo4jRelationship))
+            for relationship in recorded or [self._to_relationship_name(prop_name)]:
+                relationship_pattern = f"// Relationship: (:{domain_name})-[:{relationship}]->(:{range_name})"
+                if comment:
+                    relationship_pattern += f" - {comment}"
+                self.cypher_statements.append(relationship_pattern)
             self.stats['object_properties'] += 1
 
     def _extract_datatype_properties(self):

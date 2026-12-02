@@ -1,0 +1,153 @@
+_uuid               : 7dee8bc0-54bb-4e72-8ffd-a10a785c55a5
+external_ids        : {interconn-ts=tenant.blue_blue_transit_switch, logical-switch="a1f78428-6748-479e-8cc9-9eb21aa25411", name=tenant.blue_blue_transit_switch}
+load_balancers      : []
+nb_uuid             : a1f78428-6748-479e-8cc9-9eb21aa25411
+tunnel_key          : 16711684
+type                : logical-switch
+
+_uuid               : c72f9931-52be-4a29-bd2e-39f9a89d7457
+external_ids        : {always_learn_from_arp_request="false", disable_garp_rarp="true", logical-router="791e5ede-2253-4797-b81c-634e1a04cfdd", mac_binding_age_threshold="300", name=GR_cluster_udn_green_ovn-worker}
+load_balancers      : []
+nb_uuid             : 791e5ede-2253-4797-b81c-634e1a04cfdd
+tunnel_key          : 15
+type                : logical-router
+
+_uuid               : aae64921-dc83-4559-910f-72ba8162d3c8
+external_ids        : {logical-switch="d9ac29b7-0e3b-42ea-960b-5af18090ee00", name=ext_cluster_udn_red_ovn-worker}
+load_balancers      : []
+nb_uuid             : d9ac29b7-0e3b-42ea-960b-5af18090ee00
+tunnel_key          : 17
+type                : logical-switch
+
+_uuid               : fa350032-b304-4270-8f2d-8c25e13c4790
+external_ids        : {always_learn_from_arp_request="false", disable_garp_rarp="false", logical-router="649c1f9c-f1d8-4931-bc8e-737bc43671d9", name=tenant.blue_blue_ovn_cluster_router}
+load_balancers      : []
+nb_uuid             : 649c1f9c-f1d8-4931-bc8e-737bc43671d9
+tunnel_key          : 6
+type                : logical-router
+
+_uuid               : 4b5976f2-9b8f-4213-8c3e-87774838cd3e
+external_ids        : {logical-switch="7302f5e6-b6ea-4c2e-9675-deecec24762d", name=cluster_udn_green_ovn-worker}
+load_balancers      : []
+nb_uuid             : 7302f5e6-b6ea-4c2e-9675-deecec24762d
+tunnel_key          : 11
+type                : logical-switch
+
+_uuid               : 20d71824-fc37-4e49-b180-0c5500674b2e
+external_ids        : {always_learn_from_arp_request="false", disable_garp_rarp="true", logical-router="b797f8a6-1e09-4039-8585-06fc56ae10d2", mac_binding_age_threshold="300", name=GR_cluster_udn_red_ovn-worker}
+load_balancers      : []
+nb_uuid             : b797f8a6-1e09-4039-8585-06fc56ae10d2
+tunnel_key          : 19
+type                : logical-router
+
+_uuid               : 41b486d5-cc46-4dff-9b39-31ca81f41947
+external_ids        : {logical-switch="f3fadee3-354e-4844-82d0-0e523a6a7a20", name=tenant.blue_blue_join}
+load_balancers      : []
+nb_uuid             : f3fadee3-354e-4844-82d0-0e523a6a7a20
+tunnel_key          : 7
+type                : logical-switch
+
+_uuid               : 963b2f47-fbcc-4c1c-b582-d2514de34d01
+external_ids        : {logical-switch="92bb94ac-c2ac-4bf4-b7e5-4d38abf7ae22", name=ext_cluster_udn_green_ovn-worker}
+load_balancers      : []
+nb_uuid             : 92bb94ac-c2ac-4bf4-b7e5-4d38abf7ae22
+tunnel_key          : 12
+type                : logical-switch
+
+_uuid               : f1a673f8-1d11-4aa4-bcdf-9670bf809e4e
+external_ids        : {always_learn_from_arp_request="false", disable_garp_rarp="true", logical-router="d6e0097d-2c11-4922-838a-07e1f07c89f5", mac_binding_age_threshold="300", name=GR_tenant.blue_blue_ovn-worker}
+load_balancers      : []
+nb_uuid             : d6e0097d-2c11-4922-838a-07e1f07c89f5
+tunnel_key          : 14
+type                : logical-router
+
+_uuid               : 20cf8b58-06d7-407b-b443-5882d1d08bb2
+external_ids        : {logical-switch="2c1746ec-1fb0-4ac9-bd12-5938bc99fb35", name=ext_tenant.blue_blue_ovn-worker}
+load_balancers      : []
+nb_uuid             : 2c1746ec-1fb0-4ac9-bd12-5938bc99fb35
+tunnel_key          : 13
+type                : logical-switch
+
+_uuid               : fd59a458-09fb-4282-bcb8-a55851c711ee
+external_ids        : {logical-switch="ecc3fd30-a373-491a-ab4f-a09dd5e99deb", name=join}
+load_balancers      : []
+nb_uuid             : ecc3fd30-a373-491a-ab4f-a09dd5e99deb
+tunnel_key          : 2
+type                : logical-switch
+
+_uuid               : f8bd1228-d631-46a1-b286-acb4fca98ddf
+external_ids        : {always_learn_from_arp_request="false", disable_garp_rarp="false", logical-router="f43a2f9b-cc89-41eb-9844-299d26c7b394", mac_binding_age_threshold="300", name=GR_ovn-worker, snat-ct-zone="0"}
+load_balancers      : []
+nb_uuid             : f43a2f9b-cc89-41eb-9844-299d26c7b394
+tunnel_key          : 5
+type                : logical-router
+
+_uuid               : df41c929-f47c-4ef0-9a90-d107dd17adce
+external_ids        : {logical-switch="9f602be0-b85c-4b84-9554-962dca3cbdc8", name=tenant.blue_blue_ovn-worker}
+load_balancers      : []
+nb_uuid             : 9f602be0-b85c-4b84-9554-962dca3cbdc8
+tunnel_key          : 10
+type                : logical-switch
+
+_uuid               : c654d7f9-b776-4864-9768-ee9472b73e1f
+external_ids        : {interconn-ts=transit_switch, logical-switch="296dccf6-b220-45da-af36-ec06d657af8e", name=transit_switch}
+load_balancers      : []
+nb_uuid             : 296dccf6-b220-45da-af36-ec06d657af8e
+tunnel_key          : 16711683
+type                : logical-switch
+
+_uuid               : 72cfb0da-9207-41d2-8110-6f8e022e569d
+external_ids        : {always_learn_from_arp_request="false", disable_garp_rarp="false", logical-router="ebe7d7a6-c338-4368-9406-8a54801160e3", name=cluster_udn_green_ovn_cluster_router}
+load_balancers      : []
+nb_uuid             : ebe7d7a6-c338-4368-9406-8a54801160e3
+tunnel_key          : 9
+type                : logical-router
+
+_uuid               : 08ab74cb-dc64-4c9b-9d4f-761347f49a83
+external_ids        : {logical-switch="5c54a7b4-bf40-4048-b94f-5f748da7f1b8", name=cluster_udn_green_join}
+load_balancers      : []
+nb_uuid             : 5c54a7b4-bf40-4048-b94f-5f748da7f1b8
+tunnel_key          : 8
+type                : logical-switch
+
+_uuid               : 14470cbb-d746-48f0-8501-3e72a4d42677
+external_ids        : {logical-switch="dd6e9cb5-704c-4898-bf8a-fa9abc8baec1", name=ovn-worker}
+load_balancers      : []
+nb_uuid             : dd6e9cb5-704c-4898-bf8a-fa9abc8baec1
+tunnel_key          : 3
+type                : logical-switch
+
+_uuid               : 6978832c-c2cc-4b07-bfe6-6b3dc63e87b7
+external_ids        : {logical-switch="d4b4d26b-e4bb-4603-afbc-7bfcf73de506", name=cluster_udn_red_ovn_layer2_switch}
+load_balancers      : []
+nb_uuid             : d4b4d26b-e4bb-4603-afbc-7bfcf73de506
+tunnel_key          : 18
+type                : logical-switch
+
+_uuid               : 9580263c-d43b-4cd8-a996-ba529886e0aa
+external_ids        : {interconn-ts=cluster_udn_green_transit_switch, logical-switch="e320cba7-2292-4085-8bdc-d273868dabaa", name=cluster_udn_green_transit_switch}
+load_balancers      : []
+nb_uuid             : e320cba7-2292-4085-8bdc-d273868dabaa
+tunnel_key          : 16711685
+type                : logical-switch
+
+_uuid               : 336c6a8d-f0c5-47f0-8ee6-40a3244cc297
+external_ids        : {always_learn_from_arp_request="false", disable_garp_rarp="false", logical-router="53e4c29a-1e4f-4cb7-bd18-1eb62cfe7278", name=cluster_udn_red_transit_router}
+load_balancers      : []
+nb_uuid             : 53e4c29a-1e4f-4cb7-bd18-1eb62cfe7278
+tunnel_key          : 16
+type                : logical-router
+
+_uuid               : 66546a1e-dcf1-4fe9-9ed0-7936167e1547
+external_ids        : {logical-switch="009bc751-d43a-4ecf-b2f6-4143e02ffe7a", name=ext_ovn-worker}
+load_balancers      : []
+nb_uuid             : 009bc751-d43a-4ecf-b2f6-4143e02ffe7a
+tunnel_key          : 4
+type                : logical-switch
+
+_uuid               : f359c53f-3005-4ded-8ca8-eb893c3e60d7
+external_ids        : {always_learn_from_arp_request="false", disable_garp_rarp="false", logical-router="859973b4-1e1b-46f2-b2f8-9aa99c793610", name=ovn_cluster_router}
+load_balancers      : []
+nb_uuid             : 859973b4-1e1b-46f2-b2f8-9aa99c793610
+tunnel_key          : 1
+type                : logical-router

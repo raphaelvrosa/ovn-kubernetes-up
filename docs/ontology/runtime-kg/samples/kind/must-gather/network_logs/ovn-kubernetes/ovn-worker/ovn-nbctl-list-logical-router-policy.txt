@@ -1,0 +1,350 @@
+_uuid               : 2fa7dfd0-7f12-4cfe-a00e-bbd2e281b897
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-Pod-To-CDN-Svc:ip4:tenant-blue_blue", "k8s.ovn.org/name"=EIP-No-Reroute-Pod-To-CDN-Svc, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=tenant-blue_blue, priority="102"}
+jump_chain          : []
+match               : "(ip4.src == $a13034631766585475295 || ip4.src == $a13607449821398607916) && ip4.dst == $a3613486944346402462"
+nexthop             : []
+nexthops            : []
+options             : {}
+output_port         : []
+priority            : 102
+
+_uuid               : 5c43d380-160b-4ec7-8f95-46301dc87b5c
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-Pod-To-Pod:ip4:tenant-blue_blue", "k8s.ovn.org/name"=EIP-No-Reroute-Pod-To-Pod, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=tenant-blue_blue, priority="102"}
+jump_chain          : []
+match               : "ip4.src == 10.20.0.0/16 && ip4.dst == 10.20.0.0/16"
+nexthop             : []
+nexthops            : []
+options             : {}
+output_port         : []
+priority            : 102
+
+_uuid               : 6cc80dc1-b5b2-4cc4-9776-f84c3bc6a002
+action              : reroute
+bfd_sessions        : []
+chain               : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+jump_chain          : []
+match               : "inport == \"rtos-tenant.blue_blue_ovn-worker\" && ip4.dst == 169.254.0.11 /* tenant.blue_blue_ovn-worker */"
+nexthop             : []
+nexthops            : ["10.20.2.2"]
+options             : {}
+output_port         : []
+priority            : 1004
+
+_uuid               : f2099bd2-90ba-4e6b-94a8-1b5cbdc28743
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-reply-traffic:ip:tenant-blue_blue", "k8s.ovn.org/name"=EIP-No-Reroute-reply-traffic, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=tenant-blue_blue, priority="102"}
+jump_chain          : []
+match               : "pkt.mark == 42"
+nexthop             : []
+nexthops            : []
+options             : {}
+output_port         : []
+priority            : 102
+
+_uuid               : 57412ee2-684b-4cd9-a6c6-13bc2e72069f
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-Pod-To-CDN-Svc:ip4:cluster_udn_red", "k8s.ovn.org/name"=EIP-No-Reroute-Pod-To-CDN-Svc, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=cluster_udn_red, priority="102"}
+jump_chain          : []
+match               : "(ip4.src == $a7735441176786954837 || ip4.src == $a13607449821398607916) && ip4.dst == $a3613486944346402462"
+nexthop             : []
+nexthops            : []
+options             : {}
+output_port         : []
+priority            : 102
+
+_uuid               : f694cac3-5f7b-47e4-8d21-ce6373f2a138
+action              : reroute
+bfd_sessions        : []
+chain               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+jump_chain          : []
+match               : "inport == \"rtos-cluster_udn_green_ovn-worker\" && ip4.dst == 169.254.0.13 /* cluster_udn_green_ovn-worker */"
+nexthop             : []
+nexthops            : ["10.40.0.2"]
+options             : {}
+output_port         : []
+priority            : 1004
+
+_uuid               : 6383fde3-fe53-49f8-b270-7e2f01ad31e0
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-Pod-To-Pod:ip4:default", "k8s.ovn.org/name"=EIP-No-Reroute-Pod-To-Pod, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=default, priority="102"}
+jump_chain          : []
+match               : "ip4.src == 10.244.0.0/16 && ip4.dst == 10.244.0.0/16"
+nexthop             : []
+nexthops            : []
+options             : {}
+output_port         : []
+priority            : 102
+
+_uuid               : 40e8b6e3-973b-46d6-8bc5-7b0e1543b260
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-Pod-To-CDN-Svc:ip4:cluster_udn_green", "k8s.ovn.org/name"=EIP-No-Reroute-Pod-To-CDN-Svc, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=cluster_udn_green, priority="102"}
+jump_chain          : []
+match               : "(ip4.src == $a9243140183485747721 || ip4.src == $a13607449821398607916) && ip4.dst == $a3613486944346402462"
+nexthop             : []
+nexthops            : []
+options             : {}
+output_port         : []
+priority            : 102
+
+_uuid               : da513464-e1be-45ba-90b7-af32d79f580e
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-Pod-To-Node:ip4:default", "k8s.ovn.org/name"=EIP-No-Reroute-Pod-To-Node, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=default, priority="102"}
+jump_chain          : []
+match               : "(ip4.src == $a8519615025667110816 || ip4.src == $a13607449821398607916) && ip4.dst == $a1042611113178530741"
+nexthop             : []
+nexthops            : []
+options             : {pkt_mark="1008"}
+output_port         : []
+priority            : 102
+
+_uuid               : a4771d35-7e2e-42e8-8431-aaf89450aa56
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-Pod-To-Pod:ip4:cluster_udn_red", "k8s.ovn.org/name"=EIP-No-Reroute-Pod-To-Pod, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=cluster_udn_red, priority="102"}
+jump_chain          : []
+match               : "ip4.src == 10.60.0.0/16 && ip4.dst == 10.60.0.0/16"
+nexthop             : []
+nexthops            : []
+options             : {}
+output_port         : []
+priority            : 102
+
+_uuid               : a5c79a25-e2eb-4799-bd3d-a55f73936346
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-Pod-To-Node:ip4:tenant-blue_blue", "k8s.ovn.org/name"=EIP-No-Reroute-Pod-To-Node, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=tenant-blue_blue, priority="102"}
+jump_chain          : []
+match               : "(ip4.src == $a13034631766585475295 || ip4.src == $a13607449821398607916) && ip4.dst == $a1042611113178530741"
+nexthop             : []
+nexthops            : []
+options             : {pkt_mark="1008"}
+output_port         : []
+priority            : 102
+
+_uuid               : 74a4aeb5-f696-4acc-9d68-eba3ba2c9569
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-reply-traffic:ip:cluster_udn_green", "k8s.ovn.org/name"=EIP-No-Reroute-reply-traffic, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=cluster_udn_green, priority="102"}
+jump_chain          : []
+match               : "pkt.mark == 42"
+nexthop             : []
+nexthops            : []
+options             : {}
+output_port         : []
+priority            : 102
+
+_uuid               : 4bd41075-5727-4297-b85d-2ef710eab279
+action              : reroute
+bfd_sessions        : []
+chain               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+jump_chain          : []
+match               : "inport == \"rtos-cluster_udn_green_ovn-worker\" && ip4.dst == 172.18.0.3 /* cluster_udn_green_ovn-worker */"
+nexthop             : []
+nexthops            : ["10.40.0.2"]
+options             : {}
+output_port         : []
+priority            : 1004
+
+_uuid               : 9e3865f6-ae72-47f6-8a0a-e514ab2d19ae
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-Pod-To-Pod:ip4:cluster_udn_green", "k8s.ovn.org/name"=EIP-No-Reroute-Pod-To-Pod, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=cluster_udn_green, priority="102"}
+jump_chain          : []
+match               : "ip4.src == 10.40.0.0/16 && ip4.dst == 10.40.0.0/16"
+nexthop             : []
+nexthops            : []
+options             : {}
+output_port         : []
+priority            : 102
+
+_uuid               : 1294bb57-021b-41de-a8a5-8d94a8dea49e
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-Pod-To-Node:ip4:cluster_udn_red", "k8s.ovn.org/name"=EIP-No-Reroute-Pod-To-Node, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=cluster_udn_red, priority="102"}
+jump_chain          : []
+match               : "(ip4.src == $a7735441176786954837 || ip4.src == $a13607449821398607916) && ip4.dst == $a1042611113178530741"
+nexthop             : []
+nexthops            : []
+options             : {pkt_mark="1008"}
+output_port         : []
+priority            : 102
+
+_uuid               : 722f2ff7-eb2b-438a-a913-0bbdaa3a3bde
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-Pod-To-Join:ip4:cluster_udn_green", "k8s.ovn.org/name"=EIP-No-Reroute-Pod-To-Join, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=cluster_udn_green, priority="102"}
+jump_chain          : []
+match               : "ip4.src == 10.40.0.0/16 && ip4.dst == 100.64.0.0/16"
+nexthop             : []
+nexthops            : []
+options             : {}
+output_port         : []
+priority            : 102
+
+_uuid               : 119018b8-176b-4952-8a89-1dae5d3c3fc1
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-reply-traffic:ip:default", "k8s.ovn.org/name"=EIP-No-Reroute-reply-traffic, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=default, priority="102"}
+jump_chain          : []
+match               : "pkt.mark == 42"
+nexthop             : []
+nexthops            : []
+options             : {}
+output_port         : []
+priority            : 102
+
+_uuid               : a4226afa-3d34-4c32-bdba-2d14a8da08bd
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-Pod-To-Join:ip4:cluster_udn_red", "k8s.ovn.org/name"=EIP-No-Reroute-Pod-To-Join, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=cluster_udn_red, priority="102"}
+jump_chain          : []
+match               : "ip4.src == 10.60.0.0/16 && ip4.dst == 100.64.0.0/16"
+nexthop             : []
+nexthops            : []
+options             : {}
+output_port         : []
+priority            : 102
+
+_uuid               : 59aaf73b-332a-4221-933c-d0e7e1c08888
+action              : reroute
+bfd_sessions        : []
+chain               : []
+external_ids        : {}
+jump_chain          : []
+match               : "inport == \"rtos-ovn-worker\" && ip4.dst == 172.18.0.3 /* ovn-worker */"
+nexthop             : []
+nexthops            : ["10.244.2.2"]
+options             : {}
+output_port         : []
+priority            : 1004
+
+_uuid               : edf275ab-af7b-43a3-9076-7dc12cc8f8f7
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-Pod-To-Join:ip4:default", "k8s.ovn.org/name"=EIP-No-Reroute-Pod-To-Join, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=default, priority="102"}
+jump_chain          : []
+match               : "ip4.src == 10.244.0.0/16 && ip4.dst == 100.64.0.0/16"
+nexthop             : []
+nexthops            : []
+options             : {}
+output_port         : []
+priority            : 102
+
+_uuid               : b1bbbf6b-ce5b-4e2b-a305-589b4c08fc3f
+action              : reroute
+bfd_sessions        : []
+chain               : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/topology"=layer2}
+jump_chain          : []
+match               : "inport == \"trtos-cluster_udn_red_ovn_layer2_switch\" && ip4.dst == 172.18.0.3 /* cluster_udn_red_ovn_layer2_switch */"
+nexthop             : []
+nexthops            : ["10.60.0.2"]
+options             : {}
+output_port         : []
+priority            : 1004
+
+_uuid               : 5c48863c-4d51-4d4c-987c-04d4d6115ad7
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-reply-traffic:ip:cluster_udn_red", "k8s.ovn.org/name"=EIP-No-Reroute-reply-traffic, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=cluster_udn_red, priority="102"}
+jump_chain          : []
+match               : "pkt.mark == 42"
+nexthop             : []
+nexthops            : []
+options             : {}
+output_port         : []
+priority            : 102
+
+_uuid               : 776827bc-b895-4af2-934c-4b2d8b53f4b1
+action              : reroute
+bfd_sessions        : []
+chain               : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+jump_chain          : []
+match               : "inport == \"rtos-tenant.blue_blue_ovn-worker\" && ip4.dst == 172.18.0.3 /* tenant.blue_blue_ovn-worker */"
+nexthop             : []
+nexthops            : ["10.20.2.2"]
+options             : {}
+output_port         : []
+priority            : 1004
+
+_uuid               : 0c4268dc-c5c5-4ec3-b17f-66ecca228e1c
+action              : reroute
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:100:blue-egress_tenant-blue/blue-a:ip4:tenant-blue_blue", "k8s.ovn.org/name"="blue-egress_tenant-blue/blue-a", "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=tenant-blue_blue, priority="100"}
+jump_chain          : []
+match               : "ip4.src == 10.20.2.3"
+nexthop             : []
+nexthops            : ["100.88.0.4"]
+options             : {pkt_mark="50000"}
+output_port         : []
+priority            : 100
+
+_uuid               : 8ae4c7ac-faba-4a21-8186-aa9ee8a6ae56
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-Pod-To-Node:ip4:cluster_udn_green", "k8s.ovn.org/name"=EIP-No-Reroute-Pod-To-Node, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=cluster_udn_green, priority="102"}
+jump_chain          : []
+match               : "(ip4.src == $a9243140183485747721 || ip4.src == $a13607449821398607916) && ip4.dst == $a1042611113178530741"
+nexthop             : []
+nexthops            : []
+options             : {pkt_mark="1008"}
+output_port         : []
+priority            : 102
+
+_uuid               : 6a3b522d-a018-4fb2-8359-e84adb318774
+action              : allow
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:102:EIP-No-Reroute-Pod-To-Join:ip4:tenant-blue_blue", "k8s.ovn.org/name"=EIP-No-Reroute-Pod-To-Join, "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=tenant-blue_blue, priority="102"}
+jump_chain          : []
+match               : "ip4.src == 10.20.0.0/16 && ip4.dst == 100.64.0.0/16"
+nexthop             : []
+nexthops            : []
+options             : {}
+output_port         : []
+priority            : 102
+
+_uuid               : fd93448e-f096-4f9f-b261-6984ea8a19e9
+action              : reroute
+bfd_sessions        : []
+chain               : []
+external_ids        : {ip-family=ip4, "k8s.ovn.org/id"="default-network-controller:EgressIP:100:demo-egress_demo/web-a:ip4:default", "k8s.ovn.org/name"="demo-egress_demo/web-a", "k8s.ovn.org/owner-controller"=default-network-controller, "k8s.ovn.org/owner-type"=EgressIP, network=default, priority="100"}
+jump_chain          : []
+match               : "ip4.src == 10.244.2.3"
+nexthop             : []
+nexthops            : ["100.88.0.4"]
+options             : {}
+output_port         : []
+priority            : 100

@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-# ABOUT: Validation: pods not covered by any port group in a namespace with NetworkPolicies
-# ABOUT: (disabled: needs [:MEMBER_OF] relationships the extractors do not emit).
+# ABOUT: Validation: running pods a NetworkPolicy selects whose port is not in the policy's port group.
+# ABOUT: Uses (:NetworkPolicy)-[:SELECTS]->(:Pod), [:MAPPED_TO] and (:LogicalSwitchPort)-[:MEMBER_OF]->(:PortGroup).
 """
 NetworkPolicy Coverage Validation
 =================================
-Detects Pods that bypass NetworkPolicy rules.
+Detects pods that bypass a NetworkPolicy that selects them.
 
 Use Case: UC12 from RUNTIME_KNOWLEDGE_GRAPH_PROPOSAL.md
-Invariant: Pods in namespaces with NetworkPolicies should have PortGroup membership
+Invariant: the zone of a pod adds the pod's logical switch port to the port
+group of every NetworkPolicy that selects it. That port group has external
+IDs k8s.ovn.org/owner-type=NetworkPolicy and k8s.ovn.org/name=<ns>:<name>
+(libovsdbops.PortGroupNetworkPolicy); the policy's ACLs apply to it. On a
+primary user defined network the member is the pod's port on that network,
+so any port of the pod counts.
 
 Common causes:
-- Label selector mismatch
-- NetworkPolicy not applied yet
-- PortGroup creation failed
-- Pod created before NetworkPolicy
+- ovnkube-controller failed to add the pod to the port group
+- The pod's labels changed and the update was not processed
 """
 
 import sys
@@ -26,34 +29,29 @@ from typing import List
 
 
 class NetworkPolicyCoverageValidation(SecurityValidation):
-    """Detect Pods bypassing NetworkPolicy rules."""
+    """Detect selected pods missing from their NetworkPolicy's port group."""
 
     def __init__(self, neo4j_session):
         super().__init__(neo4j_session)
         self.name = "network_policy_coverage_validation"
-        self.description = "Find Pods not covered by NetworkPolicy in protected namespaces"
+        self.description = "Find running pods a NetworkPolicy selects that are not in its port group"
         self.severity = "WARNING"
         self.threshold = 0
 
     def get_query_string(self) -> str:
-        """
-        Find Pods in namespaces with NetworkPolicies that don't have PortGroup membership.
-
-        This indicates the Pod may be bypassing security rules.
-        """
+        """Find (policy, pod) pairs where no port of the pod is in the policy's port group."""
         return """
-        MATCH (pod:Pod)
-        WHERE pod.namespace IS NOT NULL
-          AND EXISTS {
-            MATCH (np:NetworkPolicy {namespace: pod.namespace})
-          }
+        MATCH (np:NetworkPolicy)-[:SELECTS]->(pod:Pod {phase: 'Running'})
+        WHERE EXISTS { MATCH (pod)-[:MAPPED_TO]->(:LogicalSwitchPort) }
           AND NOT EXISTS {
-            MATCH (pod)-[:MAPPED_TO]->(:LogicalSwitchPort)-[:MEMBER_OF]->(:PortGroup)
+            MATCH (pod)-[:MAPPED_TO]->(:LogicalSwitchPort)-[:MEMBER_OF]->(pg:PortGroup {owner_type: 'NetworkPolicy'})
+            WHERE pg.owner_name = np.namespace + ':' + np.name
           }
         RETURN pod.name AS pod_name,
                pod.namespace AS namespace,
-               pod.labels AS labels,
-               pod.status AS status
+               pod.nodeName AS node,
+               np.name AS policy_name
+        ORDER BY namespace, pod_name, policy_name
         LIMIT 100
         """
 
@@ -64,46 +62,26 @@ class NetworkPolicyCoverageValidation(SecurityValidation):
         for record in cypher_results:
             pod_name = record.get("pod_name", "")
             namespace = record.get("namespace", "")
-            labels = record.get("labels", {})
-            status = record.get("status", {})
+            node = record.get("node", "")
+            policy = record.get("policy_name", "")
 
-            violation = ViolationDetail(
-                issue=f"Pod '{pod_name}' in namespace '{namespace}' may be bypassing NetworkPolicy",
+            violations.append(ViolationDetail(
+                issue=f"Pod '{namespace}/{pod_name}' is selected by NetworkPolicy '{policy}' but is not in its port group",
                 resource_type="Pod",
                 resource_name=pod_name,
                 namespace=namespace,
-                remediation=f"""Pod '{pod_name}' is not a member of any PortGroup but namespace has NetworkPolicies.
+                remediation=f"""Pod {namespace}/{pod_name} may not be protected by NetworkPolicy {policy}.
 
-Security Risk: This pod may not have network policy enforcement applied.
-
-Investigation:
-1. Check NetworkPolicies in namespace:
-   oc get networkpolicy -n {namespace}
-
-2. Check Pod labels:
-   oc get pod {pod_name} -n {namespace} --show-labels
-
-3. Check if labels match any NetworkPolicy selector:
-   oc get networkpolicy -n {namespace} -o yaml
-
-4. Check PortGroups for this pod:
-   oc exec ovnkube-master-xxxxx -- ovn-nbctl find Port_Group | grep {pod_name}
-
-5. Check ovnkube-master logs for PortGroup creation errors:
-   oc logs -n ovn-kubernetes ovnkube-master-xxxxx | grep "PortGroup.*{namespace}"
-
-Resolution:
-- If labels don't match any NetworkPolicy, this may be expected
-- If labels should match, check controller logs for errors
-- Verify NetworkPolicy spec.podSelector matches pod labels
+1. Check the pod's labels against the policy's podSelector:
+   kubectl get pod {pod_name} -n {namespace} --show-labels
+   kubectl get networkpolicy {policy} -n {namespace} -o yaml
+2. List the policy's port group on the pod's node (ovnkube-node pod on {node}:
+   kubectl -n ovn-kubernetes get pods -l app=ovnkube-node --field-selector spec.nodeName={node}):
+   kubectl -n ovn-kubernetes exec <pod> -c nb-ovsdb -- ovn-nbctl find Port_Group 'external_ids:"k8s.ovn.org/name"="{namespace}:{policy}"'
+3. Look for errors about the pod in that pod's controller log:
+   kubectl -n ovn-kubernetes logs <pod> -c ovnkube-controller | grep '{namespace}/{pod_name}'
 """,
-                metadata={{
-                    "labels": labels,
-                    "status": status,
-                    "has_network_policies": True,
-                    "has_port_group_membership": False
-                }}
-            )
-            violations.append(violation)
+                metadata={"policy": policy, "node": node}
+            ))
 
         return violations

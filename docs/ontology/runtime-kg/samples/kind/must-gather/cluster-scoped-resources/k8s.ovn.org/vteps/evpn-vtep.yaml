@@ -1,0 +1,25 @@
+apiVersion: k8s.ovn.org/v1
+kind: VTEP
+metadata:
+  annotations:
+    kubectl.kubernetes.io/last-applied-configuration: '{"apiVersion":"k8s.ovn.org/v1","kind":"VTEP","metadata":{"annotations":{},"name":"evpn-vtep"},"spec":{"cidrs":["172.18.0.0/16"],"mode":"Unmanaged"}}
+
+      '
+  creationTimestamp: '2026-12-02T22:16:12Z'
+  finalizers:
+  - k8s.ovn.org/vtep-protection
+  generation: 1
+  name: evpn-vtep
+  resourceVersion: '2546'
+  uid: c5be4dca-fda6-4be6-b667-5e964d02b050
+spec:
+  cidrs:
+  - 172.18.0.0/16
+  mode: Unmanaged
+status:
+  conditions:
+  - lastTransitionTime: '2026-12-02T22:16:12Z'
+    message: VTEP allocation succeeded
+    reason: Allocated
+    status: 'True'
+    type: Accepted

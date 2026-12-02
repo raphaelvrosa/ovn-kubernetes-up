@@ -22,7 +22,9 @@ Exit 1 with one line per problem when any of these holds:
   ovnk:sourceFile value is not an existing repository path;
 - extractor: a Neo4j node label or relationship type in the must-gather
   extractor sources is not recorded as ovnk:neo4jLabel or
-  ovnk:neo4jRelationship.
+  ovnk:neo4jRelationship;
+- owner-type: an OVN row owner type declared in the Go code has no controller
+  with ovnk:writesOwnerType, or a recorded owner type is not in the code.
 """
 
 import argparse
@@ -51,6 +53,11 @@ PATH_PROPERTIES = ("hasDocumentation", "hasTrafficFlowDocumentation", "sourceFil
 TERM_TYPES = (OWL.Class, OWL.ObjectProperty, OWL.DatatypeProperty, OWL.AnnotationProperty, RDF.Property)
 EXTRACTOR_DIRS = ("docs/ontology/runtime-kg/extractors", "docs/ontology/runtime-kg/loader")
 EXTRACTOR_SUFFIXES = (".py", ".cql", ".cypher")
+# Owner types of OVN rows (k8s.ovn.org/owner-type), declared as ownerType constants.
+OWNER_TYPES_FILE = "go-controller/pkg/libovsdb/ops/db_object_types.go"
+_OWNER_TYPE_RE = re.compile(r'ownerType\s*=\s*"([^"]+)"')
+# Declared but never written: the comment on the constant says it is kept to sync old rows.
+SYNC_ONLY_OWNER_TYPES = {"NetworkPolicyPortIndexOwnerType"}
 GENERATORS: Tuple[Tuple[str, Callable[[Sequence[str]], int]], ...] = (
     ("generate_crds.py", generate_crds.main),
     ("generate_ovn_tables.py", generate_ovn_tables.main),
@@ -231,6 +238,21 @@ def check_extractors(graphs: Graphs, sources: Sequence[Path]) -> List[str]:
     return problems
 
 
+def check_owner_types(repo_root: Path, graphs: Graphs) -> List[str]:
+    """Report code owner types no controller writes, and recorded owner types the code does not declare."""
+    go_file = repo_root / OWNER_TYPES_FILE
+    if not go_file.is_file():
+        return [f"owner-type: {OWNER_TYPES_FILE} not found"]
+    declared = set(_OWNER_TYPE_RE.findall(go_file.read_text(encoding="utf-8")))
+    recorded = sorted(_union(graphs).subject_objects(URIRef(OVNK + "writesOwnerType")))
+    written = {str(value) for _, value in recorded}
+    problems = [f"owner-type: {name} ({OWNER_TYPES_FILE}) has no controller with ovnk:writesOwnerType"
+                for name in sorted(declared - SYNC_ONLY_OWNER_TYPES - written)]
+    problems += [f"owner-type: {_short(subject)} ovnk:writesOwnerType {str(value)!r} is not an owner type "
+                 f"in {OWNER_TYPES_FILE}" for subject, value in recorded if str(value) not in declared]
+    return problems
+
+
 def summary(graphs: Graphs) -> str:
     """Return a one-line count of the main kinds of terms."""
     union = _union(graphs)
@@ -254,6 +276,7 @@ def run(repo_root: Path, schema_dir: Path, extractor_dirs: Sequence[str]) -> Lis
     problems += check_retired_namespaces(schema_dir)
     problems += check_paths(repo_root, graphs)
     problems += check_extractors(graphs, extractor_sources(repo_root, extractor_dirs))
+    problems += check_owner_types(repo_root, graphs)
     print(summary(graphs))
     return problems
 

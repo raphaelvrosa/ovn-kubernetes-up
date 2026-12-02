@@ -37,8 +37,8 @@ class DuplicateIPsValidation(InvariantValidation):
 Duplicate IPs detected - will cause traffic routing failures:
 1. Check which pod is actually using the IP (ping, ARP)
 2. Delete the pod that's not responding
-3. Investigate IPAM for the subnet
-4. Check for IP pool exhaustion: ovn-nbctl show
+3. Look for IP allocation errors in the ovnkube-controller log of the ovnkube-node
+   pods on both nodes: kubectl -n ovn-kubernetes logs <pod> -c ovnkube-controller
 """
 
     def get_query_string(self) -> str:
@@ -104,8 +104,9 @@ Pods affected:
 Recommended action:
 1. Verify which pod is responding: ping {dup_ip}
 2. Delete the newer pod ({newer_pod}) and let it recreate with new IP
-3. If both are stuck, delete both and investigate IPAM
-4. Check IP pool: ovn-nbctl find Logical_Switch_Port addresses
+3. Check which ports carry the address on each node (ovnkube-node pod on the node:
+   kubectl -n ovn-kubernetes get pods -l app=ovnkube-node --field-selector spec.nodeName=<node>):
+   kubectl -n ovn-kubernetes exec <pod> -c nb-ovsdb -- ovn-nbctl find Logical_Switch_Port 'external_ids:pod="true"' | grep -B3 '{dup_ip}'
 """,
                 metadata={
                     "duplicate_ip": dup_ip,

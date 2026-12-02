@@ -1,0 +1,181 @@
+_uuid               : df740e60-3697-42eb-8bdc-5bbbcdead33b
+acls                : [4a9e54dc-1428-4636-96dd-5c791900464e, d1a770de-1172-4dd8-a66f-d7ac169ef71c]
+copp                : []
+dns_records         : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/role"=primary, "k8s.ovn.org/topology"=layer3}
+forwarding_groups   : []
+load_balancer       : []
+load_balancer_group : [5bd11f2d-bf0e-4ff4-a24c-fc3b026f79a6, 7041feee-8124-4ccf-a643-42c950b0f281]
+name                : cluster_udn_green_ovn-control-plane
+other_config        : {exclude_ips="10.40.2.2", subnet="10.40.2.0/24"}
+ports               : [60215c71-d0fb-4984-841a-0342c8c4aa4f, 67dfe941-e9d7-4875-bd19-8b0d07cb128b]
+qos_rules           : [420f790c-2bb5-45bf-9b7d-72c0abb26164]
+
+_uuid               : e18bcd08-2f6b-437a-9d4c-1bb9a06c67d5
+acls                : []
+copp                : []
+dns_records         : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/topology"=layer3}
+forwarding_groups   : []
+load_balancer       : []
+load_balancer_group : []
+name                : cluster_udn_green_join
+other_config        : {}
+ports               : [b0ed699c-55d0-4d95-8bf4-805245aed7c2, d1eaf9f6-860c-4918-91f7-09c78403a915]
+qos_rules           : []
+
+_uuid               : 11e17e49-30e1-4fd6-83e8-4df5361d7639
+acls                : []
+copp                : []
+dns_records         : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/role"=primary, "k8s.ovn.org/topology"=layer3}
+forwarding_groups   : []
+load_balancer       : []
+load_balancer_group : []
+name                : ext_tenant.blue_blue_ovn-control-plane
+other_config        : {}
+ports               : [344bb7df-1e22-45f0-9c48-a2f87a6ccc44, 41b38065-116c-4527-adfc-58f97ff371ce]
+qos_rules           : []
+
+_uuid               : d3ae9722-b794-4477-a1c2-e327a2f55fd8
+acls                : []
+copp                : []
+dns_records         : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/role"=primary, "k8s.ovn.org/topology"=layer3}
+forwarding_groups   : []
+load_balancer       : []
+load_balancer_group : []
+name                : ext_cluster_udn_green_ovn-control-plane
+other_config        : {}
+ports               : [3851f2f9-d15a-4004-b1e0-b0d6b52aef01, 48a9fc21-c1c6-4ee1-80c7-79fa757672e7]
+qos_rules           : []
+
+_uuid               : 62b8e26a-b6f2-4510-890f-2f51efbd629a
+acls                : []
+copp                : []
+dns_records         : []
+external_ids        : {}
+forwarding_groups   : []
+load_balancer       : []
+load_balancer_group : []
+name                : join
+other_config        : {}
+ports               : [3cdcac2e-7ec6-458e-b76b-c693351aa81d, e4987f66-291c-4519-bae4-bfa6bbc0094c]
+qos_rules           : []
+
+_uuid               : 31a6fe73-1603-42fd-842a-af9af8af7847
+acls                : [05002b72-bb82-4273-9bf6-43abb5d76af2, 794e7982-f068-47a9-827d-ac5cffa270df]
+copp                : []
+dns_records         : []
+external_ids        : {}
+forwarding_groups   : []
+load_balancer       : [1d79f410-a159-4360-871b-72d5d451ef12, ddda6c7f-0b78-479b-bd86-c5699732ae22, eed7944f-b2c5-4880-9c53-394b8462b520]
+load_balancer_group : [0c422b97-1056-45b2-9387-c7748a0cdf18, 5f045205-e306-436e-a0d3-7e27f0bac27e]
+name                : ovn-control-plane
+other_config        : {subnet="10.244.1.0/24"}
+ports               : [081ad47f-ef6c-49d7-9cb7-44ff62072644, ea4888d0-99c8-44ee-9e0b-24f2fb1368d1]
+qos_rules           : [e4e9d4d3-528b-4909-bf23-2a191e3b7b95]
+
+_uuid               : 6e110d8b-84d6-4caa-96dd-4457015b76e7
+acls                : []
+copp                : []
+dns_records         : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/role"=primary, "k8s.ovn.org/topology"=layer2}
+forwarding_groups   : []
+load_balancer       : []
+load_balancer_group : []
+name                : ext_cluster_udn_red_ovn-control-plane
+other_config        : {}
+ports               : [4f902d54-2991-4e5d-ac9c-8c888e7f3291, c2fb2b74-4ce9-4f54-b641-d14bc48be7dc]
+qos_rules           : []
+
+_uuid               : 245e65bb-cafa-43dd-b052-ce97208e4ce4
+acls                : []
+copp                : []
+dns_records         : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_green, "k8s.ovn.org/role"=primary, "k8s.ovn.org/topology"=layer3}
+forwarding_groups   : []
+load_balancer       : []
+load_balancer_group : []
+name                : cluster_udn_green_transit_switch
+other_config        : {interconn-ts=cluster_udn_green_transit_switch, mcast_flood_unregistered="true", mcast_querier="false", mcast_snoop="true", requested-tnl-key="16711685"}
+ports               : [13a26660-e9f5-4aa2-82e1-e0fe8b7e0bd8, 66494b56-65ad-42d8-b45d-3eef5e3400d6, ff90b3d5-0ff7-4ecf-9770-955c399a1ba0]
+qos_rules           : []
+
+_uuid               : a659afa4-52c3-46b5-9dde-5c5ff80853b1
+acls                : []
+copp                : []
+dns_records         : []
+external_ids        : {}
+forwarding_groups   : []
+load_balancer       : []
+load_balancer_group : []
+name                : ext_ovn-control-plane
+other_config        : {}
+ports               : [066f3502-d4f9-416a-907f-f81764c3eb49, 7755882d-bdd5-4f0f-965a-333e3908f11b]
+qos_rules           : []
+
+_uuid               : 246ac455-b6c7-404d-afa0-4caf549a6a19
+acls                : []
+copp                : []
+dns_records         : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/role"=primary, "k8s.ovn.org/topology"=layer3}
+forwarding_groups   : []
+load_balancer       : []
+load_balancer_group : []
+name                : tenant.blue_blue_transit_switch
+other_config        : {interconn-ts=tenant.blue_blue_transit_switch, mcast_flood_unregistered="true", mcast_querier="false", mcast_snoop="true", requested-tnl-key="16711684"}
+ports               : [8decd918-9f17-4346-9f62-f194c4c07e13, ecf3465e-c7c1-4593-81a9-9c1d055e7d05, fa7d0d34-6276-4bce-b149-c82e7f8cb5f2]
+qos_rules           : []
+
+_uuid               : 7a1f945d-5b83-4b8d-a25d-286c19268247
+acls                : []
+copp                : []
+dns_records         : []
+external_ids        : {}
+forwarding_groups   : []
+load_balancer       : []
+load_balancer_group : []
+name                : transit_switch
+other_config        : {interconn-ts=transit_switch, mcast_flood_unregistered="true", mcast_querier="false", mcast_snoop="true", requested-tnl-key="16711683"}
+ports               : [0105f226-4bdc-4496-bc5c-198da192abe4, 39d15a49-b398-4ff3-bde0-c999204f55be, ce895305-5892-4a68-9707-ff38aca21a89]
+qos_rules           : []
+
+_uuid               : 71eb3bf6-f3e2-4410-ad85-46cad2cc4786
+acls                : [18654566-d6a9-45f2-a8fa-d6f298fb8553, 4e088af4-dae9-4459-9939-19b48945b1e1, e638b8c3-54dc-4348-bcd5-68b368d635b1]
+copp                : []
+dns_records         : []
+external_ids        : {"k8s.ovn.org/network"=cluster_udn_red, "k8s.ovn.org/role"=primary, "k8s.ovn.org/topology"=layer2}
+forwarding_groups   : []
+load_balancer       : []
+load_balancer_group : [0354d1d3-6826-40ca-a8b9-2377e4205cfd, be46092c-b1a7-440d-92b9-9eb1e8cb19e5]
+name                : cluster_udn_red_ovn_layer2_switch
+other_config        : {mcast_flood_unregistered="true", mcast_querier="false", mcast_snoop="true", subnet="10.60.0.0/16"}
+ports               : [68066f68-4ff2-474a-83d2-04f420721b21, e7a74a25-732d-4333-a6a0-a56099777147, ee47d349-0739-4e2e-86e1-d990df58592b]
+qos_rules           : [4a70c5fd-ea9d-45c6-82bb-c1c47fc81d5a]
+
+_uuid               : 6ecc48a6-eccb-44a9-9714-c27643b4b486
+acls                : [f1822c64-ef73-4099-882c-23d482ff1b79]
+copp                : []
+dns_records         : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/role"=primary, "k8s.ovn.org/topology"=layer3}
+forwarding_groups   : []
+load_balancer       : []
+load_balancer_group : [9e3027bb-5c2e-42f4-a415-72c5bd408cd3, a1c16d17-4c72-4687-b83e-da7b4bb207fa]
+name                : tenant.blue_blue_ovn-control-plane
+other_config        : {subnet="10.20.1.0/24"}
+ports               : [10abbaea-fc6b-4803-a4f9-d14afe676b0e, c6080884-c05c-4d9c-a879-859b7a8d7285]
+qos_rules           : [7854e2bd-8d19-4c71-aa29-8ce4f7f8dec1]
+
+_uuid               : 9825deef-613d-41c9-ad50-d9e9c717a861
+acls                : []
+copp                : []
+dns_records         : []
+external_ids        : {"k8s.ovn.org/network"=tenant-blue_blue, "k8s.ovn.org/topology"=layer3}
+forwarding_groups   : []
+load_balancer       : []
+load_balancer_group : []
+name                : tenant.blue_blue_join
+other_config        : {}
+ports               : [24fc4fde-129b-4925-9dec-a87947de901a, e2411711-b1f6-41c0-b9c8-c613cc73bbbd]
+qos_rules           : []

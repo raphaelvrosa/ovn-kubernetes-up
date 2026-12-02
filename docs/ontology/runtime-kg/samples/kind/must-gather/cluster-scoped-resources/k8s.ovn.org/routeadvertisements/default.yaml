@@ -1,0 +1,38 @@
+apiVersion: k8s.ovn.org/v1
+kind: RouteAdvertisements
+metadata:
+  annotations:
+    meta.helm.sh/release-name: ovn-kubernetes
+    meta.helm.sh/release-namespace: default
+  creationTimestamp: '2026-12-02T22:10:02Z'
+  generation: 1
+  labels:
+    app.kubernetes.io/managed-by: Helm
+  name: default
+  resourceVersion: '2168'
+  uid: 1313f364-db55-4630-b1e0-940761074990
+spec:
+  advertisements:
+  - PodNetwork
+  frrConfigurationSelector:
+    matchLabels:
+      name: receive-all
+  networkSelectors:
+  - networkSelectionType: DefaultNetwork
+  nodeSelector: {}
+status:
+  conditions:
+  - lastTransitionTime: '2026-12-02T22:13:26Z'
+    message: ovn-kubernetes cluster-manager validated the resource and requested the
+      necessary configuration changes
+    observedGeneration: 1
+    reason: Accepted
+    status: 'True'
+    type: Accepted
+  - lastTransitionTime: '2026-12-02T22:13:26Z'
+    message: All requested node configurations were applied
+    observedGeneration: 1
+    reason: ConfigurationSucceeded
+    status: 'False'
+    type: Degraded
+  status: Accepted

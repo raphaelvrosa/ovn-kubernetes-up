@@ -1,0 +1,46 @@
+apiVersion: frrk8s.metallb.io/v1beta1
+kind: FRRConfiguration
+metadata:
+  annotations:
+    k8s.ovn.org/route-advertisements: default/receive-all/ovn-worker2
+    k8s.ovn.org/route-advertisements-validated: 'true'
+  creationTimestamp: '2026-12-02T22:13:26Z'
+  generateName: ovnk-generated-
+  generation: 1
+  labels:
+    k8s.ovn.org/route-advertisements: default
+    k8s.ovn.org/route-advertisements-node: ovn-worker2
+  name: ovnk-generated-b76nx
+  namespace: frr-k8s-system
+  resourceVersion: '2166'
+  uid: dc8d1593-0d67-4af6-b7ee-0044243593be
+spec:
+  bgp:
+    routers:
+    - asn: 64512
+      neighbors:
+      - address: 172.18.0.5
+        asn: 64512
+        disableMP: true
+        dualStackAddressFamily: false
+        passwordSecret: {}
+        toAdvertise:
+          allowed:
+            mode: filtered
+            prefixes:
+            - 10.244.0.0/24
+          nextHop: {}
+        toReceive:
+          allowed:
+            mode: filtered
+            prefixes:
+            - prefix: 172.26.0.0/16
+      prefixes:
+      - 10.244.0.0/24
+  nodeSelector:
+    matchLabels:
+      kubernetes.io/hostname: ovn-worker2
+  raw:
+    priority: 10
+    rawConfig: "router bgp 64512\n address-family ipv4 unicast\n  neighbor 172.18.0.5\
+      \ allowas-in origin\n exit-address-family\nexit\n!\n"

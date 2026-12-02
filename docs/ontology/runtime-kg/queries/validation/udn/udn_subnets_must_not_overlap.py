@@ -44,9 +44,7 @@ class UDNSubnetsMustNotOverlapValidation(InvariantValidation):
 UDN subnet overlap detected:
 1. Review UDN subnet allocations across all namespaces
 2. Choose non-overlapping CIDR blocks for each UDN
-3. Update UDN spec with new subnet
-4. Consider using an IPAM system for subnet allocation
-5. Document subnet allocations to prevent future conflicts
+3. The UDN spec cannot be edited: delete the UDN and create it with the new subnet
 """
 
     def get_query_string(self) -> str:
@@ -116,14 +114,11 @@ Resolution:
    - Option A: Change {name1} subnet to a different range
    - Option B: Change {name2} subnet to a different range
 
-3. Update UDN spec:
-   kubectl edit udn {name1} -n {namespace1}
-   # OR
-   kubectl edit udn {name2} -n {namespace2}
+3. The UDN spec is immutable: delete one UDN (after moving its pods) and
+   create it again with the new subnet:
+   kubectl delete udn {name2} -n {namespace2}
 
 4. Verify no other UDNs use the new subnet range
-
-5. Document subnet allocations to prevent future conflicts
 """,
                     metadata={
                         "udn1": f"{namespace1}/{name1}",

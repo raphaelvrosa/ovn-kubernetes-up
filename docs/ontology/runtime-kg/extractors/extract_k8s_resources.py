@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ABOUT: Extracts Kubernetes resources (Pods, Services, Namespaces, policies, egress CRDs)
+# ABOUT: Extracts Kubernetes resources (Nodes, Pods, Services, Namespaces, policies, egress CRDs)
 # ABOUT: from a must-gather and emits Neo4j Cypher statements for them.
 """
 Kubernetes Resources Extractor for Runtime Knowledge Graph
@@ -7,11 +7,12 @@ Kubernetes Resources Extractor for Runtime Knowledge Graph
 Extracts Kubernetes resources from must-gather and generates Neo4j Cypher statements.
 
 Extracts:
+- Nodes (name, internal IPs, Ready, OVN chassis ID, host masquerade IPs)
 - Pods (name, namespace, IP, labels, node, phase, containers)
 - Services (name, namespace, type, clusterIP, selector, ports)
 - Namespaces (name, labels, annotations)
-- NetworkPolicies (name, namespace, podSelector, ingress/egress rules)
-- EgressIPs (name, egressIPs, namespaceSelector, podSelector)
+- NetworkPolicies (name, namespace, podSelector, ingress/egress rules, rule count) and the pods they select
+- EgressIPs (name, egressIPs, namespaceSelector, podSelector), their assigned nodes and selected pods
 - EgressFirewalls (name, namespace, egress rules)
 - EgressServices (name, namespace, sourceIPBy, nodeSelector)
 - AdminNetworkPolicies (name, priority, subject, rules)
@@ -32,6 +33,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from extractors.cli import run_extractor_cli
+from extractors.extract_k8s_cluster import K8sClusterObjectsMixin
 
 # Configure logging
 logging.basicConfig(
@@ -41,13 +43,18 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-class K8sResourceExtractor:
+class K8sResourceExtractor(K8sClusterObjectsMixin):
     """Extracts Kubernetes resources and generates Cypher statements."""
 
     def __init__(self, must_gather_path: Path):
         self.must_gather_path = must_gather_path
         self.cypher_statements = []
+        # Kept while extracting, for the selector links of NetworkPolicies and EgressIPs
+        self.namespace_labels: Dict[str, Dict[str, str]] = {}
+        self.pods: List[Dict[str, Any]] = []
+        self.nodes: Dict[str, list] = {}
         self.stats = {
+            'nodes': 0,
             'pods': 0,
             'services': 0,
             'namespaces': 0,
@@ -63,8 +70,10 @@ class K8sResourceExtractor:
         """Extract all Kubernetes resources and return Cypher statements."""
         logger.info(f"Extracting Kubernetes resources from: {self.must_gather_path}")
 
-        # Extract in order: Namespaces first (referenced by other resources)
+        # Extract in order: Namespaces first (referenced by other resources),
+        # then Nodes and Pods, which the EgressIP and NetworkPolicy links need
         self.extract_namespaces()
+        self.extract_nodes()
         self.extract_pods()
         self.extract_services()
         self.extract_networkpolicies()
@@ -143,6 +152,7 @@ class K8sResourceExtractor:
                 logger.warning(f"Namespace without name in {file_path}")
                 continue
 
+            self.namespace_labels[name] = metadata.get('labels', {}) or {}
             labels = self._json_string(metadata.get('labels', {}))
             annotations = self._json_string(metadata.get('annotations', {}))
 
@@ -185,7 +195,10 @@ class K8sResourceExtractor:
             pod_ip = status.get('podIP', '')
             host_ip = status.get('hostIP', '')
             node_name = spec.get('nodeName', '')
+            host_network = bool(spec.get('hostNetwork', False))
             phase = status.get('phase', 'Unknown')
+            self.pods.append({'namespace': namespace, 'name': name, 'hostNetwork': host_network,
+                              'labels': metadata.get('labels', {}) or {}})
 
             # Extract container info
             containers = spec.get('containers', [])
@@ -198,6 +211,7 @@ class K8sResourceExtractor:
   podIP: '{self._escape_string(pod_ip)}',
   hostIP: '{self._escape_string(host_ip)}',
   nodeName: '{self._escape_string(node_name)}',
+  hostNetwork: {str(host_network).lower()},
   phase: '{self._escape_string(phase)}',
   labels: '{self._escape_string(labels)}',
   annotations: '{self._escape_string(annotations)}',
@@ -290,6 +304,9 @@ CREATE (s)-[:IN_NAMESPACE]->(ns);"""
             policy_types = self._json_string(spec.get('policyTypes', []))
             ingress = self._json_string(spec.get('ingress', []))
             egress = self._json_string(spec.get('egress', []))
+            # OVN-Kubernetes builds ACLs for every ingress and egress rule,
+            # whatever policyTypes says (createNetworkPolicy).
+            rule_count = len(spec.get('ingress') or []) + len(spec.get('egress') or [])
 
             cypher = f"""CREATE (np:NetworkPolicy {{
   name: '{self._escape_string(name)}',
@@ -297,7 +314,8 @@ CREATE (s)-[:IN_NAMESPACE]->(ns);"""
   podSelector: '{self._escape_string(pod_selector)}',
   policyTypes: '{self._escape_string(policy_types)}',
   ingress: '{self._escape_string(ingress)}',
-  egress: '{self._escape_string(egress)}'
+  egress: '{self._escape_string(egress)}',
+  ruleCount: {rule_count}
 }});"""
 
             self.cypher_statements.append(cypher)
@@ -311,44 +329,15 @@ CREATE (np)-[:IN_NAMESPACE]->(ns);"""
 
             self.stats['networkpolicies'] += 1
 
-    def extract_egressips(self):
-        """Extract EgressIP resources."""
-        logger.info("Extracting EgressIPs...")
-
-        # Find EgressIP YAML files
-        eip_files = self._find_yaml_files("**/cluster-scoped-resources/k8s.ovn.org/egressips/*.yaml")
-
-        for file_path in eip_files:
-            eip_data = self._load_yaml(file_path)
-            if not eip_data or eip_data.get('kind') != 'EgressIP':
+            match_np = (f"MATCH (np:NetworkPolicy {{name: '{self._escape_string(name)}', "
+                        f"namespace: '{self._escape_string(namespace)}'}})")
+            try:
+                pods = self._selected_pods([namespace], spec.get('podSelector', {}))
+            except ValueError as e:
+                logger.error(f"NetworkPolicy {namespace}/{name}: {e}")
+                self.stats['errors'] += 1
                 continue
-
-            metadata = eip_data.get('metadata', {})
-            spec = eip_data.get('spec', {})
-            status = eip_data.get('status', {})
-
-            name = metadata.get('name')
-
-            if not name:
-                logger.warning(f"EgressIP without name in {file_path}")
-                continue
-
-            egress_ips = self._json_string(spec.get('egressIPs', []))
-            namespace_selector = self._json_string(spec.get('namespaceSelector', {}))
-            pod_selector = self._json_string(spec.get('podSelector', {}))
-            items = self._json_string(status.get('items', []))
-
-            cypher = f"""CREATE (eip:EgressIP {{
-  name: '{self._escape_string(name)}',
-  egressIPs: '{self._escape_string(egress_ips)}',
-  namespaceSelector: '{self._escape_string(namespace_selector)}',
-  podSelector: '{self._escape_string(pod_selector)}',
-  statusItems: '{self._escape_string(items)}'
-}});"""
-
-            self.cypher_statements.append(cypher)
-
-            self.stats['egressips'] += 1
+            self.cypher_statements.extend(self._selects_statements(match_np, 'np', pods))
 
     def extract_egressfirewalls(self):
         """Extract EgressFirewall resources."""

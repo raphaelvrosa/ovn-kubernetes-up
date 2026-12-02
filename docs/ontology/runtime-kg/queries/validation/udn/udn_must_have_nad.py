@@ -38,11 +38,10 @@ class UDNMustHaveNADValidation(InvariantValidation):
         self.threshold = 0  # Any UDN without NAD is critical
         self.remediation_template = """
 UDN missing NetworkAttachmentDefinition:
-1. Check clustermanager-nad-controller logs
-2. Verify NAD was created in same namespace as UDN
-3. Check UDN status field for NAD creation errors
-4. Verify NAD name matches UDN name
-5. Recreate NAD if missing: it should be auto-created by controller
+1. Review the UDN status conditions for NAD creation errors
+2. Look for errors in the cluster manager log:
+   kubectl -n ovn-kubernetes logs deployment/ovnkube-control-plane -c ovnkube-cluster-manager
+3. The cluster manager creates the NAD with the UDN's name in its namespace
 """
 
     def get_query_string(self) -> str:
@@ -84,7 +83,7 @@ UDN missing NetworkAttachmentDefinition:
                 namespace=namespace,
                 remediation=f"""UDN '{name}' missing NetworkAttachmentDefinition.
 
-The NAD should be automatically created by the clustermanager-nad-controller.
+The cluster manager's UDN controller creates the NAD, with the UDN's name, in its namespace.
 
 Troubleshooting:
 1. Check UDN status:
@@ -93,16 +92,15 @@ Troubleshooting:
 2. Check for NAD in same namespace:
    kubectl get network-attachment-definitions -n {namespace}
 
-3. Check controller logs:
-   kubectl logs -n ovn-kubernetes deployment/ovnkube-cluster-manager | grep NAD
+3. Check the cluster manager log:
+   kubectl -n ovn-kubernetes logs deployment/ovnkube-control-plane -c ovnkube-cluster-manager | grep '{namespace}/{name}'
 
 4. Verify controller is watching UDN events:
    kubectl get events -n {namespace} --field-selector involvedObject.name={name}
 
 5. If NAD missing, check controller error messages in UDN status
 
-6. Manual NAD recreation (if needed):
-   The NAD should match UDN spec with network name: {namespace}_{name.replace('-', '_')}
+6. The NAD's network name is {namespace}_{name}; do not create it by hand, the controller owns it.
 """,
                 metadata={
                     "topology": topology,
