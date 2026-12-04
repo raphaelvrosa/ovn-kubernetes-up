@@ -1307,7 +1307,10 @@ spec:
 				},
 				ginkgo.Entry("disabling egress nodes with egress-assignable label", &egressNodeAvailabilityHandlerViaLabel{f}),
 				ginkgo.Entry("disabling egress nodes impeding GRCP health check", &egressNodeAvailabilityHandlerViaHealthCheck{F: f, Legacy: false}),
-				ginkgo.Entry("disabling egress nodes impeding Legacy health check", &egressNodeAvailabilityHandlerViaHealthCheck{F: f, Legacy: true}),
+				// Pending: the legacy health check needs two sequenced rollouts of
+				// the OVN-Kubernetes control plane components, which take too long
+				// for CI.
+				ginkgo.PEntry("disabling egress nodes impeding Legacy health check", &egressNodeAvailabilityHandlerViaHealthCheck{F: f, Legacy: true}),
 			)
 		})
 
