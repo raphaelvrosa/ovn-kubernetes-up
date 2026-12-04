@@ -1110,8 +1110,13 @@ var _ = ginkgo.Describe("e2e egress IP validation", feature.EgressIP, func() {
 		*/
 		ginkgo.Describe("[OVN network] Using different methods to disable a node's availability for egress", func() {
 			ginkgo.AfterEach(func() {
+				// A spec that skips itself before choosing a handler has nothing to restore.
+				if usedEgressNodeAvailabilityHandler == nil {
+					return
+				}
 				usedEgressNodeAvailabilityHandler.Restore(egress1Node.name)
 				usedEgressNodeAvailabilityHandler.Restore(egress2Node.name)
+				usedEgressNodeAvailabilityHandler = nil
 			})
 
 			ginkgo.DescribeTable("Should validate the egress IP functionality against remote hosts",
