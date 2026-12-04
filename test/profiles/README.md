@@ -61,6 +61,26 @@ Further optional keys: `image_family` (`ubuntu`; Fedora when unset),
 final step) and `local-kind-registry` (`true`).
 
 
+## Shards
+
+A lane whose suites take too long for one job is split into shards:
+`shards: core egressip rest cnc` makes the matrix run one job per shard, named
+`e2e (<lane>/<shard>)`. What each shard runs is defined once, in the
+`shard_filters` table of `test/scripts/lane-env.sh`: the suite it narrows and
+the label, file or suite filters `e2e-cp.sh` applies to that suite.
+
+The shards of a lane must together select exactly the specs of the whole lane,
+each in one shard only. The `e2e shards` CI job checks every sharded lane with
+a Ginkgo dry run; locally:
+
+```shell
+make -C test check-shards
+test/scripts/run-profile.sh --check-shards <lane>
+```
+
+Address one shard as `<lane>/<shard>`, for example
+`make -C test run-profile PROFILE=network-segmentation-shared-ipv6/core`.
+
 ## Running a lane locally
 
 ```shell
@@ -101,4 +121,5 @@ An exported `WHAT` narrows a run or a listing to that suite or spec, as with
 conformance and traffic flow tests. Unset `WHAT` to run or list the whole lane.
 `WHAT` applies to the `test/e2e` suites only: the `shard-conformance` and
 `no-uplink` lanes run their fixed upstream focus, and on
-`traffic-flow-test-only` a set `WHAT` skips the traffic flow run altogether.
+`traffic-flow-test-only` a set `WHAT` skips the traffic flow run altogether. On
+a shard, `WHAT` may only name the shard's own suite.
