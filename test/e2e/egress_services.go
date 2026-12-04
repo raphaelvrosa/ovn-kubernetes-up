@@ -84,6 +84,14 @@ var _ = ginkgo.Describe("EgressService", feature.EgressService, func() {
 		}
 	}
 
+	// The "ipv6 pods" entries need a cluster with IPv6 enabled. Tables that do
+	// not call skipIfProtoNotAvailableFn use this to skip them on IPv4-only lanes.
+	skipIPv6PodsOnIPv4OnlyPlatform := func(protocol v1.IPFamily) {
+		if protocol == v1.IPv6Protocol && !isPlatformIPv6Enabled() {
+			ginkgo.Skip("IPv6 entries need a cluster with IPv6 enabled")
+		}
+	}
+
 	ginkgo.BeforeEach(func() {
 		providerCtx = infraprovider.Get().NewTestContext()
 		var err error
@@ -1171,6 +1179,7 @@ spec:
 	ginkgo.DescribeTable("[LGW] Should validate ingress reply traffic uses the Network",
 		func(protocol v1.IPFamily, isIPv6 bool) {
 			skipIPv4PodsOnIPv6Platform(protocol)
+			skipIPv6PodsOnIPv4OnlyPlatform(protocol)
 			if !isLocalGWModeEnabled() {
 				ginkgo.Skip("LGW tests require local gateway mode")
 			}
@@ -1562,6 +1571,7 @@ spec:
 		ginkgo.DescribeTable("[LGW] Should validate pods on different networks can reach different clients with same ip without SNAT",
 			func(protocol v1.IPFamily) {
 				skipIPv4PodsOnIPv6Platform(protocol)
+				skipIPv6PodsOnIPv4OnlyPlatform(protocol)
 				if !isLocalGWModeEnabled() {
 					ginkgo.Skip("LGW tests require local gateway mode")
 				}
