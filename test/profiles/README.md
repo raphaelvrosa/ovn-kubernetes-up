@@ -59,6 +59,26 @@ Further optional keys: `image_family` (`ubuntu`; Fedora when unset),
 final step) and `local-kind-registry` (`true`).
 
 
+## Shards
+
+A lane whose suites take too long for one job is split into shards:
+`shards: core egressip rest cnc` makes the matrix run one job per shard, named
+`e2e (<lane>/<shard>)`. What each shard runs is defined once, in the
+`shard_filters` table of `test/scripts/lane-env.sh`: the suite it narrows and
+the label, file or suite filters `e2e-cp.sh` applies to that suite.
+
+The shards of a lane must together select exactly the specs of the whole lane,
+each in one shard only. The `e2e shards` CI job checks every sharded lane with
+a Ginkgo dry run; locally:
+
+```shell
+make -C test check-shards
+test/scripts/run-profile.sh --check-shards <lane>
+```
+
+Address one shard as `<lane>/<shard>`, for example
+`make -C test run-profile PROFILE=network-segmentation-shared-ipv6/core`.
+
 ## Running a lane locally
 
 ```shell

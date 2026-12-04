@@ -4,8 +4,10 @@
 
 # Print the e2e job matrix as one line of JSON, {"include": [...]}, with one
 # entry per profile in test/profiles: the profile name under "profile" plus
-# its keys and values, all strings. A key that lane-env.sh does not know
-# fails the run, so a typo cannot silently drop a setting.
+# its keys and values, all strings. A profile with a "shards" key gets one
+# entry per shard instead, with the shard name under "shard". A key that
+# lane-env.sh does not know fails the run, so a typo cannot silently drop a
+# setting.
 #
 # Usage: e2e-matrix.sh [profiles-dir]
 
@@ -17,7 +19,7 @@ known_keys=" target gateway-mode ipfamily disable-snat-multiple-gws second-bridg
   cni-mode image_family num-workers forwarding dns-name-resolver
   network-segmentation traffic-flow-tests routeadvertisements evpn no-overlay
   advertised-udn-isolation-mode disable-udn-arp-ndp-flood skip-disruptive
-  local-kind-registry "
+  local-kind-registry shards "
 
 shopt -s nullglob
 profiles=("${profiles_dir}"/*.yaml)
@@ -47,5 +49,8 @@ for profile in "${profiles[@]}"; do
   done <<< "${pairs}"
   printf '%s\n' "${pairs}" | jq -R -s --arg profile "${name}" '
     [split("\n")[] | select(length > 0) | split("\t") | {(.[0]): .[1]}]
-    | add | {profile: $profile} + .'
+    | add | {profile: $profile} + .
+    | if .shards then (.shards | split(" ") | map(select(length > 0))) as $shards
+        | del(.shards) as $lane | $shards[] | $lane + {shard: .}
+      else . end'
 done | jq -c -s '{include: .}'
