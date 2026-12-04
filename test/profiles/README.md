@@ -58,3 +58,16 @@ Further optional keys: `image_family` (`ubuntu`; Fedora when unset),
 (`true`), `skip-disruptive` (`true`: the Disruptive specs run in their own
 final step) and `local-kind-registry` (`true`).
 
+
+## Running a lane locally
+
+```shell
+make -C test run-profile PROFILE=<name>                    # run the lane on a kind cluster
+make -C test run-profile PROFILE=<name> MODE=--list-specs  # list the specs it selects
+make -C test run-profile PROFILE=<name> MODE=--print-env   # print its environment
+```
+
+`--list-specs` runs each of the lane's `test/e2e` suites through Ginkgo's dry
+run (`DRY_RUN=true` in `e2e-cp.sh`) with a stub kubeconfig, so it needs no
+cluster. It does not list the upstream shard suites or the specs a spec skips
+at run time, such as a `ginkgo.Skip` on the IP family.
