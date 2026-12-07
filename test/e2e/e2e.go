@@ -1002,11 +1002,8 @@ var _ = ginkgo.Describe("e2e control plane", func() {
 			framework.ExpectNoError(err, "one or more nodes failed to go back ready, schedulable, and untainted")
 		})
 
-		ginkgo.It("should get node not ready with a too small MTU", func() {
-			// https://github.com/ovn-kubernetes/ovn-kubernetes/issues/5240
-			if isAdvertiseDefaultNetworkEnabled() {
-				ginkgo.Skip("Not supported when the default network is advertised, see issue 5240")
-			}
+		// https://github.com/ovn-kubernetes/ovn-kubernetes/issues/5240
+		ginkgo.It("should get node not ready with a too small MTU", requires.DefaultNetworkNotAdvertised, func() {
 			ctx := context.Background()
 			logger := klog.FromContext(ctx)
 			// set the defaults interface MTU very low

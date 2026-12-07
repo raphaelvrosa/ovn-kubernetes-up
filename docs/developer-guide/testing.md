@@ -75,8 +75,8 @@ Which specs a lane runs is decided in this order:
 When adding a test:
 
 - Gate a whole feature suite with its feature label.
-- Declare a gateway mode or IP family with a requirement, on a spec, a container
-  or a table entry:
+- Declare a gateway mode, IP family or other setting with a requirement, on a
+  spec, a container or a table entry:
 
   ```go
   ginkgo.It("keeps the source IP", requires.LocalGateway, func() {

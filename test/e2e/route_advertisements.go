@@ -37,6 +37,7 @@ import (
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/images"
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/infraprovider"
 	infraapi "github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/infraprovider/api"
+	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/requires"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -1295,16 +1296,13 @@ var _ = ginkgo.Describe("BGP: Pod to external server when CUDN network is advert
 // A pod-network RouteAdvertisements selecting such a network must not wait for
 // subnets on the remaining nodes to reach the Accepted status, and must start
 // advertising a node as soon as the network is activated on it.
-var _ = ginkgo.Describe("BGP: When an advertised CUDN network is dynamically allocated", feature.RouteAdvertisementsDynamicUDN, func() {
+var _ = ginkgo.Describe("BGP: When an advertised CUDN network is dynamically allocated", feature.RouteAdvertisementsDynamicUDN, requires.DynamicUDNAllocation, func() {
 	var nodes *corev1.NodeList
 
 	f := wrappedTestFramework("dynamic-udn-route-advertisements")
 	f.SkipNamespaceCreation = true
 
 	ginkgo.BeforeEach(func() {
-		if !isDynamicUDNEnabled() {
-			ginkgo.Skip("test requires DYNAMIC_UDN_ALLOCATION=true")
-		}
 		namespace, err := f.CreateNamespace(context.TODO(), f.BaseName, map[string]string{
 			"e2e-framework":           f.BaseName,
 			RequiredUDNNamespaceLabel: "",

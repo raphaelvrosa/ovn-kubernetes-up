@@ -25,6 +25,7 @@ import (
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/feature"
+	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/requires"
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -187,15 +188,13 @@ func egressFirewallPolicyValidationTests(useUDN bool, udnTopology string) {
 			}
 		})
 
-		ginkgo.Context("with external containers", func() {
-			// Tests that specifically expect the node SNAT to happen.
-			// TODO: expect the pod IP where it makes sense
-			ginkgo.BeforeEach(func() {
-				if isAdvertiseDefaultNetworkEnabled() && !useUDN {
-					ginkgo.Skip("Expects node SNAT, not the pod IP, when the default network is advertised")
-				}
-			})
-
+		// On the default network, these specifically expect the node SNAT to happen.
+		// TODO: expect the pod IP where it makes sense
+		var externalContainersRequire ginkgo.Labels
+		if !useUDN {
+			externalContainersRequire = requires.DefaultNetworkNotAdvertised
+		}
+		ginkgo.Context("with external containers", externalContainersRequire, func() {
 			const (
 				externalContainerName1 = "e2e-egress-fw-external-container1"
 				externalContainerName2 = "e2e-egress-fw-external-container2"

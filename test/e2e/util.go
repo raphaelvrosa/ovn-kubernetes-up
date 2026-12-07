@@ -1683,12 +1683,6 @@ func isNoOverlayEnabled() bool {
 	return deploymentconfig.Get().IsConfigurationEnabled(deploymentconfigapi.NoOverlay)
 }
 
-// isSNATMultipleGWsDisabled reports whether the cluster does not SNAT pods with
-// multiple external gateways to the node IP.
-func isSNATMultipleGWsDisabled() bool {
-	return deploymentconfig.Get().IsConfigurationEnabled(deploymentconfigapi.SNATMultipleGWsDisabled)
-}
-
 // isAdvertiseDefaultNetworkEnabled reports whether the default network is
 // advertised over BGP.
 func isAdvertiseDefaultNetworkEnabled() bool {

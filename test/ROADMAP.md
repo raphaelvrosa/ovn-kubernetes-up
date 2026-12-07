@@ -122,9 +122,9 @@ change the extension, so the specs on that list, 219 today, get no new label.
       `Requires:` labels, so the labels also work outside our lanes.
 - [x] Derive each lane's label filter from its cluster settings.
 - [x] Add a command that lists the lanes that run a given spec.
-- [ ] Review the trial, then convert the other static skips, except on the specs
-      that OpenShift runs. The 39 EVPN ones keep their skip on the gateway mode.
-      `ginkgo.Skip` also stays for what is known only at run time.
+- [x] Convert the other skips that depend only on a declared setting. These keep
+      `ginkgo.Skip`: the specs that OpenShift runs, skips that read the cluster,
+      such as managed routing, and the checks for the DPU simulator.
 
 **Outcome:** a dry run answers "which lanes run my spec?", except for the specs
 that keep a `ginkgo.Skip`.

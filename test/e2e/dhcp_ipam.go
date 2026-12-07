@@ -16,13 +16,12 @@ import (
 	. "github.com/onsi/gomega"
 
 	udnv1 "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/crd/userdefinednetwork/v1"
-	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/deploymentconfig"
-	deploymentconfigapi "github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/deploymentconfig/api"
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/feature"
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/images"
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/infraprovider"
 	infraapi "github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/infraprovider/api"
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/kubevirt"
+	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/requires"
 
 	mnpapi "github.com/k8snetworkplumbingwg/multi-networkpolicy/pkg/apis/k8s.cni.cncf.io/v1beta1"
 	mnpclient "github.com/k8snetworkplumbingwg/multi-networkpolicy/pkg/client/clientset/versioned/typed/k8s.cni.cncf.io/v1beta1"
@@ -321,10 +320,7 @@ ethernets:
 			}).WithTimeout(2 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
 		})
 
-		It("applies NetworkQoS DSCP marking to VM traffic on the DHCP localnet", func() {
-			if !deploymentconfig.Get().IsConfigurationEnabled(deploymentconfigapi.NetworkQoS) {
-				Skip("NetworkQoS feature is disabled (OVN_NETWORK_QOS_ENABLE != true)")
-			}
+		It("applies NetworkQoS DSCP marking to VM traffic on the DHCP localnet", requires.NetworkQoS, func() {
 			serverVMI := startVM("vm-server", "server")
 			clientVMI := startVM("vm-client", "client")
 			serverIP := guestDHCPAddress(serverVMI)

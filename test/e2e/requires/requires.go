@@ -63,6 +63,33 @@ var (
 		func() bool { return !localGateway() || !ipv6() })
 )
 
+// The other requirements are settings of the deployment.
+var (
+	// DefaultNetworkNotAdvertised is for specs that do not work when the default
+	// network is advertised over BGP, for example because they expect the node IP
+	// as the source of egress traffic.
+	DefaultNetworkNotAdvertised = add("DefaultNetworkNotAdvertised", "a default network that is not advertised",
+		func() bool { return !enabled(api.DefaultNetworkAdvertised) })
+
+	// DynamicUDNAllocation is for specs of dynamic allocation of user defined networks.
+	DynamicUDNAllocation = add("DynamicUDNAllocation", "dynamic UDN allocation",
+		func() bool { return enabled(api.DynamicUDNAllocation) })
+
+	// HybridOverlay is for specs of the hybrid overlay.
+	HybridOverlay = add("HybridOverlay", "the hybrid overlay", func() bool { return enabled(api.HybridOverlay) })
+
+	// NetworkQoS is for specs that use NetworkQoS.
+	NetworkQoS = add("NetworkQoS", "NetworkQoS", func() bool { return enabled(api.NetworkQoS) })
+
+	// NoSNATWithMultipleGateways is for specs that expect the pod IP as the source
+	// of traffic through several external gateways.
+	NoSNATWithMultipleGateways = add("NoSNATWithMultipleGateways", "pods with multiple external gateways that are not SNATed",
+		func() bool { return enabled(api.SNATMultipleGWsDisabled) })
+
+	// Overlay is for specs of the encapsulation of the default network.
+	Overlay = add("Overlay", "a default network with an overlay", func() bool { return !enabled(api.NoOverlay) })
+)
+
 func add(name, needs string, met func() bool) ginkgo.Labels {
 	labels := label.New(prefix, name).GinkgoLabel()
 	requirements = append(requirements, requirement{label: labels[0], needs: needs, metNow: met})

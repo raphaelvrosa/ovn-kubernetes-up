@@ -32,6 +32,7 @@ import (
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/images"
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/infraprovider"
 	infraapi "github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/infraprovider/api"
+	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/requires"
 )
 
 const (
@@ -290,16 +291,12 @@ var _ = Describe("Multi Homing", feature.MultiHoming, func() {
 			port                   = 9000
 		)
 
+		// A pod reached from the default network through its secondary interface is
+		// asymmetric when the default network is advertised. The configuration does
+		// not make sense there, so the entries with such a client require otherwise.
+		// TODO: perhaps the secondary network attached pods should not be attached to default network
 		DescribeTable("attached to a localnet network mapped to external primary interface bridge", //nolint:lll
 			func(netConfigParams networkAttachmentConfigParams, clientPodConfig, serverPodConfig podConfiguration, isCollocatedPods bool) {
-				// A pod reached from the default network through its secondary
-				// interface is asymmetric when the default network is advertised;
-				// the configuration does not make sense there.
-				// TODO: perhaps the secondary network attached pods should not be attached to default network
-				clientOnDefaultNetwork := !clientPodConfig.hostNetwork && len(clientPodConfig.attachments) == 0
-				if isAdvertiseDefaultNetworkEnabled() && clientOnDefaultNetwork {
-					Skip("A client on the default network is not supported when the default network is advertised")
-				}
 				By("Get two schedulable nodes and ensure client and server are located on distinct Nodes")
 				nodes, err := e2enode.GetBoundedReadySchedulableNodes(context.Background(), f.ClientSet, 2)
 				framework.ExpectNoError(err, "2 schedulable nodes are required")
@@ -430,6 +427,7 @@ var _ = Describe("Multi Homing", feature.MultiHoming, func() {
 			Entry(
 				// default network -> localnet, different nodes
 				"can be reached by a client pod in the default network on a different node, when the localnet uses an IP in the host subnet",
+				requires.DefaultNetworkNotAdvertised,
 				networkAttachmentConfigParams{
 					name:     secondaryNetworkName,
 					topology: "localnet",
@@ -451,6 +449,7 @@ var _ = Describe("Multi Homing", feature.MultiHoming, func() {
 			Entry(
 				// default network -> localnet, same node
 				"can be reached by a client pod in the default network on the same node, when the localnet uses an IP in the host subnet",
+				requires.DefaultNetworkNotAdvertised,
 				networkAttachmentConfigParams{
 					name:     secondaryNetworkName,
 					topology: "localnet",
@@ -599,6 +598,7 @@ var _ = Describe("Multi Homing", feature.MultiHoming, func() {
 			Entry(
 				// default network -> localnet, different nodes
 				"can be reached by a client pod in the default network on a different node, when the localnet uses a VLAN and an external router",
+				requires.DefaultNetworkNotAdvertised,
 				networkAttachmentConfigParams{
 					name:     secondaryNetworkName,
 					topology: "localnet",
@@ -623,6 +623,7 @@ var _ = Describe("Multi Homing", feature.MultiHoming, func() {
 			Entry(
 				// default network -> localnet, same node
 				"can be reached by a client pod in the default network on the same node, when the localnet uses a VLAN and an external router",
+				requires.DefaultNetworkNotAdvertised,
 				networkAttachmentConfigParams{
 					name:     secondaryNetworkName,
 					topology: "localnet",
