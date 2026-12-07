@@ -33,6 +33,7 @@ const usage = `Usage: lane <command> [argument]
   test <lane>[/<job>] run the suites of a lane on the cluster of KUBECONFIG
   check               check all profiles and suites, that each lane selects specs,
                       and that each split runs every spec of its lane once
+  which <regexp>      print the lanes and jobs that select the matching specs
   coverage <directory>
                       compare the specs that ran in CI, from the e2e-reports-*
                       artifacts of a run, with test/uncovered.yaml
@@ -59,7 +60,7 @@ func execute(ctx context.Context, args []string, out io.Writer) error {
 	command, args := args[0], args[1:]
 	takesArg := map[string]bool{
 		"lanes": false, "matrix": false, "check": false,
-		"env": true, "specs": true, "run": true, "test": true, "suite": true, "coverage": true,
+		"env": true, "specs": true, "run": true, "test": true, "suite": true, "coverage": true, "which": true,
 	}
 	needsArg, ok := takesArg[command]
 	if !ok {
@@ -89,6 +90,8 @@ func execute(ctx context.Context, args []string, out io.Writer) error {
 		return c.check(ctx, root, out)
 	case "suite":
 		return c.printSuite(args[0], out)
+	case "which":
+		return c.printLanesOf(ctx, root, args[0], out)
 	case "coverage":
 		return c.checkCoverage(filepath.Join(root, "test"), args[0], os.Getenv("ALL_PASSED") == "true", out)
 	}
@@ -144,11 +147,7 @@ func (c *config) matrix() map[string][]matrixEntry {
 	var include []matrixEntry
 	for _, l := range c.lanes {
 		for _, j := range l.jobs {
-			ref := l.name
-			if j.Name != "" {
-				ref += "/" + j.Name
-			}
-			include = append(include, matrixEntry{Lane: l.name, Job: j.Name, Ref: ref})
+			include = append(include, matrixEntry{Lane: l.name, Job: j.Name, Ref: l.ref(j)})
 		}
 	}
 	return map[string][]matrixEntry{"include": include}

@@ -278,6 +278,14 @@ func (l lane) whole() job {
 	return whole
 }
 
+// ref is a job as the commands take it, "<lane>" or "<lane>/<job>".
+func (l lane) ref(j job) string {
+	if j.Name == "" {
+		return l.name
+	}
+	return l.name + "/" + j.Name
+}
+
 // jobName names a job's reports and artifacts.
 func (l lane) jobName(j job) string {
 	if j.Name == "" {

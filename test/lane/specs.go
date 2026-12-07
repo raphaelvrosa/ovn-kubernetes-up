@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -190,30 +191,26 @@ func (r runner) printSpecs(ctx context.Context) error {
 	return nil
 }
 
-// check lists the specs of every lane, whole and by job, and compares them.
-// loadConfig has validated the files already. A suite that selects no spec
-// fails its listing.
-func (c *config) check(ctx context.Context, root string, out io.Writer) error {
+// listing is the specs that a suite selects in a job of a lane.
+type listing struct {
+	lane  lane
+	job   job
+	ref   string
+	specs []string
+	err   error
+}
+
+// listAll lists the specs of the given jobs of every lane.
+func (c *config) listAll(ctx context.Context, root string, jobs func(lane) []job) ([]*listing, error) {
 	l, err := newLister(ctx, root)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer l.close()
 
-	type listing struct {
-		lane  lane
-		job   job
-		ref   string
-		specs []string
-		err   error
-	}
 	var all []*listing
 	for _, lane := range c.lanes {
-		jobs := []job{lane.whole()}
-		if lane.jobs[0].Name != "" {
-			jobs = append(jobs, lane.jobs...)
-		}
-		for _, j := range jobs {
+		for _, j := range jobs(lane) {
 			for _, ref := range j.Suites {
 				if s, _, _ := c.suite(ref); len(s.Commands) == 0 {
 					all = append(all, &listing{lane: lane, job: j, ref: ref})
@@ -221,9 +218,9 @@ func (c *config) check(ctx context.Context, root string, out io.Writer) error {
 			}
 		}
 	}
-
 	var wg sync.WaitGroup
-	slots := make(chan struct{}, runtime.NumCPU())
+	// Half the CPUs, since each listing loads the whole suite into memory.
+	slots := make(chan struct{}, max(runtime.NumCPU()/2, 1))
 	for _, li := range all {
 		wg.Go(func() {
 			slots <- struct{}{}
@@ -232,6 +229,51 @@ func (c *config) check(ctx context.Context, root string, out io.Writer) error {
 		})
 	}
 	wg.Wait()
+	return all, nil
+}
+
+// printLanesOf prints the jobs that select the specs whose name matches a
+// regular expression. It fails when no lane selects one.
+func (c *config) printLanesOf(ctx context.Context, root, pattern string, out io.Writer) error {
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return err
+	}
+	all, err := c.listAll(ctx, root, func(l lane) []job { return l.jobs })
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, li := range all {
+		if li.err != nil {
+			return li.err
+		}
+		for _, spec := range li.specs {
+			if name, _, _ := strings.Cut(spec, "\t"); re.MatchString(name) {
+				found = true
+				fmt.Fprintf(out, "%s\t%s\t%s\n", li.lane.ref(li.job), li.ref, spec)
+			}
+		}
+	}
+	if !found {
+		return fmt.Errorf("no lane selects a spec that matches %q", pattern)
+	}
+	return nil
+}
+
+// check lists the specs of every lane, whole and by job, and compares them.
+// loadConfig has validated the files already. A suite that selects no spec
+// fails its listing.
+func (c *config) check(ctx context.Context, root string, out io.Writer) error {
+	all, err := c.listAll(ctx, root, func(l lane) []job {
+		if l.jobs[0].Name == "" {
+			return l.jobs
+		}
+		return append([]job{l.whole()}, l.jobs...)
+	})
+	if err != nil {
+		return err
+	}
 
 	var errs []error
 	for _, lane := range c.lanes {

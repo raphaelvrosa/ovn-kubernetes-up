@@ -135,6 +135,12 @@ run-lane test-lane list-specs print-env:
 list-lanes:
 	@$(LANE_TOOL) lanes
 
+# Print the lanes that run the specs whose name matches WHAT, without a cluster.
+.PHONY: find-lanes
+find-lanes:
+	$(if $(WHAT),,$(error WHAT is required, a regular expression for the name of a spec))
+	@$(LANE_TOOL) which "$(WHAT)"
+
 # Check the profiles and suites: that each lane selects specs, and that the jobs
 # of a split lane run each of its specs once.
 .PHONY: check-lanes
