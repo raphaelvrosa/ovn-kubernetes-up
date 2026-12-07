@@ -88,15 +88,17 @@ and the selected specs are the same.
 
 ## Step 2: make coverage a check
 
-- [ ] List the 106 specs that no lane runs, each with a reason.
-- [ ] Fail CI when a spec that is not on the list runs nowhere, and when a
+- [x] List the 106 specs that no lane runs, each with a reason.
+- [x] Fail CI when a spec that is not on the list runs nowhere, and when a
       listed spec does run. Do not fail when a lane's report is missing because
       the lane itself failed.
-- [ ] Match specs without their labels, so a new label does not break the list.
-- [ ] Look at the entries that seem to be real gaps. Two need managed routing
-      but do not run in the managed lane, and 12 pair no-overlay VRF-Lite with
-      EVPN networks, which no lane enables together.
-- [ ] Document the check for authors of new specs.
+- [x] Match specs without their labels, so a new label does not break the list.
+- [x] Run the two managed routing specs, in a `no-overlay` suite on the managed
+      lane. They were out of date, because nothing ran them.
+- [ ] Decide on the other gaps, 23 specs marked "Gap" in `test/uncovered.yaml`:
+      no-overlay with EVPN, IPv6 node migration, ICMP bypass for network policies
+      and the DNS name resolver on user defined networks.
+- [x] Document the check for authors of new specs.
 
 **Outcome:** a spec that runs nowhere cannot merge unnoticed.
 
@@ -105,8 +107,9 @@ and the selected specs are the same.
 **3a. Settings through the deployment config.** #7470 moves five settings behind
 `IsConfigurationEnabled()`.
 
-- [ ] Move the remaining cluster settings that specs read from the environment,
-      such as the gateway mode and dynamic UDN allocation.
+- [x] Move the settings that OpenShift does not set: dynamic UDN allocation,
+      NetworkQoS, hybrid overlay, the isolation mode and the packet size check.
+- [ ] Move the gateway mode, network segmentation and the DNS name resolver.
 - [ ] Get downstream support first for the settings OpenShift sets through the
       environment today: gateway mode, network segmentation and the DNS name
       resolver. Its deployment config returns `false` for a setting it does not
@@ -124,11 +127,13 @@ from all its Ginkgo labels, and runs only the names listed in
 
 **3c. Requirement labels.**
 
-- [ ] Start with gateway mode and IP family, as a trial.
-- [ ] Add one shared check that skips a spec when the cluster does not meet its
+- [x] Start with gateway mode and IP family, as a trial.
+- [x] Add one shared check that skips a spec when the cluster does not meet its
       `Requires:` labels, so the labels also work outside our lanes.
-- [ ] Derive each lane's label filter from its cluster settings.
-- [ ] Add a command that lists the lanes that run a given spec.
+- [x] Derive each lane's label filter from its cluster settings.
+- [x] Add a command that lists the lanes that run a given spec.
+- [ ] Convert the specs on OpenShift's list, 39 EVPN ones, after 3b has merged. The
+      trial has none of them, so all 219 names still match.
 - [ ] Review the trial, then convert the other static skips. `ginkgo.Skip` stays
       for what is known only at run time.
 
