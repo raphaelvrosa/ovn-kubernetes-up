@@ -1,0 +1,335 @@
+// SPDX-FileCopyrightText: Copyright The OVN-Kubernetes Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+const testSuites = `
+opt-in:
+- label: Disruptive
+- label: Feature:NetworkSegmentation
+  unless: Feature:RouteAdvertisements
+suites:
+  all:
+    timeout: 100
+    parts:
+      a: {focus-file: a.go}
+      b: {skip-file: a.go}
+  netseg:
+    labels: Feature:NetworkSegmentation || Feature:Uplink
+    include: [Feature:NetworkSegmentation]
+    procs: 3
+    timeout: 50
+  upstream:
+    commands: [make upstream]
+    env: {UPSTREAM: "1-24"}
+    timeout: 20
+splits:
+  halves:
+  - name: a
+    suites: [all/a]
+  - name: b
+    suites: [all/b, upstream]
+`
+
+const testCluster = "cluster: {gateway-mode: local, ip-family: ipv6, second-bridge: true, workers: 3}\n"
+
+// load writes a suites file and profiles to a directory and loads them.
+func load(t *testing.T, suites string, profiles map[string]string) (*config, error) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "profiles"), 0o755); err != nil {
+		t.Fatalf("creating the profiles directory: %v", err)
+	}
+	files := map[string]string{"suites.yaml": suites}
+	for name, content := range profiles {
+		files[filepath.Join("profiles", name+".yaml")] = content
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatalf("writing %s: %v", name, err)
+		}
+	}
+	return loadConfig(dir)
+}
+
+func mustLoad(t *testing.T) *config {
+	t.Helper()
+	c, err := load(t, testSuites, map[string]string{
+		"split": testCluster + "split: halves\n",
+		"whole": testCluster + "suites: [netseg, upstream]\n",
+	})
+	if err != nil {
+		t.Fatalf("loading a valid configuration: %v", err)
+	}
+	return c
+}
+
+// The files in the repository must load, whatever else changes.
+func TestRepositoryConfig(t *testing.T) {
+	if _, err := loadConfig(".."); err != nil {
+		t.Fatalf("test/suites.yaml or test/profiles is not valid: %v", err)
+	}
+}
+
+func TestInvalidConfig(t *testing.T) {
+	valid := testCluster + "suites: [all]\n"
+	for _, tc := range []struct {
+		name, suites, profile, want string
+	}{
+		{"unknown profile key", testSuites, valid + "shards: 2\n", `unknown field "shards"`},
+		{"repeated key", testSuites, valid + "suites: [netseg]\n", `"suites" already set`},
+		{"unknown setting", testSuites, "cluster: {gateway-mode: local, ip-family: ipv4, evnp: true}\nsuites: [all]\n", "unknown cluster setting evnp"},
+		{"missing setting", testSuites, "cluster: {gateway-mode: local}\nsuites: [all]\n", "cluster needs ip-family"},
+		{"wrong value", testSuites, "cluster: {gateway-mode: lgw, ip-family: ipv4}\nsuites: [all]\n", "gateway-mode: want one of local, shared"},
+		{"string for a boolean", testSuites, "cluster: {gateway-mode: local, ip-family: ipv4, evpn: \"yes\"}\nsuites: [all]\n", "evpn: want true or false"},
+		{"zero workers", testSuites, "cluster: {gateway-mode: local, ip-family: ipv4, workers: 0}\nsuites: [all]\n", "workers: want a positive number"},
+		{"unknown suite", testSuites, testCluster + "suites: [al]\n", `unknown suite "al"`},
+		{"unknown part", testSuites, testCluster + "suites: [all/c]\n", `no part "c"`},
+		{"unknown split", testSuites, testCluster + "split: thirds\n", `unknown split "thirds"`},
+		{"suites and split", testSuites, valid + "split: halves\n", "either suites or a split"},
+		{"nothing to run", testSuites, testCluster, "either suites or a split"},
+		{"suite twice", testSuites, testCluster + "suites: [all, all]\n", "runs all twice"},
+		{"too long", testSuites + "# \n", testCluster + "suites: [all, all/a, netseg]\n", "more than the 245"},
+		{"no timeout", strings.Replace(testSuites, "timeout: 20", "", 1), valid, "upstream: needs a timeout"},
+		{"include that is not opt-in", strings.Replace(testSuites, "include: [Feature:NetworkSegmentation]", "include: [Slow]", 1), valid, "not an opt-in label"},
+		{"split job without a name", strings.Replace(testSuites, "- name: b", "- name: a", 1), valid, "every job needs its own name"},
+		{"commands that select specs", strings.Replace(testSuites, "commands: [make upstream]", "commands: [make upstream]\n    labels: Serial", 1), valid, "a suite with commands"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := load(t, tc.suites, map[string]string{"lane": tc.profile})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got error %v, want one with %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestMatrix(t *testing.T) {
+	want := []matrixEntry{
+		{Lane: "split", Job: "a", Ref: "split/a"},
+		{Lane: "split", Job: "b", Ref: "split/b"},
+		{Lane: "whole", Ref: "whole"},
+	}
+	if got := mustLoad(t).matrix()["include"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("got matrix %+v, want %+v", got, want)
+	}
+}
+
+func TestFindAndEnv(t *testing.T) {
+	c := mustLoad(t)
+	l, j, err := c.find("split")
+	if err != nil {
+		t.Fatalf("finding a split lane: %v", err)
+	}
+	if want := []string{"all", "upstream"}; !reflect.DeepEqual(j.Suites, want) {
+		t.Errorf("the whole lane runs %v, want %v", j.Suites, want)
+	}
+	l, j, err = c.find("split/b")
+	if err != nil {
+		t.Fatalf("finding a job: %v", err)
+	}
+	env := c.env(l, j)
+	for name, want := range map[string]string{
+		"JOB_NAME": "split-b", "E2E_RUN_TIMEOUT_MINUTES": "140", "UPSTREAM": "1-24",
+		"OVN_GATEWAY_MODE": "local", "PLATFORM_IPV4_SUPPORT": "false", "PLATFORM_IPV6_SUPPORT": "true",
+		"KIND_NUM_WORKER": "3", "ENABLE_EVPN": "false", "ADVERTISED_UDN_ISOLATION_MODE": "",
+		"OVN_IMAGE": "ovn-daemonset-fedora:pr", "OVN_TEST_EX_GW_NETWORK": "xgw",
+	} {
+		if env[name] != want {
+			t.Errorf("%s is %q, want %q", name, env[name], want)
+		}
+	}
+	for _, ref := range []string{"none", "split/c", "whole/a"} {
+		if _, _, err := c.find(ref); err == nil {
+			t.Errorf("finding %s succeeded", ref)
+		}
+	}
+}
+
+func TestLabelFilter(t *testing.T) {
+	c := mustLoad(t)
+	for ref, want := range map[string]string{
+		"all":    "!(Disruptive) && !(Feature:NetworkSegmentation && !(Feature:RouteAdvertisements))",
+		"netseg": "(Feature:NetworkSegmentation || Feature:Uplink) && !(Disruptive)",
+	} {
+		s, part, err := c.suite(ref)
+		if err != nil {
+			t.Fatalf("finding suite %s: %v", ref, err)
+		}
+		if got := c.labelFilter(s, part); got != want {
+			t.Errorf("suite %s has filter %q, want %q", ref, got, want)
+		}
+	}
+	if err := c.printSuite("upstream", &bytes.Buffer{}); err == nil {
+		t.Error("a suite with commands printed a selection")
+	}
+}
+
+func TestNarrow(t *testing.T) {
+	c := mustLoad(t)
+	for _, tc := range []struct {
+		name, suite, focus string
+		suites, want       []string
+		err                string
+	}{
+		{"everything", "", "", []string{"all", "upstream"}, []string{"all", "upstream"}, ""},
+		{"one suite", "upstream", "", []string{"all", "upstream"}, []string{"upstream"}, ""},
+		{"focus drops commands", "", "x", []string{"all", "upstream"}, []string{"all"}, ""},
+		{"suite of another lane", "netseg", "", []string{"all"}, nil, "does not run suite netseg"},
+		{"focus on commands", "upstream", "x", []string{"all", "upstream"}, nil, "test/e2e suites only"},
+		{"ambiguous focus", "", "x", []string{"all", "netseg"}, nil, "WHAT needs SUITE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := runner{config: c, job: job{Suites: tc.suites}, focus: tc.focus}
+			err := r.narrow(tc.suite)
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Errorf("got error %v, want one with %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(r.job.Suites, tc.want) {
+				t.Errorf("got suites %v and error %v, want %v", r.job.Suites, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestShell(t *testing.T) {
+	t.Setenv("WHAT", "from outside")
+	t.Setenv("MAKEFLAGS", "-- WHAT=from-make")
+	var out bytes.Buffer
+	r := runner{root: t.TempDir(), out: &out}
+	if err := r.shell(context.Background(), `echo "[$WHAT][$MAKEFLAGS][$SUITE]"`, map[string]string{"SUITE": "all/a"}); err != nil {
+		t.Fatalf("running a command: %v", err)
+	}
+	if got, want := out.String(), "[][][all/a]\n"; got != want {
+		t.Errorf("the command saw %q, want %q", got, want)
+	}
+	if err := r.shell(context.Background(), "exit 3", nil); err == nil || !strings.Contains(err.Error(), "exit status 3") {
+		t.Errorf("a failing command returned %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := r.shell(ctx, "sleep 60 | cat", nil); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Errorf("a command past its timeout returned %v", err)
+	}
+	if took := time.Since(start); took > 30*time.Second {
+		t.Errorf("a command past its timeout ran for %v", took)
+	}
+}
+
+// A stopped process, such as one that reads the terminal from the background,
+// handles an interrupt only after it continues.
+func TestShellStopsStoppedProcess(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	r := runner{root: t.TempDir(), out: io.Discard}
+	start := time.Now()
+	if err := r.shell(ctx, "sleep 60 & kill -STOP 0; wait", nil); err == nil {
+		t.Error("a stopped command succeeded")
+	}
+	if took := time.Since(start); took > 30*time.Second {
+		t.Errorf("a stopped command ran for %v", took)
+	}
+}
+
+// The kind setup runs sudo, which asks for a password on the terminal.
+func TestSetupCommandReadsTerminal(t *testing.T) {
+	if os.Getenv("LANE_TEST_TERMINAL") != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		r := runner{root: t.TempDir(), out: os.Stdout}
+		if err := r.foreground(ctx, `read -r line < /dev/tty && echo "read [$line]"`, nil); err != nil {
+			t.Errorf("reading the terminal: %v", err)
+		}
+		return
+	}
+	script, err := exec.LookPath("script")
+	if err != nil {
+		t.Skip("needs the script command for a terminal")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	// script runs this test again with a terminal of its own.
+	cmd := exec.CommandContext(ctx, script, "-qec", os.Args[0]+" -test.run=TestSetupCommandReadsTerminal", os.DevNull)
+	cmd.Env = append(os.Environ(), "LANE_TEST_TERMINAL=1")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("opening the input of script: %v", err)
+	}
+	defer stdin.Close()
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting script: %v", err)
+	}
+	if _, err := io.WriteString(stdin, "password\n"); err != nil {
+		t.Fatalf("typing on the terminal: %v", err)
+	}
+	if err := cmd.Wait(); err != nil || !strings.Contains(out.String(), "read [password]") {
+		t.Errorf("got error %v and output %q, want the typed line", err, out.String())
+	}
+}
+
+func TestSelectedSpecsAndDifference(t *testing.T) {
+	specs, err := selectedSpecs([]byte(`[{"SpecReports":[
+		{"LeafNodeType":"It","State":"passed","ContainerHierarchyTexts":["A","b"],"LeafNodeText":"c","LeafNodeLocation":{"FileName":"/x/a.go","LineNumber":7}},
+		{"LeafNodeType":"It","State":"skipped","LeafNodeText":"not selected"},
+		{"LeafNodeType":"BeforeSuite","State":"passed"}]}]`))
+	if want := []string{"A b c\ta.go:7"}; err != nil || !reflect.DeepEqual(specs, want) {
+		t.Errorf("got specs %v and error %v, want %v", specs, err, want)
+	}
+	if _, err := selectedSpecs([]byte("not json")); err == nil {
+		t.Error("a broken report was read")
+	}
+	missing, extra := difference([]string{"x", "x", "y"}, []string{"x", "z", "y", "y"})
+	if want := []string{"x"}; !reflect.DeepEqual(missing, want) {
+		t.Errorf("missing is %v, want %v", missing, want)
+	}
+	if want := []string{"y", "z"}; !reflect.DeepEqual(extra, want) {
+		t.Errorf("extra is %v, want %v", extra, want)
+	}
+}
+
+func TestClusterReuse(t *testing.T) {
+	for createdFor, want := range map[string]string{
+		"": "", "lane": "", "other": "created for lane other", provisioning + "lane": "did not finish",
+	} {
+		err := reusable(createdFor, "lane")
+		if (err == nil) != (want == "") || (err != nil && !strings.Contains(err.Error(), want)) {
+			t.Errorf("a cluster marked %q: got error %v, want %q", createdFor, err, want)
+		}
+	}
+	registry := map[string]string{"OVN_IMAGE_FAMILY": "fedora", "KIND_LOCAL_REGISTRY": "true"}
+	plain := map[string]string{"OVN_IMAGE_FAMILY": "ubuntu"}
+	for _, tc := range []struct {
+		image string
+		env   map[string]string
+		want  string
+	}{
+		{"local", plain, "localhost/ovn-daemonset-ubuntu:dev"},
+		{"local", registry, "localhost:5000/ovn-daemonset-fedora:latest"},
+		{"ovn:pr", registry, "localhost:5000/ovn:pr"},
+		{"quay.io/ovn:pr", registry, "quay.io/ovn:pr"},
+		{"ovn:pr", plain, "ovn:pr"},
+	} {
+		if got := deployedImage(tc.image, tc.env); got != tc.want {
+			t.Errorf("image %s deploys as %s, want %s", tc.image, got, tc.want)
+		}
+	}
+}

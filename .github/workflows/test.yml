@@ -586,6 +586,9 @@ jobs:
     - name: Set up Go
       uses: ./.github/actions/setup-go
 
+    - name: Test the lane tool
+      run: go -C test/lane test ./...
+
     - name: Check the specs of every lane
       run: make -C test check-lanes
 
