@@ -1,8 +1,9 @@
 # Testing Guide
 
 This guide explains how OVN-Kubernetes E2E tests are organized, selected, and
-executed. CI lanes are defined in `test/profiles`; see its README for the
-format and for running a lane locally.
+executed. CI lanes are defined in `test/profiles`, and the suites they run
+in `test/suites.yaml`; see the profiles README for both and for running a lane
+locally.
 
 ## Test Types
 
@@ -57,14 +58,12 @@ or excluded in each CI lane.
 
 Which specs a lane runs is decided in this order:
 
-1. **Lane profile** (`test/profiles/<lane>.yaml`): the lane's settings. CI builds
-   the `e2e` job matrix from the profiles and derives each lane's environment
-   with `test/scripts/lane-env.sh`; see [the profiles README](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/test/profiles/README.md).
-2. **Suite routing** (`WHAT`): the e2e job runs one or more suites per lane,
-   such as `WHAT="Network Segmentation"`. `test/scripts/e2e-cp.sh` turns `WHAT`
-   into a focus or a label requirement, and keeps the suites that only their
-   own lanes run (External Gateway, KubeVirt, ClusterNetworkConnect, Node IP
-   migration) out of the others.
+1. **Lane profile** (`test/profiles/<lane>.yaml`): the settings of the cluster
+   and the suites that run on it. See [the profiles README](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/test/profiles/README.md)
+   to add or change a lane.
+2. **Suite** (`test/suites.yaml`): a suite selects specs by label. Some labels
+   are opt-in: their specs, such as External Gateway, KubeVirt or node shutdown,
+   run only in suites that include them.
 3. **Feature labels**: when a lane does not enable a feature, `e2e-cp.sh`
    filters out its specs by label (`--label-filter="!(Feature:EVPN)"`).
 4. **Spec skips**: a spec that needs a particular IP family, gateway mode or
@@ -84,7 +83,7 @@ add name patterns to `e2e-cp.sh`: they break silently when a spec is renamed.
 To see which specs a lane selects, without a cluster:
 
 ```shell
-make -C test run-profile PROFILE=<lane> MODE=--list-specs
+make -C test list-specs LANE=<lane>
 ```
 
 It runs the lane's `test/e2e` suites through Ginkgo's dry run. It does not list
@@ -147,7 +146,7 @@ export PLATFORM_IPV6_SUPPORT=true
 # Some Network Segmentation specs use LoadBalancer services, which need MetalLB.
 export KIND_INSTALL_METALLB=true
 make -C test install-kind
-make -C test control-plane WHAT="Network Segmentation"
+make -C test control-plane SUITE=network-segmentation
 ```
 
 **BGP / Route Advertisements**:
@@ -165,7 +164,7 @@ make -C test control-plane WHAT="BGP"
 `WHAT="BGP"` runs the route advertisement suites only: the rest of the
 control-plane suite needs settings this cluster does not have, such as MetalLB.
 To run a whole BGP lane with CI's settings, use its profile, for example
-`make -C test run-profile PROFILE=bgp-local-dualstack-dns`.
+`make -C test run-lane LANE=bgp-local-dualstack-dns`.
 
 **Dual-stack conformance**:
 ```bash
@@ -190,24 +189,24 @@ kind delete cluster --name ovn
 ## CI Matrix
 
 The `e2e` job runs the 39 lanes defined by the profiles in `test/profiles`. A
-lane runs as one job named `e2e (<lane>)`, or, when its profile declares
-`shards:`, as one job per shard named `e2e (<lane>/<shard>)`: for example
+lane runs as one job named `e2e (<lane>)`, or, when its profile names a `split`,
+as several jobs named `e2e (<lane>/<job>)`: for example
 `e2e (bgp-local-dualstack-dns/networks)` and `e2e (bgp-local-dualstack-dns/rest)`.
-The 39 lanes make 67 jobs. Lanes by target:
+The 39 lanes make 67 jobs. Lanes by what they cover:
 
-| Category | Lanes | Target |
+| Category | Lanes | Suites |
 |----------|-------|--------|
-| Conformance | 7 | `shard-conformance` |
-| Control Plane | 6 | `control-plane` |
+| Conformance | 7 | `upstream-conformance`, `network-policy-conformance` |
+| Control Plane | 6 | `control-plane`, `network-policy-conformance` |
 | Multi-Homing / Migration | 3 | `multi-homing`, `node-ip-mac-migration` |
 | External Gateway | 4 | `external-gateway` |
-| KubeVirt | 2 | `kv-live-migration` |
-| Network Segmentation | 5 | `network-segmentation`, `network-segmentation-dynamic` |
-| BGP | 7 | `bgp`, `bgp-no-overlay`, `bgp-no-overlay-dynamic`, `bgp-loose-isolation`, `bgp-managed` |
-| EVPN / No uplink / Traffic / Tools / Serial | 5 | `evpn`, `no-uplink`, `traffic-flow-test-only`, `tools`, `serial` |
+| KubeVirt | 2 | `kubevirt` |
+| Network Segmentation | 5 | `network-segmentation`, `cluster-network-connect` |
+| BGP | 7 | `control-plane`, and `serial` and `disruptive` with managed routing |
+| EVPN / No uplink / Traffic / Tools / Serial | 5 | `evpn`, `upstream-network`, `traffic-flow`, `tools`, `serial` and `disruptive` |
 
 Outside the matrix, the workflow also runs the upgrade jobs and the dual-stack
-conversion job. `make -C test run-profile PROFILE=<lane>` runs a lane locally.
+conversion job. `make -C test run-lane LANE=<lane>` runs a lane locally.
 
 ## Test Images
 

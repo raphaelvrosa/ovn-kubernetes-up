@@ -1,129 +1,105 @@
-# E2E lane profiles
+# E2E lanes
 
-Each file here defines one lane of the `e2e` job in
-`.github/workflows/test.yml`. The file name is the lane's name: it names the
-CI job (`e2e (<name>)`, or `e2e (<name>/<shard>)` for each shard of a sharded
-lane), its artifacts and its reports.
+A lane is a kind cluster with certain settings and the test suites that run on
+it. Each file here is a profile, which defines one lane of the `e2e` job in
+`.github/workflows/test.yml`. The suites are defined in
+[`test/suites.yaml`](../suites.yaml).
 
-- `test/scripts/e2e-matrix.sh` turns the profiles into the job matrix.
-- `test/scripts/lane-env.sh <profile>` derives the lane's environment. CI
-  appends it to `$GITHUB_ENV`; `test/scripts/run-profile.sh` exports it for a
-  local run.
+`test/lane` is a small Go tool that reads both. CI uses it to build the job
+matrix, set the environment of each job and run the suites. Local runs use it
+the same way.
 
-To add a lane, add a profile. To change a lane, edit its profile. A key that
-`e2e-matrix.sh` does not know, or a key given twice, fails the matrix job.
+## Add or change a lane
 
-## Format
-
-Flat `key: value` lines, one setting each. Lines starting with `#` are
-comments; keep the reason for an unusual lane next to it. A feature key with
-the value `false` is the same as leaving the key out.
+Add a file here, or edit one. The file name is the name of the lane, its CI job
+`e2e (<name>)`, its artifacts and its reports.
 
 ```yaml
-target: network-segmentation
-gateway-mode: shared
-ipfamily: dualstack
-disable-snat-multiple-gws: noSnatGW
-second-bridge: 1br
-cni-mode: privileged
-disable-udn-arp-ndp-flood: true
+# Say here why the lane exists, if it is not obvious.
+cluster:
+  gateway-mode: local
+  ip-family: dualstack
+  multi-network: true
+  no-overlay: true
+  no-overlay-managed-routing: true
+  no-overlay-outbound-snat: true
+  route-advertisements: true
+suites: [serial, disruptive]
 ```
 
-## Keys
+- **`cluster`** lists the settings of the cluster. `gateway-mode` and `ip-family`
+  are required. The others are off, or at the default of the kind setup, unless
+  the profile sets them. `test/lane/settings.go` has the full list, with the
+  variable each one sets.
+- **`suites`** are the suites the lane runs, in order. A lane stops at the first
+  suite that fails.
+- **`split`** replaces `suites` when they take too long for one job. It names a
+  split in `test/suites.yaml`, which runs the lane as several jobs named
+  `e2e (<lane>/<job>)`, each on its own cluster.
 
-Valid options are:
+Then run `make -C test check-lanes`. It needs no cluster, and CI runs it too. It
+fails when:
 
-```text
-target: ["shard-conformance", "no-uplink", "control-plane", "multi-homing", "node-ip-mac-migration",
-         "external-gateway", "kv-live-migration", "network-segmentation",
-         "network-segmentation-dynamic", "bgp", "bgp-no-overlay", "bgp-no-overlay-dynamic", "bgp-loose-isolation",
-         "evpn", "traffic-flow-test-only", "tools", "serial", "bgp-managed"]
-        shard-conformance: hybrid-overlay = multicast-enable = emptylb-enable = false
-        control-plane: multicast-enable = emptylb-enable = true, and hybrid-overlay = true
-          when IPv4 is enabled (ipv4 or dualstack)
-        targets ending in "-dynamic" run with dynamic UDN allocation enabled
-gateway-mode: ["local", "shared"]
-ipfamily: ["ipv4", "ipv6", "dualstack"]
-disable-snat-multiple-gws: ["noSnatGW", "snatGW"]
-second-bridge: ["2br", "1br"]
-cni-mode: ["privileged", "unprivileged"]
-num-workers: "<integer value>"
-forwarding: ["", "disable-forwarding"]
-dns-name-resolver: ["", "enable-dns-name-resolver"]
-network-segmentation: ["", "enable-network-segmentation"]
-traffic-flow-tests: "<tests range. i.e. 1-24>"
-```
+- a profile or `test/suites.yaml` has an unknown key, setting, suite or split;
+- a suite selects no spec on a lane that runs it;
+- the jobs of a split miss a spec of the lane, or run one more than once.
 
-Further optional keys: `image_family` (`ubuntu`; Fedora when unset),
-`routeadvertisements` (`advertise-default`, `true` or `managed`; any value
-enables route advertisements, and only `advertise-default` advertises the
-default network), `evpn` (`enable-evpn`), `no-overlay` (`true`,
-`snat-enabled` or `managed`; `managed` is what selects no-overlay managed
-routing),
-`advertised-udn-isolation-mode` (`loose`), `disable-udn-arp-ndp-flood`
-(`true`), `skip-disruptive` (`true`: the Disruptive specs run in their own
-final step) and `local-kind-registry` (`true`).
+## Add a suite or split a lane
 
+Both are in `test/suites.yaml`, whose comments describe the fields.
 
-## Shards
+- **Add a suite** under `suites`. It selects specs by label. Add the suite to the
+  profiles that run it.
+- **Keep specs out of the other suites** by adding their label under `opt-in`.
+  Those specs then run only in suites that `include` the label.
+- **Split a suite** by giving it `parts`, and listing the parts as jobs under
+  `splits`. Every lane that uses the split follows.
 
-A lane whose suites take too long for one job is split into shards:
-`shards: core egressip rest cnc` makes the matrix run one job per shard, named
-`e2e (<lane>/<shard>)`. What each shard runs is defined once, in the
-`shard_filters` table of `test/scripts/lane-env.sh`: the suite it narrows and
-the label, file or suite filters `e2e-cp.sh` applies to that suite.
+## Add a cluster setting
 
-The shards of a lane must together select exactly the specs of the whole lane,
-each in one shard only. The `e2e shards` CI job checks every sharded lane with
-a Ginkgo dry run; locally:
+Add a line to `settings` in `test/lane/settings.go`, with the variable that the
+kind setup reads. If specs need to know the setting, also add it to
+`test/e2e/deploymentconfig`; see the
+[testing guide](../../docs/developer-guide/testing.md).
+
+## Run a lane locally
 
 ```shell
-make -C test check-shards
-test/scripts/run-profile.sh --check-shards <lane>
+make -C test list-lanes
+make -C test list-specs LANE=<lane>   # list the specs it selects, without a cluster
+make -C test print-env LANE=<lane>    # print its environment
+make -C test run-lane LANE=<lane>     # run it on a kind cluster
 ```
 
-Address one shard as `<lane>/<shard>`, for example
-`make -C test run-profile PROFILE=network-segmentation-shared-ipv6/core`.
+`LANE` can also be one job of a split lane, as in
+`LANE=network-segmentation-shared-ipv6/core`. Narrow a run or a listing with:
 
-## Running a lane locally
+- **`SUITE`**, one suite of the lane;
+- **`WHAT`**, a Ginkgo focus within it. It applies to `test/e2e` suites only, and
+  needs `SUITE` when the lane runs more than one of them. It cannot narrow a
+  part that is defined by a focus of its own.
 
-```shell
-make -C test run-profile PROFILE=<name>                    # run the lane on a kind cluster
-make -C test run-profile PROFILE=<name> MODE=--list-specs  # list the specs it selects
-make -C test run-profile PROFILE=<name> MODE=--print-env   # print its environment
-```
+`list-specs` uses Ginkgo's dry run, which does not execute spec bodies. It
+therefore includes specs that skip themselves at run time, such as a
+`ginkgo.Skip` on the gateway mode. It does not list the upstream suites.
 
-`--list-specs` runs each of the lane's `test/e2e` suites through Ginkgo's dry
-run (`DRY_RUN=true` in `e2e-cp.sh`) with a stub kubeconfig, so it needs no
-cluster. It does not list the upstream shard suites. A dry run does not execute
-spec bodies, so the listing includes specs that skip themselves at run time,
-such as a `ginkgo.Skip` on the IP family.
+`run-lane` creates the kind cluster `ovn` when there is none, and records which
+lane it is for.
 
-A run creates the kind cluster `ovn` when there is none and records which
-profile created it. It reuses the cluster for the same lane or its shards, and
-stops for a different lane, since the cluster settings differ: delete the
-cluster with `kind delete cluster --name ovn` first. A cluster created some
-other way has no record, so the runner reuses it with a warning and cannot
-check its settings; recreate it when you do not know how it was set up. A setup
-that fails part way leaves a record that makes the next run stop until the
-cluster is deleted. When the runner creates the cluster and the lane's image is
-not already loaded, the kind setup builds one from source; a reused cluster
-keeps the image it was created with.
+- **The same lane**, or another of its jobs, reuses the cluster.
+- **A different lane** stops, since the cluster settings differ. Delete the
+  cluster with `kind delete cluster --name ovn` first.
+- **A setup that did not finish** also stops until the cluster is deleted.
+- **A cluster created some other way** is used with a warning, because the tool
+  cannot check its settings.
 
-`MODE=--print-env` prints the settings derived from the profile. A run also
-exports the settings CI sets for every lane, such as `OVN_ENABLE_PERSISTENT_IPS`
-and `KIND_INSTALL_INGRESS`; see `run-profile.sh`.
+The cluster uses the lane's image if it is already loaded, and one built from
+source otherwise. A reused cluster keeps the image it was created with.
 
-The traffic flow lanes run `traffic-flow-tests.sh`, which uses CI's
-`/mnt/runner` workspace and sets up only once per cluster. Locally they need
-that directory to be writable, and each run needs a fresh cluster and no
-previous checkout: before a repeat run, delete the cluster and remove
+`make -C test test-lane LANE=<lane>` runs only the suites, on the cluster of
+`KUBECONFIG`. CI uses it after its own cluster setup.
+
+The traffic flow lane runs `traffic-flow-tests.sh`, which uses CI's `/mnt/runner`
+workspace and sets up only once per cluster. Locally it needs that directory to
+be writable. Before a repeat run, delete the cluster and remove
 `/mnt/runner/kubernetes-traffic-flow-tests`.
-
-An exported `WHAT` narrows a run or a listing to that suite or spec, as with
-`make control-plane`, and a narrowed run skips the follow-up network policy
-conformance and traffic flow tests. Unset `WHAT` to run or list the whole lane.
-`WHAT` applies to the `test/e2e` suites only: the `shard-conformance` and
-`no-uplink` lanes run their fixed upstream focus, and on
-`traffic-flow-test-only` a set `WHAT` skips the traffic flow run altogether. On
-a shard, `WHAT` may only name the shard's own suite.

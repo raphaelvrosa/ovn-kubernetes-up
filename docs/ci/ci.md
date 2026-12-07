@@ -113,13 +113,10 @@ Below is a description of this target:
 The runner does not exclude a spec because it is decorated with `Serial`: a
 single Ginkgo worker runs every spec in sequence and, when several workers are
 used, Ginkgo runs the Serial specs after the parallel phase on one worker. Specs
-labeled `Disruptive`, such as node shutdown, run only with `WHAT=Serial` or
-`WHAT=Disruptive`: on some layouts the restarted node stays NotReady or loses
-external connectivity, which fails the specs that run after it. The `serial`
-lane runs them within `WHAT=Serial`. The dual-stack `bgp-managed` lane sets
-`skip-disruptive` in its profile, which becomes `SKIP_DISRUPTIVE=true`:
-its `WHAT=Serial` run drops the `Disruptive` specs, and a final step runs them
-alone with `WHAT=Disruptive`.
+labeled `Disruptive`, such as node shutdown, run only in the `disruptive` suite:
+on some layouts the restarted node stays NotReady or loses external
+connectivity, which fails the specs that run after it. The lanes that run that
+suite run it last.
 
 Every lane uploads its JUnit XML as a `junit-*` artifact and its Ginkgo JSON
 reports as an `e2e-reports-*` artifact. The `e2e-reports` job reads the JSON
@@ -137,7 +134,7 @@ and the actual tests are defined in the directory
 
 The node IP migration tests are part of the control-plane tests but due to their impact they cannot be run concurrently
 with other tests and they are disabled when running `make control-plane`.
-Instead, they must explicitly be requested with `make -C test control-plane WHAT="Node IP address migration"`.
+Instead, they must explicitly be requested with `make -C test control-plane SUITE=node-ip-mac-migration`.
 
 ### Github CI integration through Github Actions Matrix
 

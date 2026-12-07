@@ -49,8 +49,8 @@ unless the variable is explicitly set to `true`. When invoking the E2E binary
 directly against a cluster without persistent IPs, pass
 `-ginkgo.label-filter='!Feature:PersistentIPs'`.
 
-Each CI lane is a profile in `test/profiles`. `make -C test run-profile PROFILE=<lane>`
-reproduces a lane, and `MODE=--print-env` prints the variables it sets. To set them by
+Each CI lane is a profile in `test/profiles`. `make -C test run-lane LANE=<lane>`
+reproduces a lane, and `make -C test print-env LANE=<lane>` prints the variables it sets. To set them by
 hand instead, prior to installing KinD, set the following environment variables according to your needs:
 ```
 export KIND_CLUSTER_NAME=ovn
@@ -288,18 +288,20 @@ $ make control-plane WHAT="should be able to send multicast UDP traffic between 
 $ popd
 ```
 
-Specs labeled `Disruptive`, such as `Node Shutdown and Startup`, are excluded from every selection except `WHAT=Serial` and `WHAT=Disruptive`, so use one of those names rather than the spec name to execute them. They stop nodes and can leave a node or its external connectivity broken, so run them only on a disposable cluster. Set `SKIP_DISRUPTIVE=true` to run the other Serial specs without them, then run the `Disruptive` specs last, as the `bgp-managed` lane does:
+`WHAT` is the `--focus` parameter of the `ginkgo` CLI, run as `go tool ginkgo` from the e2e module. It narrows a suite,
+the whole control-plane suite unless `SUITE` names another one from `test/suites.yaml`:
 
 ```bash
-SKIP_DISRUPTIVE=true make -C test control-plane WHAT=Serial
-make -C test control-plane WHAT=Disruptive
+make -C test control-plane SUITE=network-segmentation WHAT="isolates overlapping CIDRs"
 ```
 
-A few `WHAT=` values name a suite rather than a spec and select by feature label instead of focus: `Uplink`, `DPU`,
-`EVPN`, `Serial`, `Disruptive`, and anything starting with `Network Segmentation`; text after the `Network Segmentation ` prefix is kept as
-an additional focus within that label. Any other value of `WHAT=` is used as the `--focus`
-parameter of the `ginkgo` CLI, run as `go tool ginkgo` from the
-e2e module. `GINKGO_PROCS=<n>` sets the number of Ginkgo worker processes (default 1, or 3 for `WHAT=EVPN`). Individual tests can be retrieved from this
+Some specs run only in their own suite, so a focus on their name selects nothing without `SUITE`. `opt-in` in
+`test/suites.yaml` lists them: `SUITE=kubevirt`, `external-gateway`, `node-ip-mac-migration`, `cluster-network-connect`,
+`network-segmentation` and `disruptive`. The `disruptive` suite stops nodes and can leave a node or its external
+connectivity broken, so run it last, and only on a disposable cluster.
+
+A suite also sets its number of Ginkgo worker processes and its timeout. `GINKGO_PROCS=<n>` and `TEST_TIMEOUT=<minutes>`
+override them. Individual tests can be retrieved from this
 repository under [test/e2e](https://github.com/ovn-kubernetes/ovn-kubernetes/tree/master/test/e2e). To see a list of individual
 tests, one could run:
 ~~~
