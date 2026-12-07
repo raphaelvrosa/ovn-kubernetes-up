@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: Copyright The OVN-Kubernetes Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// The lane tool turns the profiles in test/profiles and the suites in
+// test/suites.yaml into CI jobs and test runs. CI and local runs both use it, so
+// a lane behaves the same in both. See test/profiles/README.md.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+)
+
+const usage = `Usage: lane <command> [argument]
+
+  lanes               list the lanes
+  matrix              print the CI job matrix as JSON
+  env <lane>[/<job>]  print the environment of a lane, as NAME=value lines
+  specs <lane>[/<job>]
+                      list the specs a lane selects, without a cluster: suite,
+                      spec name and location, separated by tabs
+  run <lane>[/<job>]  run a lane on the kind cluster "ovn", creating it if needed
+  test <lane>[/<job>] run the suites of a lane on the cluster of KUBECONFIG
+  check               check all profiles and suites, that each lane selects specs,
+                      and that each split runs every spec of its lane once
+  suite <suite>[/<part>]
+                      print what a suite selects, for test/scripts/e2e-cp.sh
+
+run, test and specs take SUITE, one suite of the lane, and WHAT, a Ginkgo focus,
+from the environment.
+`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := execute(ctx, os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func execute(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("no command\n\n" + usage)
+	}
+	command, args := args[0], args[1:]
+	takesArg := map[string]bool{
+		"lanes": false, "matrix": false, "check": false,
+		"env": true, "specs": true, "run": true, "test": true, "suite": true,
+	}
+	needsArg, ok := takesArg[command]
+	if !ok {
+		return fmt.Errorf("unknown command %q\n\n%s", command, usage)
+	}
+	if needsArg != (len(args) == 1) || len(args) > 1 {
+		return errors.New("wrong arguments\n\n" + usage)
+	}
+
+	root, err := findRoot()
+	if err != nil {
+		return err
+	}
+	c, err := loadConfig(filepath.Join(root, "test"))
+	if err != nil {
+		return err
+	}
+	switch command {
+	case "lanes":
+		for _, l := range c.lanes {
+			fmt.Fprintln(out, l.name)
+		}
+		return nil
+	case "matrix":
+		return json.NewEncoder(out).Encode(c.matrix())
+	case "check":
+		return c.check(ctx, root, out)
+	case "suite":
+		return c.printSuite(args[0], out)
+	}
+
+	l, j, err := c.find(args[0])
+	if err != nil {
+		return err
+	}
+	if command == "env" {
+		printEnv(out, c.env(l, j))
+		return nil
+	}
+	r := runner{config: c, root: root, lane: l, job: j, focus: os.Getenv("WHAT"), out: out}
+	if err := r.narrow(os.Getenv("SUITE")); err != nil {
+		return err
+	}
+	switch command {
+	case "specs":
+		return r.printSpecs(ctx)
+	case "run":
+		if err := r.ensureCluster(ctx); err != nil {
+			return err
+		}
+	}
+	return r.test(ctx)
+}
+
+// findRoot returns the repository root, from any directory below it.
+func findRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for d := dir; ; d = filepath.Dir(d) {
+		if _, err := os.Stat(filepath.Join(d, "test", "suites.yaml")); err == nil {
+			return d, nil
+		}
+		if d == filepath.Dir(d) {
+			return "", fmt.Errorf("%s is not in the ovn-kubernetes repository", dir)
+		}
+	}
+}
+
+// matrixEntry is one job of the e2e matrix in .github/workflows/test.yml.
+type matrixEntry struct {
+	Lane string `json:"lane"`
+	Job  string `json:"job,omitempty"`
+	// Ref is the job as the lane tool takes it, and is the name of the CI job.
+	Ref string `json:"ref"`
+}
+
+func (c *config) matrix() map[string][]matrixEntry {
+	var include []matrixEntry
+	for _, l := range c.lanes {
+		for _, j := range l.jobs {
+			ref := l.name
+			if j.Name != "" {
+				ref += "/" + j.Name
+			}
+			include = append(include, matrixEntry{Lane: l.name, Job: j.Name, Ref: ref})
+		}
+	}
+	return map[string][]matrixEntry{"include": include}
+}
+
+func printEnv(out io.Writer, env map[string]string) {
+	for _, name := range sortedKeys(env) {
+		fmt.Fprintf(out, "%s=%s\n", name, env[name])
+	}
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	return slices.Sorted(maps.Keys(m))
+}
+
+func names[V any](m map[string]V) string {
+	return strings.Join(sortedKeys(m), ", ")
+}
