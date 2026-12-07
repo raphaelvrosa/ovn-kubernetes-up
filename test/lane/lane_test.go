@@ -102,6 +102,7 @@ func TestInvalidConfig(t *testing.T) {
 		{"string for a boolean", testSuites, "cluster: {gateway-mode: local, ip-family: ipv4, evpn: \"yes\"}\nsuites: [all]\n", "evpn: want true or false"},
 		{"zero workers", testSuites, "cluster: {gateway-mode: local, ip-family: ipv4, workers: 0}\nsuites: [all]\n", "workers: want a positive number"},
 		{"unknown CI job", testSuites, valid + "ci-job: nightly\n", `unknown ci-job "nightly"`},
+		{"performance lane with suites", testSuites, valid + "ci-job: performance\n", "has no suites and no split"},
 		{"two focuses", strings.Replace(testSuites, "focus: [first, second]", "focus: [first]\n    parts: {p: {focus: x}}", 1), valid, "part p cannot have a focus"},
 		{"unknown suite", testSuites, testCluster + "suites: [al]\n", `unknown suite "al"`},
 		{"unknown part", testSuites, testCluster + "suites: [all/c]\n", `no part "c"`},

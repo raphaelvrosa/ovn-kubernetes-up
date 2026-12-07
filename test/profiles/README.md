@@ -1,8 +1,7 @@
 # E2E lanes
 
 A lane is a kind cluster with certain settings and the test suites that run on
-it. Each file here is a profile, which defines one lane of
-`.github/workflows/test.yml`. The suites are defined in
+it. Each file here is a profile, which defines one lane of our CI. The suites are defined in
 [`test/suites.yaml`](../suites.yaml).
 
 `test/lane` is a small Go tool that reads both. CI uses it to build the job
@@ -39,7 +38,9 @@ suites: [serial, disruptive]
 
 - **`ci-job`** names the CI job that runs the lane, `e2e` unless it is set. The jobs
   `upgrade` and `dualstack-conversion` have steps of their own between the cluster
-  setup and the suites, so `run-lane` cannot run their lanes.
+  setup and the suites, so `run-lane` cannot run their lanes. A lane of
+  `performance`, in `.github/workflows/performance-test.yml`, has only cluster
+  settings, since the workflow runs its own workloads.
 
 Then run `make -C test check-lanes`. It needs no cluster, and CI runs it too. It
 fails when:

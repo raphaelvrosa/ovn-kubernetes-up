@@ -30,7 +30,11 @@ const e2eJob = "e2e"
 
 // ciJobs are the CI jobs that run lanes. The others have steps of their own
 // between the cluster setup and the suites, so "lane run" cannot run their lanes.
-var ciJobs = []string{e2eJob, "upgrade", "dualstack-conversion"}
+var ciJobs = []string{e2eJob, "upgrade", "dualstack-conversion", performanceJob}
+
+// performanceJob is in .github/workflows/performance-test.yml. It runs its own
+// workloads, so its lanes have cluster settings only.
+const performanceJob = "performance"
 
 // suitesFile is test/suites.yaml, which documents the fields.
 type suitesFile struct {
@@ -153,6 +157,11 @@ func (c *config) loadLane(file string) (lane, error) {
 	l.cluster = cluster
 
 	switch {
+	case l.ciJob == performanceJob:
+		if p.Split != "" || len(p.Suites) > 0 {
+			errs = append(errs, errors.New("a performance lane has no suites and no split"))
+		}
+		l.jobs = []job{{}}
 	case (p.Split == "") == (len(p.Suites) == 0):
 		errs = append(errs, errors.New("needs either suites or a split"))
 	case p.Split != "":

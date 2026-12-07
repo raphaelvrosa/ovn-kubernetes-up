@@ -44,7 +44,7 @@ opens upstream only after the steps it depends on have merged.
 | 2. Make coverage a check | Dec 21 – 23, Jan 4 – 8 | 1 |
 | 3. Declare what a spec requires | Jan 11 – 22 | 1 |
 | 4a. Upgrade and dual-stack conversion jobs on profiles | Jan 25 – Feb 5 | 1 |
-| 4b. Performance and DPU jobs on profiles | Feb 8 – 19 | 4a |
+| 4b. Performance job on profiles | Feb 8 – 19 | 4a |
 | 5. Finish the documentation | Feb 22 – 26 | 1 – 4 |
 
 ## Step 0: merge #7470
@@ -137,10 +137,15 @@ that keep a `ginkgo.Skip`.
       121, by the times of three CI runs.
 - [x] **Dual-stack conversion:** a profile, and two suites.
 - [ ] Measure the upgrade jobs in CI.
-- [ ] **Performance and DPU:** use profiles for the cluster settings. Keep the
-      setup and measurement steps in their workflows.
+- [x] **Performance:** two profiles with the cluster settings. The workloads and the
+      Prometheus setup stay in the workflow.
 
-**Outcome:** every job that creates a cluster takes its settings from a profile,
+The DPU workflow keeps its own settings. The DPU simulator creates its clusters, so
+a profile would describe a cluster that we do not create, and would set variables
+that are not set there today, which changes the specs that run.
+
+**Outcome:** every job that creates a cluster with our kind setup takes its settings
+from a profile,
 and a whole run takes less than the 135 minutes of #7470.
 
 ## Step 5: finish the documentation
@@ -191,4 +196,5 @@ Every step must also keep these true:
 | 2026-12-07 | Use the deployment config for settings first, then `Requires:` labels |
 | 2026-12-07 | Make no downstream change: the specs OpenShift runs get no new label, and the settings it sets stay in the environment |
 | 2026-12-07 | Leave the 23 specs marked "Gap" for later |
+| 2026-12-07 | Keep the settings of the DPU workflow where they are |
 | 2026-12-07 | Each step is its own upstream PR, after #7470 |

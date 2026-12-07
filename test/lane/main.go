@@ -24,8 +24,8 @@ import (
 const usage = `Usage: lane <command> [argument]
 
   lanes               list the lanes
-  matrix <ci-job>     print the matrix of a CI job as JSON: e2e, upgrade or
-                      dualstack-conversion
+  matrix <ci-job>     print the matrix of a CI job as JSON: e2e, upgrade,
+                      dualstack-conversion or performance
   env <lane>[/<job>]  print the environment of a lane, as NAME=value lines
   specs <lane>[/<job>]
                       list the specs a lane selects, without a cluster: suite,
@@ -118,7 +118,7 @@ func execute(ctx context.Context, args []string, out io.Writer) error {
 		return r.printSpecs(ctx)
 	case "run":
 		if l.ciJob != e2eJob {
-			return fmt.Errorf("lane %s needs the steps of the CI job %s in .github/workflows/test.yml: follow them, and run the suites with test", l.name, l.ciJob)
+			return fmt.Errorf("lane %s needs the steps of the CI job %s in .github/workflows, which the lane tool does not have", l.name, l.ciJob)
 		}
 		if err := r.ensureCluster(ctx); err != nil {
 			return err
