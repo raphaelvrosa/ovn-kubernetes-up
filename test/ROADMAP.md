@@ -58,27 +58,32 @@ opens upstream only after the steps it depends on have merged.
 
 ## Step 1: define each suite once
 
-- [ ] Write a small Go tool in its own module under `test/`, so the matrix job
+- [x] Write a small Go tool in its own module under `test/`, so the matrix job
       does not build the e2e suite. It replaces `e2e-matrix.sh`, `lane-env.sh`
       and `run-profile.sh`.
-- [ ] Add a suites file. Each suite has its selection, number of workers,
+- [x] Add a suites file. Each suite has its selection, number of workers,
       timeout and shards.
-- [ ] Change profiles to explicit cluster settings plus the suites they run. A
+- [x] Change profiles to explicit cluster settings plus the suites they run. A
       suite name never changes the cluster.
-- [ ] Reject unknown keys, unknown suites and lanes that select no spec.
-- [ ] Make CI and local runs call the same runner. Remove the `if` chain from
+- [x] Reject unknown keys, unknown suites and lanes that select no spec.
+- [x] Make CI and local runs call the same runner. Remove the `if` chain from
       `test.yml`.
-- [ ] Add `SUITE` to pick a suite, and make `WHAT` a plain Ginkgo focus.
-- [ ] Update the callers of the old `WHAT` values, such as the DPU workflow, in
+- [x] Add `SUITE` to pick a suite, and make `WHAT` a plain Ginkgo focus.
+- [x] Update the callers of the old `WHAT` values, such as the DPU workflow, in
       the same change.
-- [ ] Update the "add a lane" and "add a shard" documentation.
+- [x] Update the "add a lane" and "add a shard" documentation.
+
+- [ ] Run the lanes in CI. So far they were compared without a cluster.
 
 **Before the scripts are deleted,** compare old and new for every lane and
 shard: the same matrix, environment and selected specs. Explain any difference
 in the commit message.
 
-**Outcome:** adding a lane changes one profile, and adding a shard changes one
-suite entry.
+Compared on 2026-12-07 for 39 lanes and 67 jobs: the matrix, the cluster settings
+and the selected specs are the same.
+
+**Outcome:** adding a lane changes one profile, and adding a shard changes only
+`test/suites.yaml`.
 
 ## Step 2: make coverage a check
 
@@ -168,7 +173,7 @@ Each earlier step updates the documentation it affects. This step joins it up.
 |---|---|---|
 | A spec | The Go file, with feature and requirement labels | At least one lane runs it |
 | A lane | One profile | Valid keys and suites, and it selects specs |
-| A shard | The suite's entry | Every spec runs exactly once |
+| A shard | `test/suites.yaml` | Every spec runs exactly once |
 | A job | A profile, plus a short workflow entry if it has special stages | The same as a lane |
 
 Every step must also keep these true:
