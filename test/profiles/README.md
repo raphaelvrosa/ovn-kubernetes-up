@@ -85,8 +85,10 @@ with `sudo`.
   part that is defined by a focus of its own.
 
 `list-specs` uses Ginkgo's dry run, which does not execute spec bodies. It
-therefore includes specs that skip themselves at run time, such as a
-`ginkgo.Skip` on the gateway mode. It does not list the upstream suites.
+therefore includes specs that call `ginkgo.Skip` at run time, but not those whose
+`requires` labels the lane does not meet. It does not list the upstream suites.
+`make -C test find-lanes WHAT=<regexp>` does the reverse: it prints the lanes that
+select a spec.
 
 `run-lane` creates the kind cluster `ovn` when there is none, and records which
 lane it is for.

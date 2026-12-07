@@ -31,6 +31,7 @@ import (
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/images"
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/infraprovider"
 	infraapi "github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/infraprovider/api"
+	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/requires"
 
 	nadclient "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/client/clientset/versioned/typed/k8s.cni.cncf.io/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -2341,10 +2342,7 @@ spec:
 		// traffic that requires fragmentation to the host kernel and this test
 		// verifies it.
 		// This test is specific to IPv4 LGW mode.
-		ginkgo.It("of replies to egress IP packets that require fragmentation [LGW][IPv4]", func() {
-			if !isLocalGWModeEnabled() {
-				ginkgo.Skip("LGW tests require local gateway mode")
-			}
+		ginkgo.It("of replies to egress IP packets that require fragmentation [LGW][IPv4]", requires.LocalGateway, func() {
 			if isIPv6TestRun {
 				ginkgo.Skip("IPv4 only")
 			}

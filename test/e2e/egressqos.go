@@ -14,6 +14,7 @@ import (
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/feature"
+	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/requires"
 
 	"golang.org/x/sync/errgroup"
 	v1 "k8s.io/api/core/v1"
@@ -96,9 +97,6 @@ var _ = ginkgo.Describe("e2e EgressQoS validation", feature.EgressQos, func() {
 	// creating the pod before or after it (podBeforeQoS param).
 	ginkgo.DescribeTable("Should validate correct DSCP value on EgressQoS resource changes",
 		func(tcpDumpTpl string, dst1IP *string, prefix1 string, dst2IP *string, podBeforeQoS bool) {
-			if tcpDumpTpl == tcpdumpIPv4 && isPlatformIPv6Enabled() {
-				ginkgo.Skip("IPv4 entries are not run on clusters with IPv6 enabled yet")
-			}
 			dscpValue := 50
 			if podBeforeQoS {
 				_, err := createPod(f, srcPodName, srcNode, f.Namespace.Name, []string{}, map[string]string{"app": "test"})
@@ -176,16 +174,13 @@ spec:
 			pingAndCheckDSCP(f, srcPodName, dstPod1Name, *dst1IP, dstPod2Name, *dst2IP, tcpDumpTpl, 0, 0)
 
 		},
-		ginkgo.Entry("ipv4 pod before resource", tcpdumpIPv4, &dstPod1IPv4, "/32", &dstPod2IPv4, true),
-		ginkgo.Entry("ipv4 pod after resource", tcpdumpIPv4, &dstPod1IPv4, "/32", &dstPod2IPv4, false),
+		ginkgo.Entry("ipv4 pod before resource", requires.NoIPv6, tcpdumpIPv4, &dstPod1IPv4, "/32", &dstPod2IPv4, true),
+		ginkgo.Entry("ipv4 pod after resource", requires.NoIPv6, tcpdumpIPv4, &dstPod1IPv4, "/32", &dstPod2IPv4, false),
 		ginkgo.Entry("ipv6 pod before resource", tcpdumpIPv6, &dstPod1IPv6, "/128", &dstPod2IPv6, true),
 		ginkgo.Entry("ipv6 pod after resource", tcpdumpIPv6, &dstPod1IPv6, "/128", &dstPod2IPv6, false))
 
 	ginkgo.DescribeTable("Should validate correct DSCP value on pod labels changes",
 		func(tcpDumpTpl string, dst1IP *string, prefix1 string, dst2IP *string, prefix2 string) {
-			if tcpDumpTpl == tcpdumpIPv4 && isPlatformIPv6Enabled() {
-				ginkgo.Skip("IPv4 entries are not run on clusters with IPv6 enabled yet")
-			}
 			dscpValue := 50
 			if *dst1IP == "" || *dst2IP == "" {
 				ginkgo.Skip("destination IP(s) are not available")
@@ -259,7 +254,7 @@ spec:
 
 			pingAndCheckDSCP(f, srcPodName, dstPod1Name, *dst1IP, dstPod2Name, *dst2IP, tcpDumpTpl, 0, 0)
 		},
-		ginkgo.Entry("ipv4 pod", tcpdumpIPv4, &dstPod1IPv4, "/32", &dstPod2IPv4, "/32"),
+		ginkgo.Entry("ipv4 pod", requires.NoIPv6, tcpdumpIPv4, &dstPod1IPv4, "/32", &dstPod2IPv4, "/32"),
 		ginkgo.Entry("ipv6 pod", tcpdumpIPv6, &dstPod1IPv6, "/128", &dstPod2IPv6, "/128"))
 
 	ginkgo.It("Should deny resources with bad values", func() {

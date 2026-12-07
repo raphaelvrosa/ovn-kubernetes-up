@@ -24,6 +24,7 @@ import (
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/images"
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/infraprovider"
 	infraapi "github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/infraprovider/api"
+	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/requires"
 
 	"golang.org/x/sync/errgroup"
 	v1 "k8s.io/api/core/v1"
@@ -72,23 +73,6 @@ var _ = ginkgo.Describe("EgressService", feature.EgressService, func() {
 		}
 		if !IsIPv6Cluster(f.ClientSet) && protocol == v1.IPv6Protocol {
 			ginkgo.Skip("skipped because cluster is IPv4")
-		}
-	}
-
-	// The "ipv4 pods" entries are not run on clusters with IPv6 enabled,
-	// dual-stack included; they are not IPv6 ready yet (see e2e-cp.sh history,
-	// https://github.com/ovn-kubernetes/ovn-kubernetes/pull/2276).
-	skipIPv4PodsOnIPv6Platform := func(protocol v1.IPFamily) {
-		if protocol == v1.IPv4Protocol && isPlatformIPv6Enabled() {
-			ginkgo.Skip("IPv4 entries are not run on clusters with IPv6 enabled yet")
-		}
-	}
-
-	// The "ipv6 pods" entries need a cluster with IPv6 enabled. Tables that do
-	// not call skipIfProtoNotAvailableFn use this to skip them on IPv4-only lanes.
-	skipIPv6PodsOnIPv4OnlyPlatform := func(protocol v1.IPFamily) {
-		if protocol == v1.IPv6Protocol && isPlatformIPv4OnlyEnabled() {
-			ginkgo.Skip("IPv6 entries need a cluster with IPv6 enabled")
 		}
 	}
 
@@ -253,7 +237,6 @@ spec:
 
 	ginkgo.DescribeTable("Should validate pods' egress is SNATed to the LB's ingress ip without selectors",
 		func(protocol v1.IPFamily) {
-			skipIPv4PodsOnIPv6Platform(protocol)
 			skipIfProtoNotAvailableFn(protocol, externalContainer)
 			dstIP := externalContainer.GetIPv4()
 			if protocol == v1.IPv6Protocol {
@@ -390,16 +373,12 @@ spec:
 				}, 1*time.Second, 200*time.Millisecond).ShouldNot(gomega.HaveOccurred(), "failed to reach external container with node's ip")
 			}
 		},
-		ginkgo.Entry("ipv4 pods", v1.IPv4Protocol),
+		ginkgo.Entry("ipv4 pods", requires.NoIPv6, v1.IPv4Protocol),
 		ginkgo.Entry("ipv6 pods", v1.IPv6Protocol),
 	)
 
-	ginkgo.DescribeTable("[LGW] Should validate pods' egress uses node's IP when setting Network without SNAT",
+	ginkgo.DescribeTable("[LGW] Should validate pods' egress uses node's IP when setting Network without SNAT", requires.LocalGateway,
 		func(protocol v1.IPFamily) {
-			skipIPv4PodsOnIPv6Platform(protocol)
-			if !isLocalGWModeEnabled() {
-				ginkgo.Skip("LGW tests require local gateway mode")
-			}
 			skipIfProtoNotAvailableFn(protocol, externalContainer)
 			dstIP := externalContainer.GetIPv4()
 			if protocol == v1.IPv6Protocol {
@@ -522,13 +501,12 @@ spec:
 				}, 1*time.Second, 200*time.Millisecond).ShouldNot(gomega.HaveOccurred(), "failed to reach external container with node's ip")
 			}
 		},
-		ginkgo.Entry("ipv4 pods", v1.IPv4Protocol),
+		ginkgo.Entry("ipv4 pods", requires.NoIPv6, v1.IPv4Protocol),
 		ginkgo.Entry("ipv6 pods", v1.IPv6Protocol),
 	)
 
 	ginkgo.DescribeTable("Should validate the egress SVC SNAT functionality against host-networked pods",
 		func(protocol v1.IPFamily) {
-			skipIPv4PodsOnIPv6Platform(protocol)
 			skipIfProtoNotAvailableFn(protocol, externalContainer)
 			ginkgo.By("Creating the backend pods")
 			podsCreateSync := errgroup.Group{}
@@ -632,13 +610,12 @@ spec:
 				}, 1*time.Second, 200*time.Millisecond).ShouldNot(gomega.HaveOccurred(), "failed to reach other node with node's secondary ip")
 			}
 		},
-		ginkgo.Entry("ipv4 pods", v1.IPv4Protocol),
+		ginkgo.Entry("ipv4 pods", requires.NoIPv6, v1.IPv4Protocol),
 		ginkgo.Entry("ipv6 pods", v1.IPv6Protocol),
 	)
 
 	ginkgo.DescribeTable("Should validate pods' egress is SNATed to the LB's ingress ip with selectors",
 		func(protocol v1.IPFamily) {
-			skipIPv4PodsOnIPv6Platform(protocol)
 			skipIfProtoNotAvailableFn(protocol, externalContainer)
 			externalContainerIP := externalContainer.GetIPv4()
 			if protocol == v1.IPv6Protocol {
@@ -855,13 +832,12 @@ spec:
 
 			reachAllServiceBackendsFromExternalContainer(externalContainer, svcIP, podHTTPPort, pods)
 		},
-		ginkgo.Entry("ipv4 pods", v1.IPv4Protocol),
+		ginkgo.Entry("ipv4 pods", requires.NoIPv6, v1.IPv4Protocol),
 		ginkgo.Entry("ipv6 pods", v1.IPv6Protocol),
 	)
 
 	ginkgo.DescribeTable("Should validate egress service has higher priority than EgressIP when not assigned to the same node",
 		func(protocol v1.IPFamily) {
-			skipIPv4PodsOnIPv6Platform(protocol)
 			skipIfProtoNotAvailableFn(protocol, externalContainer)
 			dstIP := externalContainer.GetIPv4()
 			if protocol == v1.IPv6Protocol {
@@ -1020,13 +996,12 @@ spec:
 				}, 1*time.Second, 200*time.Millisecond).ShouldNot(gomega.HaveOccurred(), "failed to reach external container with eip")
 			}
 		},
-		ginkgo.Entry("ipv4 pods", v1.IPv4Protocol),
+		ginkgo.Entry("ipv4 pods", requires.NoIPv6, v1.IPv4Protocol),
 		ginkgo.Entry("ipv6 pods", v1.IPv6Protocol),
 	)
 
 	ginkgo.DescribeTable("Should validate a node with a local ep is selected when ETP=Local",
 		func(protocol v1.IPFamily) {
-			skipIPv4PodsOnIPv6Platform(protocol)
 			skipIfProtoNotAvailableFn(protocol, externalContainer)
 			dstIP := externalContainer.GetIPv4()
 			if protocol == v1.IPv6Protocol {
@@ -1172,17 +1147,12 @@ spec:
 				}, 1*time.Second, 200*time.Millisecond).ShouldNot(gomega.HaveOccurred(), "failed to reach external container with node's ip")
 			}
 		},
-		ginkgo.Entry("ipv4 pods", v1.IPv4Protocol),
+		ginkgo.Entry("ipv4 pods", requires.NoIPv6, v1.IPv4Protocol),
 		ginkgo.Entry("ipv6 pods", v1.IPv6Protocol),
 	)
 
-	ginkgo.DescribeTable("[LGW] Should validate ingress reply traffic uses the Network",
+	ginkgo.DescribeTable("[LGW] Should validate ingress reply traffic uses the Network", requires.LocalGateway,
 		func(protocol v1.IPFamily, isIPv6 bool) {
-			skipIPv4PodsOnIPv6Platform(protocol)
-			skipIPv6PodsOnIPv4OnlyPlatform(protocol)
-			if !isLocalGWModeEnabled() {
-				ginkgo.Skip("LGW tests require local gateway mode")
-			}
 			ginkgo.By("Creating the backend pods")
 			podsCreateSync := errgroup.Group{}
 			createdPods := []*v1.Pod{}
@@ -1325,13 +1295,12 @@ metadata:
 				return err
 			}, 1*time.Second, 200*time.Millisecond).ShouldNot(gomega.HaveOccurred(), "failed to reach service from external container")
 		},
-		ginkgo.Entry("ipv4 pods", v1.IPv4Protocol, false),
-		ginkgo.Entry("ipv6 pods", v1.IPv6Protocol, true),
+		ginkgo.Entry("ipv4 pods", requires.NoIPv6, v1.IPv4Protocol, false),
+		ginkgo.Entry("ipv6 pods", requires.IPv6, v1.IPv6Protocol, true),
 	)
 
 	ginkgo.DescribeTable("Should validate egress service backend pods on the egress host retain ClusterIP connectivity",
 		func(ctx ginkgo.SpecContext, protocol v1.IPFamily) {
-			skipIPv4PodsOnIPv6Platform(protocol)
 			if protocol == v1.IPv4Protocol && !externalContainer.IsIPv4() {
 				ginkgo.Skip("skipped because external container does not have an IPv4 address")
 			}
@@ -1439,7 +1408,7 @@ spec:
 			gomega.Consistently(podHealthy, 30*time.Second, time.Second).Should(gomega.Succeed(),
 				"egress backend pod should keep reaching the Kubernetes API ClusterIP without restarting")
 		},
-		ginkgo.Entry("ipv4 pods", v1.IPv4Protocol),
+		ginkgo.Entry("ipv4 pods", requires.NoIPv6, v1.IPv4Protocol),
 		ginkgo.Entry("ipv6 pods", v1.IPv6Protocol),
 	)
 
@@ -1568,13 +1537,8 @@ spec:
 			}
 		})
 
-		ginkgo.DescribeTable("[LGW] Should validate pods on different networks can reach different clients with same ip without SNAT",
+		ginkgo.DescribeTable("[LGW] Should validate pods on different networks can reach different clients with same ip without SNAT", requires.LocalGateway,
 			func(protocol v1.IPFamily) {
-				skipIPv4PodsOnIPv6Platform(protocol)
-				skipIPv6PodsOnIPv4OnlyPlatform(protocol)
-				if !isLocalGWModeEnabled() {
-					ginkgo.Skip("LGW tests require local gateway mode")
-				}
 				ginkgo.By("Creating the backend pods for the networks")
 				podsCreateSync := errgroup.Group{}
 				for i, name := range pods {
@@ -1690,8 +1654,8 @@ spec:
 				reachAllServiceBackendsFromExternalContainer(infraapi.ExternalContainer{Name: net1.containerName}, net1.serviceIP, podHTTPPort, net1.createdPods)
 				reachAllServiceBackendsFromExternalContainer(infraapi.ExternalContainer{Name: net2.containerName}, net2.serviceIP, podHTTPPort, net2.createdPods)
 			},
-			ginkgo.Entry("ipv4 pods", v1.IPv4Protocol),
-			ginkgo.Entry("ipv6 pods", v1.IPv6Protocol),
+			ginkgo.Entry("ipv4 pods", requires.NoIPv6, v1.IPv4Protocol),
+			ginkgo.Entry("ipv6 pods", requires.IPv6, v1.IPv6Protocol),
 		)
 	})
 })

@@ -12,6 +12,7 @@ import (
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/feature"
+	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/requires"
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -64,10 +65,7 @@ var _ = ginkgo.Describe("Multicast", feature.Multicast, func() {
 		ginkgo.It("should be able to send multicast UDP traffic between nodes", func() {
 			testMulticastUDPTraffic(fr, clientNodeInfo, serverNodeInfo, defaultPodInterface)
 		})
-		ginkgo.It("should be able to receive multicast IGMP query", func() {
-			if isPlatformIPv6Enabled() {
-				ginkgo.Skip("Multicast IGMP query test not supported on IPv6 clusters yet")
-			}
+		ginkgo.It("should be able to receive multicast IGMP query", requires.NoIPv6, func() {
 			testMulticastIGMPQuery(fr, clientNodeInfo, serverNodeInfo)
 		})
 	})

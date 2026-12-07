@@ -66,19 +66,36 @@ Which specs a lane runs is decided in this order:
    run only in suites that include them.
 3. **Feature labels**: when a lane does not enable a feature, `e2e-cp.sh`
    filters out its specs by label (`--label-filter="!(Feature:EVPN)"`).
-4. **Spec skips**: a spec that needs a particular IP family, gateway mode or
-   network configuration calls `ginkgo.Skip()` itself, through a helper such as
-   `isPlatformIPv6Enabled()` or `isAdvertiseDefaultNetworkEnabled()` in
-   `test/e2e/util.go`. Do not read a new setting from the environment in a
-   spec or helper: add it as a `Config` constant in
-   `test/e2e/deploymentconfig/api`, implement it for kind, and check it with
-   `IsConfigurationEnabled()`, so that other providers can answer it too.
+4. **Requirements**: a spec declares the cluster it needs with a label from
+   `test/e2e/requires`, such as `requires.LocalGateway`. The suite filters out
+   the specs whose requirements the cluster does not meet.
+5. **Skips**: a spec calls `ginkgo.Skip()` for what is known only at run time, and
+   for settings that have no requirement label yet.
 
-When adding a test, gate a whole feature suite with its feature label, and
-anything narrower with a skip in the spec that states the reason. A skip that
-covers a whole container goes in a `BeforeEach` registered before the
-container's framework, so no namespace is created for a skipped spec. Do not
-add name patterns to `e2e-cp.sh`: they break silently when a spec is renamed.
+When adding a test:
+
+- Gate a whole feature suite with its feature label.
+- Declare a gateway mode or IP family with a requirement, on a spec, a container
+  or a table entry:
+
+  ```go
+  ginkgo.It("keeps the source IP", requires.LocalGateway, func() {
+  ```
+
+- Do not read a setting from the environment. Add it as a `Config` constant in
+  `test/e2e/deploymentconfig/api`, implement it for kind, and check it with
+  `IsConfigurationEnabled()`, so that other providers can answer it too. Add a
+  requirement in `test/e2e/requires` when specs need the setting.
+- A `ginkgo.Skip` that covers a whole container goes in a `BeforeEach` registered
+  before the container's framework, so no namespace is created for a skipped spec.
+- Do not select specs by name in scripts or workflows: that breaks silently when a
+  spec is renamed.
+
+To see which lanes run a spec, without a cluster:
+
+```shell
+make -C test find-lanes WHAT="keeps the source IP"
+```
 
 To see which specs a lane selects, without a cluster:
 
@@ -97,8 +114,8 @@ skipped.
 CI fails in the job `e2e spec coverage and flakes` when no lane ran a spec, not
 even once. A spec that skips itself on every lane counts as not run. To fix it:
 
-1. **Find out why.** `make -C test list-specs LANE=<lane>` shows whether a lane
-   selects the spec. If one does, the spec skips itself: its reason is in the
+1. **Find out why.** `make -C test find-lanes WHAT="<name>"` prints the lanes that
+   select the spec. If there is one, the spec skips itself: its reason is in the
    report of that lane.
 2. **Make a lane run it,** if you can: add the setting it needs to a
    [profile](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/test/profiles/README.md),

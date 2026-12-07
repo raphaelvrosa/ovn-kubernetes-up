@@ -25,6 +25,7 @@ import (
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/images"
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/infraprovider"
 	infraapi "github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/infraprovider/api"
+	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/requires"
 
 	"github.com/pkg/errors"
 	v1 "k8s.io/api/core/v1"
@@ -757,10 +758,7 @@ var _ = ginkgo.Describe("e2e control plane", func() {
 		}
 	})
 
-	ginkgo.It("should provide Internet connection continuously when ovnkube-node pod is killed", func() {
-		if isPlatformIPv6Enabled() {
-			ginkgo.Skip("Not supported on IPv6 clusters yet")
-		}
+	ginkgo.It("should provide Internet connection continuously when ovnkube-node pod is killed", requires.NoIPv6, func() {
 		ginkgo.By(fmt.Sprintf("Running container which tries to connect to %s in a loop", extDNSIP))
 
 		podChan, errChan := make(chan *v1.Pod), make(chan error)
@@ -822,10 +820,7 @@ var _ = ginkgo.Describe("e2e control plane", func() {
 		}, "5s", "500ms").ShouldNot(gomega.Equal(0))
 	})
 
-	ginkgo.It("should provide Internet connection continuously when pod running leader instance of ovnkube-control-plane is killed", func() {
-		if isPlatformIPv6Enabled() {
-			ginkgo.Skip("Not supported on IPv6 clusters yet")
-		}
+	ginkgo.It("should provide Internet connection continuously when pod running leader instance of ovnkube-control-plane is killed", requires.NoIPv6, func() {
 		ginkgo.By(fmt.Sprintf("Running container which tries to connect to %s in a loop", extDNSIP))
 
 		ovnKubeControlPlaneNode, err := findOvnKubeControlPlaneNode(deploymentconfig.Get().OVNKubernetesNamespace(), controlPlanePodName, controlPlaneLeaseName)
@@ -870,10 +865,7 @@ var _ = ginkgo.Describe("e2e control plane", func() {
 		framework.ExpectNoError(err, "one or more nodes failed to go back ready, schedulable, and untainted")
 	})
 
-	ginkgo.It("should provide Internet connection continuously when all pods are killed on node running leader instance of ovnkube-control-plane", func() {
-		if isPlatformIPv6Enabled() {
-			ginkgo.Skip("Not supported on IPv6 clusters yet")
-		}
+	ginkgo.It("should provide Internet connection continuously when all pods are killed on node running leader instance of ovnkube-control-plane", requires.NoIPv6, func() {
 		ginkgo.By(fmt.Sprintf("Running container which tries to connect to %s in a loop", extDNSIP))
 		ovnKubeNamespace := deploymentconfig.Get().OVNKubernetesNamespace()
 		ovnKubeControlPlaneNode, err := findOvnKubeControlPlaneNode(ovnKubeNamespace, controlPlanePodName, controlPlaneLeaseName)
@@ -919,10 +911,7 @@ var _ = ginkgo.Describe("e2e control plane", func() {
 		framework.ExpectNoError(<-errChan)
 	})
 
-	ginkgo.It("should provide Internet connection continuously when all ovnkube-control-plane pods are killed", func() {
-		if isPlatformIPv6Enabled() {
-			ginkgo.Skip("Not supported on IPv6 clusters yet")
-		}
+	ginkgo.It("should provide Internet connection continuously when all ovnkube-control-plane pods are killed", requires.NoIPv6, func() {
 		ginkgo.By(fmt.Sprintf("Running container which tries to connect to %s in a loop", extDNSIP))
 
 		podChan, errChan := make(chan *v1.Pod), make(chan error)
@@ -956,10 +945,7 @@ var _ = ginkgo.Describe("e2e control plane", func() {
 		framework.ExpectNoError(<-errChan)
 	})
 
-	ginkgo.It("should provide connection to external host by DNS name from a pod", func() {
-		if isPlatformIPv6Enabled() {
-			ginkgo.Skip("Not supported on IPv6 clusters yet")
-		}
+	ginkgo.It("should provide connection to external host by DNS name from a pod", requires.NoIPv6, func() {
 		ginkgo.By("Running container which tries to connect to www.google.com. in a loop")
 
 		podChan, errChan := make(chan *v1.Pod), make(chan error)
@@ -979,14 +965,11 @@ var _ = ginkgo.Describe("e2e control plane", func() {
 		framework.ExpectNoError(<-errChan)
 	})
 
-	ginkgo.Describe("test node readiness according to its defaults interface MTU size", func() {
+	ginkgo.Describe("test node readiness according to its defaults interface MTU size", requires.NoIPv6, func() {
 		var testNodeName string
 		var originalMTU int
 
 		ginkgo.BeforeEach(func() {
-			if isPlatformIPv6Enabled() {
-				ginkgo.Skip("MTU size tests not supported on IPv6 clusters yet")
-			}
 			node, err := e2enode.GetRandomReadySchedulableNode(context.Background(), f.ClientSet)
 			framework.ExpectNoError(err, "must get a schedulable Node")
 			testNodeName = node.GetName()
@@ -1004,10 +987,6 @@ var _ = ginkgo.Describe("e2e control plane", func() {
 		})
 
 		ginkgo.AfterEach(func() {
-			// The BeforeEach skips IPv6 lanes before it picks a node: nothing to reset.
-			if testNodeName == "" {
-				return
-			}
 			// reset MTU to original value
 			_, err := infraprovider.Get().ExecK8NodeCommand(testNodeName, []string{"ip", "link", "set", deploymentconfig.Get().ExternalBridgeName(), "mtu", fmt.Sprintf("%d", originalMTU)})
 			if err != nil {
@@ -1118,10 +1097,7 @@ var _ = ginkgo.Describe("test e2e pod connectivity to host addresses", func() {
 		framework.ExpectNoError(err, "failed to remove IP from %s", workerNodeName)
 	})
 
-	ginkgo.It("Should validate connectivity from a pod to a non-node host address on same node", func() {
-		if isLocalGWModeEnabled() && isPlatformIPv6Enabled() {
-			ginkgo.Skip("Not supported in local gateway mode with IPv6")
-		}
+	ginkgo.It("Should validate connectivity from a pod to a non-node host address on same node", requires.NoIPv6InLocalGateway, func() {
 		// Spin up another pod that attempts to reach the previously started pod on separate nodes
 		framework.ExpectNoError(
 			checkConnectivityPingToHost(f, workerNodeName, "e2e-src-ping-pod", targetIP, ipv4PingCommand, 30))
@@ -1137,10 +1113,7 @@ var _ = ginkgo.Describe("test e2e inter-node connectivity between worker nodes",
 
 	f := wrappedTestFramework(svcname)
 
-	ginkgo.It("Should validate connectivity within a namespace of pods on separate nodes", func() {
-		if isLocalGWModeEnabled() && isPlatformIPv6Enabled() {
-			ginkgo.Skip("Not supported in local gateway mode with IPv6")
-		}
+	ginkgo.It("Should validate connectivity within a namespace of pods on separate nodes", requires.NoIPv6InLocalGateway, func() {
 		var validIP net.IP
 		var pingTarget string
 		var ciWorkerNodeSrc string
@@ -1334,10 +1307,7 @@ var _ = ginkgo.Describe("e2e ingress traffic validation", func() {
 		// all the hostnames are returned.
 		// In case of dual stack enabled cluster, we iterate over all the nodes ips and try to hit the
 		// endpoints from both each node's ips.
-		ginkgo.It("Should be allowed by nodeport services", func() {
-			if isLocalGWModeEnabled() && isPlatformIPv6Enabled() {
-				ginkgo.Skip("Not supported in local gateway mode with IPv6")
-			}
+		ginkgo.It("Should be allowed by nodeport services", requires.NoIPv6InLocalGateway, func() {
 			serviceName := "nodeportsvc"
 			ginkgo.By("Creating the nodeport service")
 			npSpec := nodePortServiceSpecFrom(serviceName, v1.IPFamilyPolicyPreferDualStack, endpointHTTPPort, endpointUDPPort, clusterHTTPPort, clusterUDPPort, endpointsSelector, v1.ServiceExternalTrafficPolicyTypeCluster)
@@ -1411,10 +1381,7 @@ var _ = ginkgo.Describe("e2e ingress traffic validation", func() {
 		// endpoints from both each node's ips.
 		//
 		// This test will be skipped if the cluster is not in DualStack mode.
-		ginkgo.It("Should be allowed by nodeport services after upgrade to DualStack", func() {
-			if isLocalGWModeEnabled() && isPlatformIPv6Enabled() {
-				ginkgo.Skip("Not supported in local gateway mode with IPv6")
-			}
+		ginkgo.It("Should be allowed by nodeport services after upgrade to DualStack", requires.NoIPv6InLocalGateway, func() {
 			if !isDualStack {
 				ginkgo.Skip("Skipping as this is not a DualStack cluster")
 			}
@@ -1603,10 +1570,7 @@ var _ = ginkgo.Describe("e2e ingress traffic validation", func() {
 		// all the hostnames are returned.
 		// In case of dual stack enabled cluster, we iterate over all the node's addresses and try to hit the
 		// endpoints from both each node's ips.
-		ginkgo.It("Should be allowed by externalip services", func() {
-			if isPlatformIPv6Enabled() {
-				ginkgo.Skip("Not supported on IPv6 clusters yet")
-			}
+		ginkgo.It("Should be allowed by externalip services", requires.NoIPv6, func() {
 			serviceName := "externalipsvc"
 			serviceName2 := "externalipsvc2"
 
@@ -1776,10 +1740,7 @@ var _ = ginkgo.Describe("e2e ingress traffic validation", func() {
 		// with its hostname.
 		// We use an external container to poke the service exposed on the node and we iterate until
 		// all the hostnames are returned.
-		ginkgo.It("Should be allowed by externalip services to a new node ip", func() {
-			if isPlatformIPv6Enabled() {
-				ginkgo.Skip("Not supported on IPv6 clusters yet")
-			}
+		ginkgo.It("Should be allowed by externalip services to a new node ip", requires.NoIPv6, func() {
 			serviceName := "externalipsvc"
 
 			ginkgo.By("Creating the externalip service")
@@ -2008,14 +1969,6 @@ var _ = ginkgo.Describe("e2e br-int flow monitoring export validation", func() {
 
 	ginkgo.DescribeTable("Should validate flow data of br-int is sent to an external gateway",
 		func(protocol flowMonitoringProtocol, collectorPort uint16) {
-			// Skip sflow in IPv4 since it's a long test (~5 minutes)
-			// We're validating netflow v5 with an ipv4 cluster, sflow with an ipv6 cluster
-			if protocol == netflow_v5 && isPlatformIPv6Enabled() {
-				ginkgo.Skip("netflow v5 validated on IPv4 clusters only")
-			}
-			if protocol == sflow && isPlatformIPv4OnlyEnabled() {
-				ginkgo.Skip("sflow validated on IPv6 clusters only")
-			}
 			protocolStr := string(protocol)
 			isIpv6 := IsIPv6Cluster(f.ClientSet)
 			ovnKubeNamespace := deploymentconfig.Get().OVNKubernetesNamespace()
@@ -2152,11 +2105,11 @@ var _ = ginkgo.Describe("e2e br-int flow monitoring export validation", func() {
 		},
 		// This is a long test (~5 minutes per run), so let's just validate netflow v5
 		// in an IPv4 cluster and sflow in IPv6 cluster
-		ginkgo.Entry("with netflow v5", netflow_v5, uint16(2056)),
+		ginkgo.Entry("with netflow v5", requires.NoIPv6, netflow_v5, uint16(2056)),
 		// goflow doesn't currently support OVS ipfix:
 		// https://github.com/cloudflare/goflow/issues/99
 		// ginkgo.Entry("ipfix", ipfix, uint16(2055)),
-		ginkgo.Entry("with sflow", sflow, uint16(6343)),
+		ginkgo.Entry("with sflow", requires.IPv6, sflow, uint16(6343)),
 	)
 
 })
