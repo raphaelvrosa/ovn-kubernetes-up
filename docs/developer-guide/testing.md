@@ -92,6 +92,30 @@ the upstream specs of `shard-conformance` and similar lanes, which run no
 themselves at run time still appear; the JSON reports of a CI run list them as
 skipped.
 
+### When no lane runs a spec
+
+CI fails in the job `e2e spec coverage and flakes` when no lane ran a spec, not
+even once. A spec that skips itself on every lane counts as not run. To fix it:
+
+1. **Find out why.** `make -C test list-specs LANE=<lane>` shows whether a lane
+   selects the spec. If one does, the spec skips itself: its reason is in the
+   report of that lane.
+2. **Make a lane run it,** if you can: add the setting it needs to a
+   [profile](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/test/profiles/README.md),
+   or the suite that selects it.
+3. **Otherwise, list it** in `test/uncovered.yaml` with the reason, so a reviewer
+   can decide. Start the reason with "Gap" if the spec should run one day.
+
+The job also fails when a lane runs a spec that `test/uncovered.yaml` lists, so
+the list stays right. It does not judge unrun specs when a lane failed before it
+reported all its suites. To repeat the check, download the `e2e-reports-*`
+artifacts of a run:
+
+```shell
+gh run download <run> -R ovn-kubernetes/ovn-kubernetes -p 'e2e-reports-*' -D /tmp/e2e-reports
+make -C test check-coverage REPORTS=/tmp/e2e-reports
+```
+
 ## Running Tests Locally
 
 ### Prerequisites

@@ -934,11 +934,11 @@ jobs:
 
   e2e-reports:
     name: e2e spec coverage and flakes
-    # Report only: the summary lists specs that no lane executed and specs
-    # that passed only on retry. Pass --strict once the first list is empty
-    # to turn it into a required check.
+    # Fails when no lane ran a spec that test/uncovered.yaml does not list, or a
+    # lane ran one that it lists. The summary also has the specs that passed only
+    # on retry.
     if: ${{ !cancelled() && needs.changes.outputs.run_ci == 'true' }}
-    needs: [ changes, e2e ]
+    needs: [ changes, go-cache, e2e ]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -947,14 +947,22 @@ jobs:
       with:
         persist-credentials: false
 
+    - name: Set up Go
+      uses: ./.github/actions/setup-go
+
     - name: Download e2e reports
       uses: actions/download-artifact@v8
       with:
         pattern: e2e-reports-*
         path: /tmp/e2e-reports
 
-    - name: Summarize spec coverage and flakes
-      run: ./test/scripts/e2e-report-summary.sh /tmp/e2e-reports
+    - name: Check spec coverage
+      # A failed lane may not report all its suites. When none failed, a missing
+      # report is an error too.
+      env:
+        ALL_PASSED: ${{ needs.e2e.result == 'success' }}
+      shell: bash
+      run: make -s -C test check-coverage REPORTS=/tmp/e2e-reports | tee -a "$GITHUB_STEP_SUMMARY"
 
   coredump-stacktraces:
     name: Collect coredump stack traces

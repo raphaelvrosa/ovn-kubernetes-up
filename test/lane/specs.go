@@ -153,12 +153,18 @@ func selectedSpecs(report []byte) ([]string, error) {
 	for _, s := range suites {
 		for _, r := range s.SpecReports {
 			if r.LeafNodeType == "It" && r.State == "passed" {
-				name := strings.Join(append(r.ContainerHierarchyTexts, r.LeafNodeText), " ")
+				name := specName(r.ContainerHierarchyTexts, r.LeafNodeText)
 				specs = append(specs, fmt.Sprintf("%s\t%s:%d", name, filepath.Base(r.LeafNodeLocation.FileName), r.LeafNodeLocation.LineNumber))
 			}
 		}
 	}
 	return specs, nil
+}
+
+// specName is the full text of a spec, as Ginkgo matches it against a focus.
+func specName(containers []string, leaf string) string {
+	texts := append(slices.Clone(containers), leaf)
+	return strings.Join(slices.DeleteFunc(texts, func(s string) bool { return s == "" }), " ")
 }
 
 func (r runner) printSpecs(ctx context.Context) error {

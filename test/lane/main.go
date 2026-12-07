@@ -33,11 +33,14 @@ const usage = `Usage: lane <command> [argument]
   test <lane>[/<job>] run the suites of a lane on the cluster of KUBECONFIG
   check               check all profiles and suites, that each lane selects specs,
                       and that each split runs every spec of its lane once
+  coverage <directory>
+                      compare the specs that ran in CI, from the e2e-reports-*
+                      artifacts of a run, with test/uncovered.yaml
   suite <suite>[/<part>]
                       print what a suite selects, for test/scripts/e2e-cp.sh
 
 run, test and specs take SUITE, one suite of the lane, and WHAT, a Ginkgo focus,
-from the environment.
+from the environment. With ALL_PASSED=true, coverage fails when a report is missing.
 `
 
 func main() {
@@ -56,7 +59,7 @@ func execute(ctx context.Context, args []string, out io.Writer) error {
 	command, args := args[0], args[1:]
 	takesArg := map[string]bool{
 		"lanes": false, "matrix": false, "check": false,
-		"env": true, "specs": true, "run": true, "test": true, "suite": true,
+		"env": true, "specs": true, "run": true, "test": true, "suite": true, "coverage": true,
 	}
 	needsArg, ok := takesArg[command]
 	if !ok {
@@ -86,6 +89,8 @@ func execute(ctx context.Context, args []string, out io.Writer) error {
 		return c.check(ctx, root, out)
 	case "suite":
 		return c.printSuite(args[0], out)
+	case "coverage":
+		return c.checkCoverage(filepath.Join(root, "test"), args[0], os.Getenv("ALL_PASSED") == "true", out)
 	}
 
 	l, j, err := c.find(args[0])

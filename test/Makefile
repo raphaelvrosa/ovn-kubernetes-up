@@ -140,3 +140,10 @@ list-lanes:
 .PHONY: check-lanes
 check-lanes:
 	@$(LANE_TOOL) check
+
+# Compare the specs that ran in CI with test/uncovered.yaml. REPORTS is a
+# directory with the e2e-reports-* artifacts of a run.
+.PHONY: check-coverage
+check-coverage:
+	$(if $(REPORTS),,$(error REPORTS is required, the directory with the e2e-reports-* artifacts))
+	@$(LANE_TOOL) coverage "$(abspath $(REPORTS))"
