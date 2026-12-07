@@ -1,0 +1,185 @@
+# E2E test organization roadmap
+
+**Goal:** a developer adds a spec, lane, shard or job by declaring it in one
+place, and CI fails when the declaration is wrong.
+
+- **Baseline:** [#7470](https://github.com/ovn-kubernetes/ovn-kubernetes/pull/7470)
+- **Tracking issue:** [#7266](https://github.com/ovn-kubernetes/ovn-kubernetes/issues/7266)
+- **Working branch:** `ci/e2e-organization`, stacked on #7470
+- **Last updated:** 2026-12-07
+
+## Where we start
+
+#7470 fixes the timeouts and the Serial coverage, defines the 39 e2e lanes as
+profiles, and shards the long ones into 67 jobs. What stays hardcoded:
+
+| Problem | Where |
+|---|---|
+| What a lane runs is written three times | `test.yml` (`if` chain), `run-profile.sh` (`case`), `lane-env.sh` (shards, timeouts) |
+| `target` picks the tests and also changes the cluster | `lane-env.sh`, for example the `-dynamic` suffix |
+| `WHAT` is a focus, a suite name or a label, depending on its value | `e2e-cp.sh` |
+| A dry run cannot see what a spec requires | `ginkgo.Skip` in spec bodies |
+| Some settings are read from the environment, which other providers cannot answer | helpers in `test/e2e` |
+| Other jobs do not use profiles | upgrade, dual-stack conversion, performance, DPU |
+| Nothing fails when no lane runs a spec | `e2e-report-summary.sh` only reports |
+
+Measured on run 47541028483 and, for master, run 47454597968:
+
+| | Master | #7470 |
+|---|---|---|
+| Whole ovn-ci run | 198 min, without the upgrade jobs | 135 min, with them |
+| All e2e jobs done after | 198 min | 85 min |
+| Specs run, of 1,193 | 1,085 (run 47004977523) | 1,087 |
+
+## Schedule
+
+Today is 2026-12-07. The dates are estimates for one person and assume no work
+from December 24 to January 3. Upstream review time is not included, and a step
+opens upstream only after the steps it depends on have merged.
+
+| Step | Target dates | Depends on |
+|---|---|---|
+| 0. Merge #7470 | Dec 7 – 18 | maintainer review |
+| 1. Define each suite once | Dec 8 – 18 | 0 to open upstream |
+| 2. Make coverage a check | Dec 21 – 23, Jan 4 – 8 | 1 |
+| 3a. Settings through the deployment config | Jan 11 – 15 | 0; downstream support before moving a setting it uses |
+| 3b. Downstream: leave our new labels out of test names | Jan 11 – 22 | downstream review |
+| 3c. Requirement labels | Jan 25 – Feb 5 | 1, 3a, 3b |
+| 4a. Upgrade and dual-stack conversion jobs on profiles | Feb 8 – 19 | 1, 3b |
+| 4b. Performance and DPU jobs on profiles | Feb 22 – Mar 5 | 4a |
+| 5. Finish the documentation | Mar 8 – 12 | 1 – 4 |
+
+## Step 0: merge #7470
+
+- [ ] CI is green, or fails only on known flakes such as #7431.
+- [ ] Maintainers have reviewed it. No more scope is added.
+
+**Outcome:** the baseline is on master.
+
+## Step 1: define each suite once
+
+- [ ] Write a small Go tool in its own module under `test/`, so the matrix job
+      does not build the e2e suite. It replaces `e2e-matrix.sh`, `lane-env.sh`
+      and `run-profile.sh`.
+- [ ] Add a suites file. Each suite has its selection, number of workers,
+      timeout and shards.
+- [ ] Change profiles to explicit cluster settings plus the suites they run. A
+      suite name never changes the cluster.
+- [ ] Reject unknown keys, unknown suites and lanes that select no spec.
+- [ ] Make CI and local runs call the same runner. Remove the `if` chain from
+      `test.yml`.
+- [ ] Add `SUITE` to pick a suite, and make `WHAT` a plain Ginkgo focus.
+- [ ] Update the callers of the old `WHAT` values, such as the DPU workflow, in
+      the same change.
+- [ ] Update the "add a lane" and "add a shard" documentation.
+
+**Before the scripts are deleted,** compare old and new for every lane and
+shard: the same matrix, environment and selected specs. Explain any difference
+in the commit message.
+
+**Outcome:** adding a lane changes one profile, and adding a shard changes one
+suite entry.
+
+## Step 2: make coverage a check
+
+- [ ] List the 106 specs that no lane runs, each with a reason.
+- [ ] Fail CI when a spec that is not on the list runs nowhere, and when a
+      listed spec does run. Do not fail when a lane's report is missing because
+      the lane itself failed.
+- [ ] Match specs without their labels, so a new label does not break the list.
+- [ ] Look at the entries that seem to be real gaps. Two need managed routing
+      but do not run in the managed lane, and 12 pair no-overlay VRF-Lite with
+      EVPN networks, which no lane enables together.
+- [ ] Document the check for authors of new specs.
+
+**Outcome:** a spec that runs nowhere cannot merge unnoticed.
+
+## Step 3: declare what a spec requires
+
+**3a. Settings through the deployment config.** #7470 moves five settings behind
+`IsConfigurationEnabled()`.
+
+- [ ] Move the remaining cluster settings that specs read from the environment,
+      such as the gateway mode and dynamic UDN allocation.
+- [ ] Get downstream support first for the settings OpenShift sets through the
+      environment today: gateway mode, network segmentation and the DNS name
+      resolver. Its deployment config returns `false` for a setting it does not
+      know, so moving the gateway mode too early would silently skip the 39
+      EVPN specs it runs.
+
+**3b. Downstream test names.** OpenShift's test extension builds a test's name
+from all its Ginkgo labels, and runs only the names listed in
+`openshift/test/tests.go`. A new label would therefore rename and drop a spec.
+
+- [ ] Open a PR in `openshift/ovn-kubernetes` that leaves `Requires:` labels and
+      the upgrade label out of names (`generatePrependedLabelsStr`).
+- [ ] Build the extension against the working branch, and check that all 219
+      listed names still match.
+
+**3c. Requirement labels.**
+
+- [ ] Start with gateway mode and IP family, as a trial.
+- [ ] Add one shared check that skips a spec when the cluster does not meet its
+      `Requires:` labels, so the labels also work outside our lanes.
+- [ ] Derive each lane's label filter from its cluster settings.
+- [ ] Add a command that lists the lanes that run a given spec.
+- [ ] Review the trial, then convert the other static skips. `ginkgo.Skip` stays
+      for what is known only at run time.
+
+If downstream does not accept 3b, use a Go helper that records the requirement
+and adds the skip, without labels.
+
+**Outcome:** a dry run answers "which lanes run my spec?".
+
+## Step 4: move the other jobs to profiles
+
+- [ ] **Upgrade jobs:** replace the two name lists, each written once per stage,
+      with a label, and take the cluster settings from a profile. Split the
+      jobs: at 118 and 127 minutes, they decide how long a run takes.
+- [ ] **Dual-stack conversion:** use a profile for the cluster and the suites.
+- [ ] **Performance and DPU:** use profiles for the cluster settings. Keep the
+      setup and measurement steps in their workflows.
+
+**Outcome:** every job that creates a cluster takes its settings from a profile,
+and a whole run takes less than the 135 minutes of #7470.
+
+## Step 5: finish the documentation
+
+Each earlier step updates the documentation it affects. This step joins it up.
+
+- [ ] Write one contributor page with three recipes: add a spec, a lane, a job.
+- [ ] Remove what `testing.md`, `local_testing_guide.md`, `ci.md` and the
+      profiles README repeat, and link to that page.
+- [ ] Generate the lane and label tables, and check in CI that they are current.
+- [ ] Ask a maintainer to update `AGENTS.md`, which describes tracing a spec to
+      its lane by hand.
+
+**Outcome:** someone new to the project can add a spec using that page alone.
+
+## Alongside, when there is time
+
+- [ ] Build the e2e test binary once per run, instead of once per job.
+- [ ] Shorten the cluster setup of each shard. Shards cost about 13% more runner
+      time than other PRs use today.
+
+## How we know it worked
+
+| To add | A developer changes | CI checks |
+|---|---|---|
+| A spec | The Go file, with feature and requirement labels | At least one lane runs it |
+| A lane | One profile | Valid keys and suites, and it selects specs |
+| A shard | The suite's entry | Every spec runs exactly once |
+| A job | A profile, plus a short workflow entry if it has special stages | The same as a lane |
+
+Every step must also keep these true:
+
+- No lane loses a spec it ran before, compared lane by lane on CI reports.
+- The names on the downstream list still match our specs.
+
+## Decisions
+
+| Date | Decision |
+|---|---|
+| 2026-12-07 | Replace the three lane scripts with a Go tool |
+| 2026-12-07 | Use the deployment config for settings first, then `Requires:` labels once the downstream change has merged |
+| 2026-12-07 | Each step is its own upstream PR, after #7470 |
