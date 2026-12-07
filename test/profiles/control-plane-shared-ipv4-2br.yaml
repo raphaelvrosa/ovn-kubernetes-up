@@ -1,8 +1,11 @@
-target: control-plane
-gateway-mode: shared
-ipfamily: ipv4
-disable-snat-multiple-gws: noSnatGW
-second-bridge: 2br
-cni-mode: privileged
-# Run as two jobs, each with half of the control-plane suite by source file.
-shards: a b
+cluster:
+  gateway-mode: shared
+  ip-family: ipv4
+  disable-snat-multiple-gws: true
+  empty-lb-events: true
+  hybrid-overlay: true
+  metallb: true
+  multicast: true
+  network-qos: true
+  second-bridge: true
+split: control-plane

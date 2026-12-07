@@ -1,11 +1,15 @@
-target: bgp-no-overlay-dynamic
-gateway-mode: shared
-ipfamily: dualstack
-disable-snat-multiple-gws: SnatGW
-second-bridge: 1br
-cni-mode: privileged
-routeadvertisements: advertise-default
-network-segmentation: enable-network-segmentation
-no-overlay: snat-enabled
-# Run as two jobs, each with half of the control-plane suite by source file.
-shards: a b
+cluster:
+  gateway-mode: shared
+  ip-family: dualstack
+  advertise-default-network: true
+  dynamic-udn-allocation: true
+  empty-lb-events: true
+  multi-network: true
+  multicast: true
+  network-segmentation: true
+  no-overlay: true
+  no-overlay-outbound-snat: true
+  preconfigured-udn-addresses: true
+  route-advertisements: true
+  uplink: true
+split: bgp

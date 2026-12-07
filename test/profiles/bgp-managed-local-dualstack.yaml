@@ -2,12 +2,15 @@
 # restarting ovn-k pods (day-2 reconfiguration), which would disrupt any concurrently running test jobs.
 # Dedicated no-overlay jobs are therefore required to cover feature combinations that may interact with
 # no-overlay (e.g. BGP route advertisements, network-segmentation) where implementations are not strictly orthogonal.
-target: bgp-managed
-gateway-mode: local
-ipfamily: dualstack
-disable-snat-multiple-gws: noSnatGW
-second-bridge: 1br
-cni-mode: privileged
-routeadvertisements: managed
-no-overlay: managed
-skip-disruptive: true
+cluster:
+  gateway-mode: local
+  ip-family: dualstack
+  disable-snat-multiple-gws: true
+  empty-lb-events: true
+  multi-network: true
+  multicast: true
+  no-overlay: true
+  no-overlay-managed-routing: true
+  no-overlay-outbound-snat: true
+  route-advertisements: true
+suites: [serial, disruptive]

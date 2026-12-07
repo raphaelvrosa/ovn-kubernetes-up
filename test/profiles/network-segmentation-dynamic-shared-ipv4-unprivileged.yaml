@@ -1,9 +1,14 @@
-target: network-segmentation-dynamic
-gateway-mode: shared
-ipfamily: ipv4
-disable-snat-multiple-gws: noSnatGW
-second-bridge: 1br
-cni-mode: unprivileged
-# Run as four jobs: the core Network Segmentation Describe, EgressIP on UDNs,
-# the other Network Segmentation suites, and ClusterNetworkConnect.
-shards: core egressip rest cnc
+cluster:
+  gateway-mode: shared
+  ip-family: ipv4
+  disable-snat-multiple-gws: true
+  dynamic-udn-allocation: true
+  metallb: true
+  multi-network: true
+  multicast: true
+  network-connect: true
+  network-segmentation: true
+  preconfigured-udn-addresses: true
+  unprivileged: true
+  uplink: true
+split: network-segmentation

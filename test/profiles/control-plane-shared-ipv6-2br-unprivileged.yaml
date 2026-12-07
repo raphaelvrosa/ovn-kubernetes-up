@@ -1,6 +1,11 @@
-target: control-plane
-gateway-mode: shared
-ipfamily: ipv6
-disable-snat-multiple-gws: noSnatGW
-second-bridge: 2br
-cni-mode: unprivileged
+cluster:
+  gateway-mode: shared
+  ip-family: ipv6
+  disable-snat-multiple-gws: true
+  empty-lb-events: true
+  metallb: true
+  multicast: true
+  network-qos: true
+  second-bridge: true
+  unprivileged: true
+suites: [control-plane]

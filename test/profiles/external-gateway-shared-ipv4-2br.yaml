@@ -1,6 +1,6 @@
-target: external-gateway
-gateway-mode: shared
-ipfamily: ipv4
-disable-snat-multiple-gws: noSnatGW
-second-bridge: 2br
-cni-mode: privileged
+cluster:
+  gateway-mode: shared
+  ip-family: ipv4
+  disable-snat-multiple-gws: true
+  second-bridge: true
+suites: [external-gateway]

@@ -1,11 +1,14 @@
-target: kv-live-migration
-gateway-mode: shared
-ipfamily: dualstack
-disable-snat-multiple-gws: noSnatGW
-second-bridge: 1br
-cni-mode: privileged
-num-workers: 3
-network-segmentation: enable-network-segmentation
-routeadvertisements: true
-# Run as two jobs: IP persistence across live migration, and the rest.
-shards: live-migration rest
+cluster:
+  gateway-mode: shared
+  ip-family: dualstack
+  workers: 3
+  cni-plugins: true
+  disable-snat-multiple-gws: true
+  kubevirt: true
+  multi-network: true
+  network-qos: true
+  network-segmentation: true
+  preconfigured-udn-addresses: true
+  route-advertisements: true
+  uplink: true
+split: kubevirt

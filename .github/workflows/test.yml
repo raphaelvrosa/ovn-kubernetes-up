@@ -474,7 +474,8 @@ jobs:
       run: |
         JOB_NAME="${JOB_NAME}-nodes-first-udn" make -C test control-plane \
           E2E_REPORT_DIR="${GITHUB_WORKSPACE}/test/_artifacts/junit/nodes-first/network-segmentation" \
-          WHAT="Network Segmentation can perform east/west traffic between nodes|created using ClusterUserDefinedNetwork is isolated from the default network|isolates overlapping CIDRs with L2 primary UDN|Network Segmentation: services|Network Segmentation: Node Annotations|UserDefinedNetwork CRD Controller|ClusterUserDefinedNetwork CRD Controller"
+          SUITE=network-segmentation \
+          WHAT="can perform east/west traffic between nodes|created using ClusterUserDefinedNetwork is isolated from the default network|isolates overlapping CIDRs with L2 primary UDN|Network Segmentation: services|Network Segmentation: Node Annotations|UserDefinedNetwork CRD Controller|ClusterUserDefinedNetwork CRD Controller"
 
     # Default-network features whose protocol spans cluster-manager and node:
     # EgressIP assignment vs. node programming, egress firewall ACLs, ingress
@@ -500,7 +501,8 @@ jobs:
       run: |
         JOB_NAME="${JOB_NAME}-control-plane-last-udn" make -C test control-plane \
           E2E_REPORT_DIR="${GITHUB_WORKSPACE}/test/_artifacts/junit/control-plane-last/network-segmentation" \
-          WHAT="Network Segmentation can perform east/west traffic between nodes|created using ClusterUserDefinedNetwork is isolated from the default network|isolates overlapping CIDRs with L2 primary UDN|Network Segmentation: services|Network Segmentation: Node Annotations|UserDefinedNetwork CRD Controller|ClusterUserDefinedNetwork CRD Controller"
+          SUITE=network-segmentation \
+          WHAT="can perform east/west traffic between nodes|created using ClusterUserDefinedNetwork is isolated from the default network|isolates overlapping CIDRs with L2 primary UDN|Network Segmentation: services|Network Segmentation: Node Annotations|UserDefinedNetwork CRD Controller|ClusterUserDefinedNetwork CRD Controller"
 
     # Default-network features whose protocol spans cluster-manager and node:
     # EgressIP assignment vs. node programming, egress firewall ACLs, ingress
@@ -545,7 +547,7 @@ jobs:
 
   e2e-matrix:
     name: e2e matrix
-    needs: changes
+    needs: [ changes, go-cache ]
     if: needs.changes.outputs.run_ci == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -557,17 +559,20 @@ jobs:
       with:
         persist-credentials: false
 
+    - name: Set up Go
+      uses: ./.github/actions/setup-go
+
     - name: Build the e2e matrix from test/profiles
       id: matrix
       run: |
         # A separate assignment so that a generator error fails the step.
-        matrix=$(test/scripts/e2e-matrix.sh)
+        matrix=$(go -C test/lane run . matrix)
         echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
 
-  e2e-shards:
-    name: e2e shards
-    # The shards of a lane must together select exactly the specs of the
-    # whole lane. A Ginkgo dry run checks it without a cluster.
+  e2e-lanes:
+    name: e2e lanes
+    # Each lane must select specs, and the jobs of a split lane must together
+    # run each of its specs once. A Ginkgo dry run checks it without a cluster.
     needs: [ changes, go-cache ]
     if: needs.changes.outputs.run_ci == 'true'
     runs-on: ubuntu-24.04
@@ -581,16 +586,14 @@ jobs:
     - name: Set up Go
       uses: ./.github/actions/setup-go
 
-    - name: Check that each sharded lane is covered exactly once
-      run: make -C test check-shards
+    - name: Check the specs of every lane
+      run: make -C test check-lanes
 
   e2e:
-    name: e2e (${{ matrix.profile }}${{ matrix.shard && format('/{0}', matrix.shard) || '' }})
+    name: e2e (${{ matrix.ref }})
     runs-on: ubuntu-24.04
-    # 30 minutes for the kind setup step, 190 for the test step, 20 for the
-    # remaining steps including log export, plus the largest lane-specific
-    # step: 55 for ClusterNetworkConnect on the network segmentation lanes
-    # (40 for the Disruptive step on bgp-managed fits in the same allowance)
+    # 30 minutes for the kind setup step, 20 for the remaining steps including
+    # log export, and up to 245 for the suites (maxRunMinutes in test/lane).
     timeout-minutes: 295
     strategy:
       fail-fast: false
@@ -602,15 +605,18 @@ jobs:
     - name: Check out code into the Go module directory
       uses: actions/checkout@v6
 
+    - name: Set up Go
+      uses: ./.github/actions/setup-go
+      id: go
+
     # Every later step sees the lane's settings, derived from its profile.
     - name: Set lane environment
       env:
-        PROFILE: ${{ matrix.profile }}
-        SHARD: ${{ matrix.shard }}
+        LANE: ${{ matrix.ref }}
       run: |
-        # A separate assignment so that a lane-env.sh error fails the step
-        # before anything reaches the job environment.
-        lane_env=$(test/scripts/lane-env.sh "test/profiles/${PROFILE}.yaml" ${SHARD:+"${SHARD}"})
+        # A separate assignment so that an error fails the step before anything
+        # reaches the job environment.
+        lane_env=$(make -s -C test print-env LANE="${LANE}")
         echo "${lane_env}" | tee -a "$GITHUB_ENV"
 
     - name: Verify selected image build
@@ -656,20 +662,11 @@ jobs:
         sudo systemctl start docker docker.socket
         docker system info
 
-    - name: Set up Go
-      uses: ./.github/actions/setup-go
-      id: go
-
     - name: Set up environment
       run: |
         export GOPATH=$(go env GOPATH)
         echo "GOPATH=$GOPATH" >> $GITHUB_ENV
         echo "$GOPATH/bin" >> $GITHUB_PATH
-        if [ $OVN_SECOND_BRIDGE == "true" ]; then
-          # must be "greater" lexigraphically than network "kind", therefore external gateway is named xgw
-          echo OVN_TEST_EX_GW_NETWORK=xgw >> $GITHUB_ENV
-          echo OVN_ENABLE_EX_GW_NETWORK_BRIDGE=true >> $GITHUB_ENV
-        fi
         if [ "$ADVERTISE_DEFAULT_NETWORK" == "true" ]; then
           echo "ADVERTISE_DEFAULT_NETWORK=true" >> $GITHUB_ENV
 
@@ -740,107 +737,11 @@ jobs:
       run: |
         make -C test install-kind
 
-    - name: traffic-flow-tests setup
-      timeout-minutes: 5
-      if: env.TRAFFIC_FLOW_TESTS != ''
-      run: make -C test traffic-flow-tests WHAT="setup"
-
     - name: Run Tests
       timeout-minutes: ${{ fromJSON(env.E2E_RUN_TIMEOUT_MINUTES) }}
-      run: |
-        # Filtered runs can override the directory without using the WHAT regex.
-        run_junit_suite() {
-          local target=$1
-          local report_label=$target
-          shift
-          if [ "${1:-}" = --report-label ]; then
-            report_label=$2
-            shift 2
-          fi
-          make -C test "$target" E2E_REPORT_DIR="${GITHUB_WORKSPACE}/test/_artifacts/junit/${report_label}" "$@"
-        }
-
-        # Leave Ginkgo 10 minutes to time out and print its report before
-        # GitHub terminates the step.
-        export TEST_TIMEOUT=$((E2E_RUN_TIMEOUT_MINUTES - 10))
-        if [ "${{ matrix.target }}" == "multi-homing" ]; then
-          run_junit_suite control-plane --report-label multi-homing WHAT="Multi Homing"
-        elif [ "${{ matrix.target }}" == "no-uplink" ]; then
-          run_junit_suite shard-network
-        elif [ "${{ matrix.target }}" == "node-ip-mac-migration" ]; then
-          run_junit_suite control-plane --report-label node-ip-mac-migration WHAT="Node IP and MAC address migration"
-        elif [ "${{ matrix.target }}" == "external-gateway" ]; then
-          run_junit_suite control-plane --report-label external-gateway WHAT="External Gateway"
-        elif [ "${{ matrix.target }}" == "kv-live-migration" ]; then
-          # the DHCP IPAM suite (dhcp_ipam.go) rides this lane: it is the one
-          # provisioned with the dhcp CNI plugin (KIND_INSTALL_PLUGINS),
-          # kubevirt and NetworkQoS
-          run_junit_suite control-plane --report-label kubevirt-live-migration-and-localnet-dhcp-ipam \
-            WHAT="Kubevirt Virtual Machines|Localnet DHCP IPAM"
-        elif [[ "${{ matrix.target }}" == network-segmentation* ]]; then
-          # The cnc shard of a sharded lane runs ClusterNetworkConnect alone; the
-          # other shards and unsharded lanes run (part of) Network Segmentation.
-          if [ "${E2E_SHARD_SUITE}" = "ClusterNetworkConnect" ]; then
-            run_junit_suite control-plane --report-label cluster-network-connect WHAT="ClusterNetworkConnect"
-          else
-            run_junit_suite control-plane --report-label network-segmentation WHAT="Network Segmentation"
-          fi
-        elif [ "${{ matrix.target }}" == "evpn" ]; then
-          run_junit_suite control-plane --report-label evpn WHAT="EVPN"
-        elif [ "${{ matrix.target }}" == "bgp" ] || [ "${{ matrix.target }}" == "bgp-no-overlay" ] || [ "${{ matrix.target }}" == "bgp-no-overlay-dynamic" ] || [ "${{ matrix.target }}" == "bgp-loose-isolation" ]; then
-          run_junit_suite control-plane
-        elif [ "${{ matrix.target }}" == "serial" ] || [ "${{ matrix.target }}" == "bgp-managed" ]; then
-          # Run the Serial suite with the environment's compatibility filters.
-          run_junit_suite control-plane --report-label serial WHAT=Serial
-        elif [ "${{ matrix.target }}" == "tools" ]; then
-          make -C go-controller build
-          make -C test tools
-        elif [ "${{ matrix.target }}" == "traffic-flow-test-only" ]; then
-          # Traffic Flow Tests can be ran as part of a target, as an additional
-          # set of test, set via TRAFFIC_FLOW_TESTS. See below.
-          :
-        else
-          run_junit_suite "${{ matrix.target }}"
-        fi
-
-        # If target also specified traffic flow tests to run, do so now
-        if [ -n "${TRAFFIC_FLOW_TESTS}" ]; then
-          make -C test traffic-flow-tests WHAT="run"
-        fi
-
-    # ClusterNetworkConnect runs on the network segmentation lanes after the
-    # main suite, which has taken up to 138 minutes of its 190. A step of its
-    # own gives it a Ginkgo timeout that does not depend on how long that suite
-    # took; the suite itself takes 18 to 33 minutes.
-    - name: Run ClusterNetworkConnect tests
-      # Sharded lanes run it in their cnc shard instead.
-      if: startsWith(matrix.target, 'network-segmentation') && env.E2E_SHARD == ''
-      timeout-minutes: 55
-      run: |
-        export TEST_TIMEOUT=45
-        make -C test control-plane WHAT="ClusterNetworkConnect" \
-          E2E_REPORT_DIR="${GITHUB_WORKSPACE}/test/_artifacts/junit/cluster-network-connect"
-
-    # The network policy conformance suite takes about 15 minutes. It runs on
-    # the IPv4 and dual-stack shard and control-plane lanes, after their main
-    # suites, and in one shard of a sharded lane (lane-env.sh decides); its own
-    # step keeps its budget independent of how long they took.
-    - name: Run network policy conformance
-      if: env.E2E_NETPOL_CONFORMANCE == 'true'
-      timeout-minutes: 30
-      run: |
-        export CONFORMANCE_TEST_TIMEOUT=25
-        make -C test conformance
-
-    - name: Run Disruptive tests
-      # Node shutdown runs last and alone, so no other spec runs on a node
-      # that may not recover; the serial lane runs it within WHAT=Serial.
-      if: matrix.skip-disruptive == 'true'
-      timeout-minutes: 40
-      run: |
-        export TEST_TIMEOUT=30
-        make -C test control-plane WHAT=Disruptive \
-          E2E_REPORT_DIR="${GITHUB_WORKSPACE}/test/_artifacts/junit/disruptive"
+      env:
+        LANE: ${{ matrix.ref }}
+      run: make -C test test-lane LANE="${LANE}"
 
     - name: Upload E2E JUnit reports
       if: always()
