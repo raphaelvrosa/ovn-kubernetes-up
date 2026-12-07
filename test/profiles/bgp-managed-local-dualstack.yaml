@@ -13,4 +13,4 @@ cluster:
   no-overlay-managed-routing: true
   no-overlay-outbound-snat: true
   route-advertisements: true
-suites: [serial, disruptive]
+suites: [no-overlay, serial, disruptive]

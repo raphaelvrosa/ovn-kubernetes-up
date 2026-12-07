@@ -109,9 +109,15 @@ suites:
     include: [Feature:NodeIPMACMigration]
     timeout: 180
 
+  # The default network without an overlay. The specs for user defined networks
+  # also have the route advertisements label, and run with the BGP lanes.
+  no-overlay:
+    labels: Feature:NoOverlay && !Feature:RouteAdvertisements
+    timeout: 30
+
   serial:
     labels: Serial
-    timeout: 180
+    timeout: 60
 
   # Specs that can leave a node, or its external connectivity, broken. Run this
   # suite last.
