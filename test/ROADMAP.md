@@ -72,8 +72,9 @@ opens upstream only after the steps it depends on have merged.
 - [x] Update the callers of the old `WHAT` values, such as the DPU workflow, in
       the same change.
 - [x] Update the "add a lane" and "add a shard" documentation.
-
-- [ ] Run the lanes in CI. So far they were compared without a cluster.
+- [x] Install the tools with a command of their own, not when a lane runs.
+- [x] Run a lane on a local cluster: `serial-shared-ipv4`, both suites.
+- [ ] Run all the lanes in CI.
 
 **Before the scripts are deleted,** compare old and new for every lane and
 shard: the same matrix, environment and selected specs. Explain any difference
