@@ -1970,7 +1970,7 @@ var _ = ginkgo.Describe("BGP: isolation", feature.RouteAdvertisements, func() {
 						// Test behavior depends on the ADVERTISED_UDN_ISOLATION_MODE environment variable:
 						// - "loose": Pod connectivity is allowed, test expects success
 						// - anything else (including unset): Treated as "strict", pod connectivity is blocked
-						if os.Getenv("ADVERTISED_UDN_ISOLATION_MODE") == "loose" {
+						if deploymentconfig.Get().IsConfigurationEnabled(deploymentconfigapi.AdvertisedUDNIsolationLoose) {
 							clientPodStatus, err := getPodAnnotationForAttachment(clientPod, namespacedName(clientPod.Namespace, cudnA.Name))
 							framework.ExpectNoError(err)
 
@@ -1997,7 +1997,7 @@ var _ = ginkgo.Describe("BGP: isolation", feature.RouteAdvertisements, func() {
 							curlOutput string
 							curlErr    bool
 						)
-						if os.Getenv("ADVERTISED_UDN_ISOLATION_MODE") == "loose" {
+						if deploymentconfig.Get().IsConfigurationEnabled(deploymentconfigapi.AdvertisedUDNIsolationLoose) {
 							clientPodStatus, err := getPodAnnotationForAttachment(clientPod, namespacedName(clientPod.Namespace, cudnA.Name))
 							framework.ExpectNoError(err)
 

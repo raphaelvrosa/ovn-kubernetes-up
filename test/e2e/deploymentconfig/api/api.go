@@ -24,6 +24,16 @@ const (
 	NoOverlay Config = "NoOverlay"
 	// DefaultNetworkAdvertised indicates whether the default network is advertised over BGP
 	DefaultNetworkAdvertised Config = "DefaultNetworkAdvertised"
+	// AdvertisedUDNIsolationLoose indicates whether advertised user defined networks can reach each other
+	AdvertisedUDNIsolationLoose Config = "AdvertisedUDNIsolationLoose"
+	// DynamicUDNAllocation indicates whether nodes get a user defined network only when they need it
+	DynamicUDNAllocation Config = "DynamicUDNAllocation"
+	// HybridOverlay indicates whether the hybrid overlay is enabled
+	HybridOverlay Config = "HybridOverlay"
+	// NetworkQoS indicates whether NetworkQoS is enabled
+	NetworkQoS Config = "NetworkQoS"
+	// PacketMTUCheckDisabled indicates whether the gateway does not check the size of packets
+	PacketMTUCheckDisabled Config = "PacketMTUCheckDisabled"
 )
 
 type ImageID int

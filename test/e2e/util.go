@@ -1311,8 +1311,7 @@ func getSupportedIPFamiliesSlice(cs kubernetes.Interface) []utilnet.IPFamily {
 }
 
 func isDynamicUDNEnabled() bool {
-	val, present := os.LookupEnv("DYNAMIC_UDN_ALLOCATION")
-	return present && val == "true"
+	return deploymentconfig.Get().IsConfigurationEnabled(deploymentconfigapi.DynamicUDNAllocation)
 }
 
 func isNetworkSegmentationEnabled() bool {
@@ -1464,8 +1463,7 @@ func CaptureContainerOutput(ctx context.Context, c kubernetes.Interface, namespa
 
 // It checks whether config.DisablePacketMTUCheck is set or not
 func isDisablePacketMTUCheckEnabled() bool {
-	val, present := os.LookupEnv("OVN_DISABLE_PKT_MTU_CHECK")
-	return present && val == "true"
+	return deploymentconfig.Get().IsConfigurationEnabled(deploymentconfigapi.PacketMTUCheckDisabled)
 }
 
 // getGatewayMTUSupport returns true if gateway-mtu-support annotataion

@@ -16,6 +16,8 @@ import (
 	. "github.com/onsi/gomega"
 
 	udnv1 "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/pkg/crd/userdefinednetwork/v1"
+	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/deploymentconfig"
+	deploymentconfigapi "github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/deploymentconfig/api"
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/feature"
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/images"
 	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/infraprovider"
@@ -320,7 +322,7 @@ ethernets:
 		})
 
 		It("applies NetworkQoS DSCP marking to VM traffic on the DHCP localnet", func() {
-			if os.Getenv("OVN_NETWORK_QOS_ENABLE") != "true" {
+			if !deploymentconfig.Get().IsConfigurationEnabled(deploymentconfigapi.NetworkQoS) {
 				Skip("NetworkQoS feature is disabled (OVN_NETWORK_QOS_ENABLE != true)")
 			}
 			serverVMI := startVM("vm-server", "server")

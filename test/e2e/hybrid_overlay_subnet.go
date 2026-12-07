@@ -6,7 +6,6 @@ package e2e
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/onsi/ginkgo/v2"
@@ -20,13 +19,15 @@ import (
 	"k8s.io/kubernetes/test/e2e/framework"
 
 	hotypes "github.com/ovn-kubernetes/ovn-kubernetes/go-controller/hybrid-overlay/pkg/types"
+	"github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/deploymentconfig"
+	deploymentconfigapi "github.com/ovn-kubernetes/ovn-kubernetes/test/e2e/deploymentconfig/api"
 )
 
 var _ = ginkgo.Describe("Hybrid-overlay subnet claims", ginkgo.Label("HybridOverlay"), func() {
 	f := wrappedTestFramework("hybrid-overlay-subnet")
 
 	ginkgo.It("rejects a remote node claiming an arbitrary subnet", func() {
-		if os.Getenv("OVN_HYBRID_OVERLAY_ENABLE") != "true" {
+		if !deploymentconfig.Get().IsConfigurationEnabled(deploymentconfigapi.HybridOverlay) {
 			ginkgo.Skip("hybrid overlay is not enabled")
 		}
 
