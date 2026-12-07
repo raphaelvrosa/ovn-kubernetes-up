@@ -42,12 +42,10 @@ opens upstream only after the steps it depends on have merged.
 | 0. Merge #7470 | Dec 7 – 18 | maintainer review |
 | 1. Define each suite once | Dec 8 – 18 | 0 to open upstream |
 | 2. Make coverage a check | Dec 21 – 23, Jan 4 – 8 | 1 |
-| 3a. Settings through the deployment config | Jan 11 – 15 | 0; downstream support before moving a setting it uses |
-| 3b. Downstream: leave our new labels out of test names | Jan 11 – 22 | downstream review |
-| 3c. Requirement labels | Jan 25 – Feb 5 | 1, 3a, 3b |
-| 4a. Upgrade and dual-stack conversion jobs on profiles | Feb 8 – 19 | 1, 3b |
-| 4b. Performance and DPU jobs on profiles | Feb 22 – Mar 5 | 4a |
-| 5. Finish the documentation | Mar 8 – 12 | 1 – 4 |
+| 3. Declare what a spec requires | Jan 11 – 22 | 1 |
+| 4a. Upgrade and dual-stack conversion jobs on profiles | Jan 25 – Feb 5 | 1 |
+| 4b. Performance and DPU jobs on profiles | Feb 8 – 19 | 4a |
+| 5. Finish the documentation | Feb 22 – 26 | 1 – 4 |
 
 ## Step 0: merge #7470
 
@@ -95,9 +93,6 @@ and the selected specs are the same.
 - [x] Match specs without their labels, so a new label does not break the list.
 - [x] Run the two managed routing specs, in a `no-overlay` suite on the managed
       lane. They were out of date, because nothing ran them.
-- [ ] Decide on the other gaps, 23 specs marked "Gap" in `test/uncovered.yaml`:
-      no-overlay with EVPN, IPv6 node migration, ICMP bypass for network policies
-      and the DNS name resolver on user defined networks.
 - [x] Document the check for authors of new specs.
 
 **Outcome:** a spec that runs nowhere cannot merge unnoticed.
@@ -109,21 +104,16 @@ and the selected specs are the same.
 
 - [x] Move the settings that OpenShift does not set: dynamic UDN allocation,
       NetworkQoS, hybrid overlay, the isolation mode and the packet size check.
-- [ ] Move the gateway mode, network segmentation and the DNS name resolver.
-- [ ] Get downstream support first for the settings OpenShift sets through the
-      environment today: gateway mode, network segmentation and the DNS name
-      resolver. Its deployment config returns `false` for a setting it does not
-      know, so moving the gateway mode too early would silently skip the 39
-      EVPN specs it runs.
 
-**3b. Downstream test names.** OpenShift's test extension builds a test's name
-from all its Ginkgo labels, and runs only the names listed in
-`openshift/test/tests.go`. A new label would therefore rename and drop a spec.
+The gateway mode, network segmentation and the DNS name resolver stay in the
+environment. OpenShift sets those variables, and its deployment config answers
+`false` for a setting it does not know, so moving them would silently skip specs
+there.
 
-- [ ] Open a PR in `openshift/ovn-kubernetes` that leaves `Requires:` labels and
-      the upgrade label out of names (`generatePrependedLabelsStr`).
-- [ ] Build the extension against the working branch, and check that all 219
-      listed names still match.
+**3b. No labels on the specs OpenShift runs.** Its test extension builds a test's
+name from all its Ginkgo labels, and runs only the names listed in
+`openshift/test/tests.go`. A new label would rename and drop a spec. We do not
+change the extension, so the specs on that list, 219 today, get no new label.
 
 **3c. Requirement labels.**
 
@@ -132,21 +122,19 @@ from all its Ginkgo labels, and runs only the names listed in
       `Requires:` labels, so the labels also work outside our lanes.
 - [x] Derive each lane's label filter from its cluster settings.
 - [x] Add a command that lists the lanes that run a given spec.
-- [ ] Convert the specs on OpenShift's list, 39 EVPN ones, after 3b has merged. The
-      trial has none of them, so all 219 names still match.
-- [ ] Review the trial, then convert the other static skips. `ginkgo.Skip` stays
-      for what is known only at run time.
+- [ ] Review the trial, then convert the other static skips, except on the specs
+      that OpenShift runs. The 39 EVPN ones keep their skip on the gateway mode.
+      `ginkgo.Skip` also stays for what is known only at run time.
 
-If downstream does not accept 3b, use a Go helper that records the requirement
-and adds the skip, without labels.
-
-**Outcome:** a dry run answers "which lanes run my spec?".
+**Outcome:** a dry run answers "which lanes run my spec?", except for the specs
+that keep a `ginkgo.Skip`.
 
 ## Step 4: move the other jobs to profiles
 
-- [ ] **Upgrade jobs:** replace the two name lists, each written once per stage,
-      with a label, and take the cluster settings from a profile. Split the
-      jobs: at 118 and 127 minutes, they decide how long a run takes.
+- [ ] **Upgrade jobs:** define what they run once, as suites, instead of two name
+      lists written once per stage. A label would rename specs that OpenShift runs,
+      so select them some other way. Take the cluster settings from a profile, and
+      split the jobs: at 118 and 127 minutes, they decide how long a run takes.
 - [ ] **Dual-stack conversion:** use a profile for the cluster and the suites.
 - [ ] **Performance and DPU:** use profiles for the cluster settings. Keep the
       setup and measurement steps in their workflows.
@@ -166,6 +154,13 @@ Each earlier step updates the documentation it affects. This step joins it up.
       its lane by hand.
 
 **Outcome:** someone new to the project can add a spec using that page alone.
+
+## Later
+
+- [ ] Run the 23 specs marked "Gap" in `test/uncovered.yaml`. They need:
+      no-overlay with EVPN (12), node migration with IPv6 (6), the ICMP bypass for
+      network policies (3) and the DNS name resolver on user defined networks (2).
+      The last two may only need a setting on a lane that exists.
 
 ## Alongside, when there is time
 
@@ -192,5 +187,7 @@ Every step must also keep these true:
 | Date | Decision |
 |---|---|
 | 2026-12-07 | Replace the three lane scripts with a Go tool |
-| 2026-12-07 | Use the deployment config for settings first, then `Requires:` labels once the downstream change has merged |
+| 2026-12-07 | Use the deployment config for settings first, then `Requires:` labels |
+| 2026-12-07 | Make no downstream change: the specs OpenShift runs get no new label, and the settings it sets stay in the environment |
+| 2026-12-07 | Leave the 23 specs marked "Gap" for later |
 | 2026-12-07 | Each step is its own upstream PR, after #7470 |
