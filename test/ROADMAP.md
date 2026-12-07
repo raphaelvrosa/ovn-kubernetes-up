@@ -152,12 +152,13 @@ and a whole run takes less than the 135 minutes of #7470.
 
 Each earlier step updates the documentation it affects. This step joins it up.
 
-- [ ] Write one contributor page with three recipes: add a spec, a lane, a job.
-- [ ] Remove what `testing.md`, `local_testing_guide.md`, `ci.md` and the
-      profiles README repeat, and link to that page.
-- [ ] Generate the lane and label tables, and check in CI that they are current.
+- [x] Write one contributor page, `docs/developer-guide/testing.md`, with a recipe for
+      each change: a spec, a lane, a suite, a setting and a job.
+- [x] Give the other pages one job each, and link instead of repeating.
+- [x] Generate the tables of lanes, suites and settings, and check in CI that they are
+      current. The feature labels stay in `test/e2e/feature`, without a table.
 - [ ] Ask a maintainer to update `AGENTS.md`, which describes tracing a spec to
-      its lane by hand.
+      its lane by hand. `make -C test find-lanes` does that now.
 
 **Outcome:** someone new to the project can add a spec using that page alone.
 

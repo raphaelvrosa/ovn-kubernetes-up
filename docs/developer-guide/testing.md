@@ -1,115 +1,83 @@
 # Testing Guide
 
-This guide explains how OVN-Kubernetes E2E tests are organized, selected, and
-executed. CI lanes are defined in `test/profiles`, and the suites they run
-in `test/suites.yaml`; see the profiles README for both and for running a lane
-locally.
+This page is for developers who add or change end-to-end (E2E) tests. It has a
+recipe for each change:
 
-## Test Types
+- [Add a spec](#add-a-spec)
+- [Fix a spec that no lane runs](#when-no-lane-runs-a-spec)
+- [Add or change a lane](#add-or-change-a-lane)
+- [Add a suite, or split a lane](#add-a-suite-or-split-a-lane)
+- [Add a cluster setting](#add-a-cluster-setting)
+- [Add a CI job](#add-a-ci-job)
 
-| Type | What It Tests | Make Target | Runner |
-|------|--------------|-------------|--------|
-| Upstream K8s E2E | Conformance and sig-network | `shard-conformance`, `shard-network` | `e2e.test` via ginkgo |
-| OVN-Kubernetes Control Plane | OVN-Kubernetes features | `control-plane` | Ginkgo CLI (`go tool ginkgo run`) |
-| Conformance | NetworkPolicy V2 | `conformance` | `go test` |
-| Traffic Flow | Traffic validation | `traffic-flow-tests` | Python TFT |
-| Tools | ovnkube-trace | `tools` | Shell |
+To run tests on your machine, see the [Local Testing Guide](local_testing_guide.md).
+To understand a CI failure, see the [CI Testing Guide](../ci/ci.md).
 
-## Feature Labels
+## How the pieces fit
 
-Tests are tagged with Ginkgo labels defined in `test/e2e/feature/features.go`.
-Labels follow the pattern `Feature:<Name>` and control which tests are included
-or excluded in each CI lane.
+| Word | Meaning | Where |
+|---|---|---|
+| **Spec** | One test | `test/e2e` |
+| **Suite** | A group of specs that run together, chosen by label | `test/suites.yaml` |
+| **Lane** | A KinD cluster with certain settings, and the suites that run on it | `test/profiles/<lane>.yaml` |
+| **Job** | What runs in CI: a lane, or a part of one | `.github/workflows` |
 
-| Label | Area |
-|-------|------|
-| `Feature:Service` | Services, NodePort, MetalLB |
-| `Feature:NetworkPolicy` | ACL logging, ICMP bypass |
-| `Feature:AdminNetworkPolicy` | ANP/BANP |
-| `Feature:BaselineNetworkPolicy` | BANP |
-| `Feature:NetworkSegmentation` | User Defined Networks |
-| `Feature:EgressIP` | EgressIP |
-| `Feature:EgressFirewall` | Egress firewall rules |
-| `Feature:EgressService` | Egress via services |
-| `Feature:EgressQos` | Egress QoS marking |
-| `Feature:ExternalGateway` | External gateway |
-| `Feature:Multicast` | IGMP multicast |
-| `Feature:MultiHoming` | Multi-homing / multi-network |
-| `Feature:PersistentIPs` | Persistent IPs across pod and VM restarts |
-| `Feature:DHCPIPAM` | Localnet networks with DHCP IPAM |
-| `Feature:Uplink` | UDN uplinks |
-| `Feature:DPU` | DPU simulator specs that disrupt a host node |
-| `Feature:RouteAdvertisements` | BGP route advertisements |
-| `Feature:RouteAdvertisementsDynamicUDN` | BGP with dynamic UDN allocation |
-| `Feature:EVPN` | Ethernet VPN |
-| `Feature:NoOverlay` | No-overlay mode |
-| `Feature:NetworkQos` | NetworkQoS DSCP |
-| `Feature:NetworkConnect` | ClusterNetworkConnect |
-| `Feature:VirtualMachineSupport` | KubeVirt VM live migration |
-| `Feature:NodeIPMACMigration` | Node IP/MAC migration |
-| `Feature:Unidle` | Service unidling |
-| `Feature:DisablePacketMTUCheck` | Gateway MTU |
-| `Feature:OVSCPUPin` | OVS CPU pinning |
-| `Feature:Interconnect` | Multi-zone interconnect |
-| `Feature:MACSecurity` | MAC spoofing protection |
-| `Feature:Metrics` | Metrics |
+`test/lane` is a small Go tool that reads the suites and lanes. CI and the `make`
+targets on this page both use it, so a lane behaves the same in both. The
+[Testing Reference](testing-reference.md) lists all lanes, suites and settings.
 
-## Test Selection
+A lane runs a spec when:
 
-Which specs a lane runs is decided in this order:
+1. one of its suites selects the spec by label;
+2. the lane enables the features of the spec, such as `Feature:EVPN`;
+3. the cluster has what the spec requires, such as `Requires:LocalGateway`;
+4. the spec does not skip itself at run time.
 
-1. **Lane profile** (`test/profiles/<lane>.yaml`): the settings of the cluster
-   and the suites that run on it. See [the profiles README](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/test/profiles/README.md)
-   to add or change a lane.
-2. **Suite** (`test/suites.yaml`): a suite selects specs by label. Some labels
-   are opt-in: their specs, such as External Gateway, KubeVirt or node shutdown,
-   run only in suites that include them.
-3. **Feature labels**: when a lane does not enable a feature, `e2e-cp.sh`
-   filters out its specs by label (`--label-filter="!(Feature:EVPN)"`).
-4. **Requirements**: a spec declares the cluster it needs with a label from
-   `test/e2e/requires`, such as `requires.LocalGateway`. The suite filters out
-   the specs whose requirements the cluster does not meet.
-5. **Skips**: a spec calls `ginkgo.Skip()` for what is known only at run time, and
-   for settings that have no requirement label yet.
+## Add a spec
 
-When adding a test:
+1. **Write it** in `test/e2e`, in the file of its feature. If it only checks what the
+   API server accepts (defaults, validation or CEL rules), write a
+   [CRD integration test](local_testing_guide.md#crd-integration-tests) instead,
+   which needs no cluster.
+2. **Label its feature.** The container of a feature has a label from
+   `test/e2e/feature`, such as `feature.EgressIP`. Add a label there for a new
+   feature.
+3. **Declare what it requires,** if it does not work on every cluster, with a label
+   from `test/e2e/requires`. It goes on a spec, a container or a table entry:
 
-- Gate a whole feature suite with its feature label.
-- Declare a gateway mode, IP family or other setting with a requirement, on a
-  spec, a container or a table entry:
+    ```go
+    ginkgo.It("keeps the source IP", requires.LocalGateway, func() {
+    ```
 
-  ```go
-  ginkgo.It("keeps the source IP", requires.LocalGateway, func() {
-  ```
+    Use `ginkgo.Skip()` only for what is known at run time. When it covers a whole
+    container, put it in a `BeforeEach` before the framework of the container, so
+    that no namespace is created for a skipped spec.
 
-- Do not read a setting from the environment. Add it as a `Config` constant in
-  `test/e2e/deploymentconfig/api`, implement it for kind, and check it with
-  `IsConfigurationEnabled()`, so that other providers can answer it too. Add a
-  requirement in `test/e2e/requires` when specs need the setting.
-- A `ginkgo.Skip` that covers a whole container goes in a `BeforeEach` registered
-  before the container's framework, so no namespace is created for a skipped spec.
-- Do not select specs by name in scripts or workflows: that breaks silently when a
-  spec is renamed.
+4. **Add `ginkgo.Serial`** if it changes something that other specs use. Add the
+   label `Disruptive` if it can leave a node broken. Those run only in the
+   `disruptive` suite, which is the last one of a lane.
+5. **Check which lanes run it.** This needs no cluster:
 
-To see which lanes run a spec, without a cluster:
+    ```shell
+    make -C test find-lanes WHAT="keeps the source IP"
+    ```
 
-```shell
-make -C test find-lanes WHAT="keeps the source IP"
-```
+    If there is none, see the next section.
 
-To see which specs a lane selects, without a cluster:
+6. **Run it** on a local cluster, as the
+   [Local Testing Guide](local_testing_guide.md) describes.
 
-```shell
-make -C test list-specs LANE=<lane>
-```
+Some rules keep specs working everywhere they run:
 
-It runs the lane's `test/e2e` suites through Ginkgo's dry run. It does not list
-the upstream specs of `shard-conformance` and similar lanes, which run no
-`test/e2e` suite. A dry run does not execute spec bodies, so specs that skip
-themselves at run time still appear; the JSON reports of a CI run list them as
-skipped.
+- **Do not read a setting from the environment.** Other providers than KinD cannot
+  answer that. See [Add a cluster setting](#add-a-cluster-setting).
+- **Do not select specs by name** in a script or a workflow. A renamed spec would
+  drop out silently.
+- **Do not add a label to a spec that OpenShift runs.** Its test extension puts all
+  labels into the name of a test, and runs only the names in its
+  [list](https://github.com/openshift/ovn-kubernetes/blob/master/openshift/test/tests.go).
 
-### When no lane runs a spec
+## When no lane runs a spec
 
 CI fails in the job `e2e spec coverage and flakes` when no lane ran a spec, not
 even once. A spec that skips itself on every lane counts as not run. To fix it:
@@ -117,163 +85,119 @@ even once. A spec that skips itself on every lane counts as not run. To fix it:
 1. **Find out why.** `make -C test find-lanes WHAT="<name>"` prints the lanes that
    select the spec. If there is one, the spec skips itself: its reason is in the
    report of that lane.
-2. **Make a lane run it,** if you can: add the setting it needs to a
-   [profile](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/test/profiles/README.md),
-   or the suite that selects it.
+2. **Make a lane run it,** if you can: add the setting it needs to a lane, or the
+   suite that selects it.
 3. **Otherwise, list it** in `test/uncovered.yaml` with the reason, so a reviewer
    can decide. Start the reason with "Gap" if the spec should run one day.
 
 The job also fails when a lane runs a spec that `test/uncovered.yaml` lists, so
-the list stays right. It does not judge unrun specs when a lane failed before it
-reported all its suites. To repeat the check, download the `e2e-reports-*`
-artifacts of a run:
+the list stays right. It does not judge specs that did not run when a lane failed
+before it reported all its suites. To repeat the check, download the
+`e2e-reports-*` artifacts of a run:
 
 ```shell
 gh run download <run> -R ovn-kubernetes/ovn-kubernetes -p 'e2e-reports-*' -D /tmp/e2e-reports
 make -C test check-coverage REPORTS=/tmp/e2e-reports
 ```
 
-## Running Tests Locally
+## Add or change a lane
 
-### Prerequisites
+1. **Add a file** to `test/profiles`, or edit one. Its name is the name of the lane,
+   its CI job `e2e (<name>)`, its artifacts and its reports.
 
-- Docker, or Podman with `skopeo`. With Podman, export
-  `KIND_EXPERIMENTAL_PROVIDER=podman` before creating the cluster; see
-  [Launching OVN-Kubernetes on KIND](../installation/launching-ovn-kubernetes-on-kind.md)
-- A Linux host (amd64 or arm64)
-- `kind`, `kubectl` and `helm`, and for the upstream suites `e2e.test` and
-  `ginkgo`. `make -C test install-tools` installs the versions CI uses. It needs
-  `sudo` and replaces the ones in `/usr/local/bin`, so run it once, and again
-  when CI moves to other versions
-- Go (version matching `go-controller/go.mod`)
-- `jq`, which the kind setup checks for
-- `jinjanate`, from the `jinjanator` Python package (`pipx install "jinjanator[yaml]"`)
-- ~20 GB free disk space
+    ```yaml
+    # Say here why the lane exists, if it is not obvious.
+    cluster:
+      gateway-mode: local
+      ip-family: dualstack
+      multi-network: true
+      no-overlay: true
+      no-overlay-managed-routing: true
+      no-overlay-outbound-snat: true
+      route-advertisements: true
+    suites: [no-overlay, serial, disruptive]
+    ```
 
-### Quick Start
+    - `cluster` has the settings of the cluster. `gateway-mode` and `ip-family` are
+      required. See the [list of settings](testing-reference.md#cluster-settings).
+    - `suites` are the suites the lane runs, in order. The lane stops at the first
+      one that fails.
+    - `split`, instead of `suites`, runs the lane as several jobs, each on a cluster
+      of its own. It names a split in `test/suites.yaml`.
 
-```bash
-# Set environment variables for your configuration
-export OVN_GATEWAY_MODE=shared
-export PLATFORM_IPV4_SUPPORT=true
-export PLATFORM_IPV6_SUPPORT=false
-export KIND_INSTALL_INGRESS=true
-export KIND_ALLOW_SYSTEM_WRITES=true
+2. **Check it.** This needs no cluster, and CI does it too:
 
-# Deploy Kind cluster with OVN-Kubernetes
-make -C test install-kind
+    ```shell
+    make -C test check-lanes
+    make -C test list-specs LANE=<lane>
+    ```
 
-# Run tests
-make -C test control-plane WHAT="Services"
-```
+    `check-lanes` fails when a name or a value is not valid, when a suite selects no
+    spec on a lane, and when the jobs of a split miss a spec or run one twice.
 
-### Common Scenarios
+3. **Update the reference** with `make -C test update-reference`.
 
-**Control plane (shared gateway, IPv4)**:
-```bash
-export OVN_GATEWAY_MODE=shared
-export PLATFORM_IPV4_SUPPORT=true
-export PLATFORM_IPV6_SUPPORT=false
-# The Load Balancer Service tests need MetalLB, as in the CI control-plane lanes.
-export KIND_INSTALL_METALLB=true
-make -C test install-kind
-make -C test control-plane
-```
+No change to a workflow is needed.
 
-**Network Segmentation (UDN)**:
-```bash
-export ENABLE_MULTI_NET=true
-export ENABLE_NETWORK_SEGMENTATION=true
-export OVN_GATEWAY_MODE=shared
-export PLATFORM_IPV4_SUPPORT=true
-export PLATFORM_IPV6_SUPPORT=true
-# Some Network Segmentation specs use LoadBalancer services, which need MetalLB.
-export KIND_INSTALL_METALLB=true
-make -C test install-kind
-make -C test control-plane SUITE=network-segmentation
-```
+## Add a suite, or split a lane
 
-**BGP / Route Advertisements**:
-```bash
-export ENABLE_MULTI_NET=true
-export ENABLE_NETWORK_SEGMENTATION=true
-export ENABLE_ROUTE_ADVERTISEMENTS=true
-export OVN_GATEWAY_MODE=local
-export PLATFORM_IPV4_SUPPORT=true
-export PLATFORM_IPV6_SUPPORT=true
-make -C test install-kind
-make -C test control-plane WHAT="BGP"
-```
+Both are in `test/suites.yaml`, whose comments describe the fields.
 
-`WHAT="BGP"` runs the route advertisement suites only: the rest of the
-control-plane suite needs settings this cluster does not have, such as MetalLB.
-To run a whole BGP lane with CI's settings, use its profile, for example
-`make -C test run-lane LANE=bgp-local-dualstack-dns`.
+- **Add a suite** under `suites`. It selects specs by label. Add it to the lanes that
+  run it. Use `focus`, a list of names, only when a label is not possible.
+  `check-lanes` fails when one of the names matches no spec.
+- **Keep specs out of the other suites** by adding their label under `opt-in`. They
+  then run only in suites that `include` the label.
+- **Split a lane** that takes too long: give its suite `parts`, and list the parts as
+  jobs under `splits`. Every lane that uses the split follows.
 
-**Dual-stack conformance**:
-```bash
-export OVN_GATEWAY_MODE=local
-export PLATFORM_IPV4_SUPPORT=true
-export PLATFORM_IPV6_SUPPORT=true
-make -C test install-kind
-make -C test shard-conformance
-```
+Then run `make -C test check-lanes update-reference`.
 
-**Single test by name**:
-```bash
-make -C test control-plane WHAT="Should validate the egress IP SNAT functionality for stateful-sets"
-```
+## Add a cluster setting
 
-### Cleanup
+1. Make the KinD setup in `contrib` read a variable for it.
+2. Add a line to `settings` in `test/lane/settings.go`, with the name of the setting
+   in profiles and the variable.
+3. If specs need to know it, add a `Config` constant in
+   `test/e2e/deploymentconfig/api` and answer it for KinD in
+   `test/e2e/deploymentconfig/configs/kind`. Specs then ask
+   `deploymentconfig.Get().IsConfigurationEnabled()`.
+4. If specs work only with the setting, or only without it, add a requirement in
+   `test/e2e/requires`.
 
-```bash
-kind delete cluster --name ovn
-```
+## Add a CI job
 
-## CI Matrix
+A new combination of settings and suites is a lane, and needs no job of its own. Add
+a job only when something has to happen between the creation of the cluster and the
+tests, as in an upgrade:
 
-The `e2e` job runs 39 of the lanes defined by the profiles in `test/profiles`. A
-lane runs as one job named `e2e (<lane>)`, or, when its profile names a `split`,
-as several jobs named `e2e (<lane>/<job>)`: for example
-`e2e (bgp-local-dualstack-dns/networks)` and `e2e (bgp-local-dualstack-dns/rest)`.
-The 39 lanes make 67 jobs. Lanes by what they cover:
+1. Add the name of the job to `ciJobs` in `test/lane/config.go`.
+2. Add a profile with `ci-job: <name>`, as for any lane.
+3. Add the job to the workflow. Use the job `ovn-upgrade-e2e` in
+   `.github/workflows/test.yml` as an example. These commands do what is the same for
+   every lane:
 
-| Category | Lanes | Suites |
-|----------|-------|--------|
-| Conformance | 7 | `upstream-conformance`, `network-policy-conformance` |
-| Control Plane | 6 | `control-plane`, `network-policy-conformance` |
-| Multi-Homing / Migration | 3 | `multi-homing`, `node-ip-mac-migration` |
-| External Gateway | 4 | `external-gateway` |
-| KubeVirt | 2 | `kubevirt` |
-| Network Segmentation | 5 | `network-segmentation`, `cluster-network-connect` |
-| BGP | 7 | `control-plane`, and `serial` and `disruptive` with managed routing |
-| EVPN / No uplink / Traffic / Tools / Serial | 5 | `evpn`, `upstream-network`, `traffic-flow`, `tools`, `serial` and `disruptive` |
+    | Command | What it does |
+    |---|---|
+    | `go -C test/lane run . matrix <name>` | Prints the job matrix |
+    | `make -C test print-env LANE=<lane>` | Prints the environment, for `$GITHUB_ENV` |
+    | `make -C test install-tools install-kind` | Installs the tools and creates the cluster |
+    | `make -C test test-lane LANE=<lane>` | Runs the suites. `STAGE=<name>` keeps the reports of several runs apart |
 
-The workflow also runs the upgrade lanes, two lanes as six jobs, and the
-dual-stack conversion lane. They have profiles too, with a `ci-job` other than
-`e2e`. `make -C test run-lane LANE=<lane>` runs a lane locally.
+## Test types
 
-## Test Images
+| Type | What it tests | Make target |
+|------|--------------|-------------|
+| Upstream Kubernetes E2E | Conformance and sig-network | `shard-conformance`, `shard-network` |
+| OVN-Kubernetes E2E | The features in `test/e2e` | `control-plane` |
+| CRD integration | What the API server accepts | `test-crd` |
+| Conformance | The network policy API | `conformance` |
+| Traffic flow | Traffic between many kinds of endpoints | `traffic-flow-tests` |
+| Tools | `ovnkube-trace` | `tools` |
 
-Test container images are defined in
-`test/e2e/deploymentconfig/configs/kind/kind.go` and read through
-`test/e2e/images`. The images with an override variable in this table can be
-overridden through it; the others cannot:
+## Test images
 
-| Image | Default | Override Variable |
-|-------|---------|-------------------|
-| agnhost | upstream Kubernetes e2e test image | `AGNHOST_IMAGE` |
-| nginx | upstream Kubernetes e2e test image | `NGINX_IMAGE` |
-| netshoot | `ghcr.io/nicolaka/netshoot:v0.16` | `NETSHOOT_IMAGE` |
-| frr | `quay.io/frrouting/frr:10.5.3` | `FRR_IMAGE` |
-| Fedora KubeVirt container disk | `quay.io/kubevirtci/fedora-with-test-tooling:v20250416-e37573e` | `FEDORA_KUBEVIRT_CONTAINER_DISK_IMAGE` |
-| dnsmasq | `docker.io/andyshinn/dnsmasq:2.83`, pinned by digest | none |
-
-## Further Reading
-
-- [Local Testing Guide](local_testing_guide.md) -- Step-by-step setup including
-  building Kubernetes components and configuring kubeconfig.
-- [CI Testing Guide](../ci/ci.md) -- CI pipeline overview, debugging failures,
-  and PR comment commands.
-- `test/profiles/README.md` -- The lane profiles: format, keys, and how to run
-  or list a lane locally.
+Specs use the images in `test/e2e/deploymentconfig/configs/kind/kind.go`, through
+`test/e2e/images`. The variables in its `init` function override them, for example
+`AGNHOST_IMAGE`. Ask the maintainers before you add an image: downstream users have to
+approve and mirror each one.

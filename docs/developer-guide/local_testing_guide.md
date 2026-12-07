@@ -2,230 +2,123 @@
 
 This section describes how to run CI tests on a local machine. This may be
 useful for expanding the CI test coverage or testing a private fix before
-creating a pull request.
+creating a pull request. To add or change tests, see the [Testing Guide](testing.md).
 
-## Download and Build Kubernetes Components
+## Prerequisites
 
-### Download and Build Kubernetes Components (E2E Tests, ginkgo, kubectl):
+- A Linux host (amd64 or arm64) with about 20 GB of free disk space. A cluster with two
+  workers and a build of the test suite together need about 10 GB of memory.
+- Docker, or Podman with `skopeo`. With Podman, export
+  `KIND_EXPERIMENTAL_PROVIDER=podman` before creating the cluster; see
+  [Launching OVN-Kubernetes on KIND](../installation/launching-ovn-kubernetes-on-kind.md).
+- Go, in the version of `go-controller/go.mod`.
+- `jq`, and `jinjanate` from the `jinjanator` Python package
+  (`pipx install "jinjanator[yaml]"`).
+- `kind`, `kubectl` and `helm`. The upstream suites also need `e2e.test` and `ginkgo`.
 
-Determine which version of Kubernetes is currently used in CI (See
-[ovn-kubernetes/.github/workflows/test.yml](https://github.com/ovn-kubernetes/ovn-kubernetes/blob/master/.github/workflows/test.yml))
-and set the environmental variable `K8S_VERSION` to the same value. Also make sure to export a GOPATH which points to
-your go directory with `export GOPATH=(...)`.
+Install the last group in the versions CI uses with this command. It needs `sudo` and
+replaces the ones in `/usr/local/bin`, so run it once, and again when CI moves to other
+versions:
 
-```
-K8S_VERSION=v1.37.0
-git clone --single-branch --branch $K8S_VERSION https://github.com/kubernetes/kubernetes.git $GOPATH/src/k8s.io/kubernetes/
-pushd $GOPATH/src/k8s.io/kubernetes/
-make WHAT="test/e2e/e2e.test vendor/github.com/onsi/ginkgo/ginkgo cmd/kubectl"
-rm -rf .git
-
-sudo cp _output/local/go/bin/e2e.test /usr/local/bin/.
-sudo cp _output/local/go/bin/kubectl /usr/local/bin/kubectl-$K8S_VERSION
-sudo ln -s /usr/local/bin/kubectl-$K8S_VERSION /usr/local/bin/kubectl
-cp _output/local/go/bin/ginkgo /usr/local/bin/.
-popd
+```shell
+make -C test install-tools
 ```
 
-If you have any failures during the build, verify $PATH has been updated to
-point to correct GO version. Also may need to change settings on some of the
-generated binaries. For example:
+## Run a CI lane
 
-```
-chmod +x $GOPATH/src/k8s.io/kubernetes/_output/bin/deepcopy-gen
-```
+A lane is a cluster with certain settings and the suites that run on it, as in CI:
 
-## Export environment variables
-
-Before setting up KinD and before running the actual tests, export essential environment variables.
-
-The environment variables and their values depend on the actual test scenario that you want to run.
-
-Export `OVN_ENABLE_PERSISTENT_IPS=true` before deploying KinD and running tests
-to enable persistent IPs and include tests labeled `Feature:PersistentIPs`.
-Use `false` to disable the feature and exclude those tests. KinD defaults to
-enabling the feature, but the control-plane test runner excludes these tests
-unless the variable is explicitly set to `true`. When invoking the E2E binary
-directly against a cluster without persistent IPs, pass
-`-ginkgo.label-filter='!Feature:PersistentIPs'`.
-
-Each CI lane is a profile in `test/profiles`. `make -C test run-lane LANE=<lane>`
-reproduces a lane, and `make -C test print-env LANE=<lane>` prints the variables it sets. To set them by
-hand instead, prior to installing KinD, set the following environment variables according to your needs:
-```
-export KIND_CLUSTER_NAME=ovn
-export KIND_INSTALL_INGRESS=[true|false]
-export KIND_ALLOW_SYSTEM_WRITES=[true|false]
-export PARALLEL=[true|false]
-export JOB_NAME=(... job name ...)
-export OVN_HYBRID_OVERLAY_ENABLE=[true|false]
-export OVN_MULTICAST_ENABLE=[true|false]
-export OVN_EMPTY_LB_EVENTS=[true|false]
-export OVN_DISABLE_SNAT_MULTIPLE_GWS=[true|false]
-export OVN_GATEWAY_MODE=["local"|"shared"]
-export PLATFORM_IPV4_SUPPORT=[true|false]
-export PLATFORM_IPV6_SUPPORT=[true|false]
-export OVN_SECOND_BRIDGE=[true|false]
-
-# Feature flags (set to "true" to enable, omit or set to "false" to disable)
-export ENABLE_MULTI_NET=[true|false]
-export ENABLE_NETWORK_SEGMENTATION=[true|false]
-export ENABLE_ROUTE_ADVERTISEMENTS=[true|false]
-export ENABLE_EVPN=[true|false]
-export ENABLE_NO_OVERLAY=[true|false]
-export OVN_NETWORK_QOS_ENABLE=[true|false]
-export OVN_ENABLE_DNSNAMERESOLVER=[true|false]
+```shell
+make -C test list-lanes
+make -C test list-specs LANE=<lane>   # list the specs it selects, without a cluster
+make -C test print-env LANE=<lane>    # print the settings of its cluster
+make -C test run-lane LANE=<lane>     # create the cluster and run the suites
 ```
 
-You can refer to a recent CI run from any pull request in [https://github.com/ovn-kubernetes/ovn-kubernetes/actions](https://github.com/ovn-kubernetes/ovn-kubernetes/actions) to get a valid set of settings.
+A CI job named `e2e (bgp-local-dualstack-dns/rest)` is
+`LANE=bgp-local-dualstack-dns/rest`. Without the last part, `LANE` is the whole lane. To
+run less, add:
 
-As an example for the `control-plane-local-ipv4-snatGW-1br` job, the settings are at time of this writing:
-```
-export KIND_CLUSTER_NAME=ovn
-export KIND_INSTALL_INGRESS=true
-export KIND_ALLOW_SYSTEM_WRITES=true
-export PARALLEL=true
-export JOB_NAME=control-plane-local-ipv4-snatGW-1br
-export OVN_HYBRID_OVERLAY_ENABLE=true
-export OVN_MULTICAST_ENABLE=true
-export OVN_EMPTY_LB_EVENTS=true
-export OVN_DISABLE_SNAT_MULTIPLE_GWS=false
-export OVN_GATEWAY_MODE="local"
-export PLATFORM_IPV4_SUPPORT=true
-export PLATFORM_IPV6_SUPPORT=false
-# not required for the OVN KinD installation script, but export this already for later
-export OVN_SECOND_BRIDGE=false
-```
-
-## KinD
-
-KinD is used to deploy Kubernetes locally where a docker (or podman)
-container is created per Kubernetes node. The CI tests run on this Kubernetes
-deployment. Therefore, KinD will need to be installed locally.
-
-Generic instructions for installing and running OVN-Kubernetes with KinD can be found at:
-[OVN-Kubernetes KinD Setup](../installation/launching-ovn-kubernetes-on-kind.md)
-
-Install the tools in the versions CI uses, once. This needs `sudo` and replaces `kind`, `kubectl`, `helm`, `ginkgo` and
-`e2e.test` in `/usr/local/bin`:
-```
-$ make -C test install-tools
-```
-
-Make sure to set the required environment variables first (see section above). Then, deploy KinD:
-```
-$ make -C test install-kind
-```
-
-Alternatively, you can call `kind-helm.sh` directly for more control:
-```
-$ pushd contrib
-$ ./kind-helm.sh
-$ popd
-```
-
-## Run Tests
-
-To run the tests locally, run a KinD deployment as described above. The E2E
-tests look for the kube config file in a special location, so make a copy:
-
-```
-cp ~/ovn.conf ~/.kube/kind-config-kind
-```
-
-To run the desired shard, first make sure that the necessary environment variables are exported (see section above).
-Then, go to the location of your local copy of the `ovn-kubernetes` repository:
-```
-$ REPO=$GOPATH/src/github.com/ovn-kubernetes/ovn-kubernetes
-$ cd $REPO
-```
-
-### Running a suite of shards or control-plane tests
-
-Finally, run the the shard that you want to test against (each shard can take 30+ minutes to complete)
-```
-$ pushd test
-# run either
-$ make shard-network
-# or
-$ make shard-conformance
-# or
-$ GITHUB_WORKSPACE="$REPO" make control-plane
-# or
-$ make conformance
-$ popd
-```
-
-The Ginkgo timeout of the shard and control-plane targets is set with
-`TEST_TIMEOUT`, and that of `make conformance` with
-`CONFORMANCE_TEST_TIMEOUT`. Both are a plain number of minutes, such as
-`TEST_TIMEOUT=150`.
-
-### Running a single E2E test
-
-To run a single E2E test instead, target the shard-test action, as follows:
-
-```
-$ cd $REPO
-$ pushd test
-$ make shard-test WHAT="should enforce egress policy allowing traffic to a server in a different namespace based on PodSelector and NamespaceSelector"
-$ popd
-```
-
-As a reminder, shards use the [E2E framework](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-testing/e2e-tests.md). The value of `WHAT=` will be used to modify the `--focus` parameter. Individual tests can be retrieved from [https://github.com/kubernetes/kubernetes/tree/master/test/e2e](https://github.com/kubernetes/kubernetes/tree/master/test/e2e). For network tests, one could run:
-~~~
-grep ginkgo.It $GOPATH/src/k8s.io/kubernetes/test/e2e/network/ -Ri
-~~~
+- `SUITE=<suite>`, one suite of the lane;
+- `WHAT="<text>"`, a regular expression for the names of `test/e2e` specs. It needs
+  `SUITE` when the lane has more than one such suite.
 
 For example:
-~~~
-# grep ginkgo.It $GOPATH/src/k8s.io/kubernetes/test/e2e/network/ -Ri | head -1
-/root/go/src/k8s.io/kubernetes/test/e2e/network/conntrack.go:	ginkgo.It("should be able to preserve UDP traffic when server pod cycles for a NodePort service", func() {
-# make shard-test WHAT="should enforce policy to allow traffic from pods within server namespace based on PodSelector"
-(...)
-+ case "$SHARD" in
-++ echo should be able to preserve UDP traffic when server pod cycles for a NodePort service
-++ sed 's/ /\\s/g'
-+ FOCUS='should\sbe\sable\sto\spreserve\sUDP\straffic\swhen\sserver\spod\scycles\sfor\sa\sNodePort\sservice'
-+ export KUBERNETES_CONFORMANCE_TEST=y
-+ KUBERNETES_CONFORMANCE_TEST=y
-+ export KUBE_CONTAINER_RUNTIME=remote
-+ KUBE_CONTAINER_RUNTIME=remote
-+ export KUBE_CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock
-+ KUBE_CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock
-+ export KUBE_CONTAINER_RUNTIME_NAME=containerd
-+ KUBE_CONTAINER_RUNTIME_NAME=containerd
-+ export FLAKE_ATTEMPTS=5
-+ FLAKE_ATTEMPTS=5
-+ export NUM_NODES=20
-+ NUM_NODES=20
-+ export NUM_WORKER_NODES=3
-+ NUM_WORKER_NODES=3
-+ ginkgo --nodes=20 '--focus=should\sbe\sable\sto\spreserve\sUDP\straffic\swhen\sserver\spod\scycles\sfor\sa\sNodePort\sservice' '--skip=Networking\sIPerf\sIPv[46]|\[Feature:PerformanceDNS\]|Disruptive|DisruptionController|\[sig-apps\]\sCronJob|\[sig-storage\]|\[Feature:Federation\]|should\shave\sipv4\sand\sipv6\sinternal\snode\sip|should\shave\sipv4\sand\sipv6\snode\spodCIDRs|kube-proxy|should\sset\sTCP\sCLOSE_WAIT\stimeout|should\shave\ssession\saffinity\stimeout\swork|named\sport.+\[Feature:NetworkPolicy\]|\[Feature:SCTP\]|service.kubernetes.io/headless|should\sresolve\sconnection\sreset\sissue\s#74839|sig-api-machinery|\[Feature:NoSNAT\]|Services.+(ESIPP|cleanup\sfinalizer)|configMap\snameserver|ClusterDns\s\[Feature:Example\]|should\sset\sdefault\svalue\son\snew\sIngressClass|should\sprevent\sIngress\screation\sif\smore\sthan\s1\sIngressClass\smarked\sas\sdefault|\[Feature:Networking-IPv6\]|\[Feature:.*DualStack.*\]' --flake-attempts=5 /usr/local/bin/e2e.test -- --kubeconfig=/root/ovn.conf --provider=local --dump-logs-on-failure=false --report-dir=/root/ovn-kubernetes/test/_artifacts --disable-log-dump=true --num-nodes=3
-Running Suite: Kubernetes e2e suite
-(...)
-• [SLOW TEST:28.091 seconds]
-[sig-network] Conntrack
-/root/go/src/k8s.io/kubernetes/_output/local/go/src/k8s.io/kubernetes/test/e2e/network/framework.go:23
-  should be able to preserve UDP traffic when server pod cycles for a NodePort service
-  /root/go/src/k8s.io/kubernetes/_output/local/go/src/k8s.io/kubernetes/test/e2e/network/conntrack.go:128
-------------------------------
-{"msg":"PASSED [sig-network] Conntrack should be able to preserve UDP traffic when server pod cycles for a NodePort service","total":-1,"completed":1,"skipped":229,"failed":0}
-Aug 17 14:46:42.842: INFO: Running AfterSuite actions on all nodes
 
+```shell
+make -C test run-lane LANE=bgp-managed-local-dualstack SUITE=no-overlay WHAT="managed mode"
+```
 
-Aug 17 14:46:15.264: INFO: Running AfterSuite actions on all nodes
-Aug 17 14:46:42.885: INFO: Running AfterSuite actions on node 1
-Aug 17 14:46:42.885: INFO: Skipping dumping logs from cluster
+`list-specs` does not execute specs, so it includes those that skip themselves at run
+time. It does not list the upstream suites.
 
+`run-lane` creates the KinD cluster `ovn`, and records which lane it is for:
 
-Ran 1 of 5667 Specs in 30.921 seconds
-SUCCESS! -- 1 Passed | 0 Failed | 0 Flaked | 0 Pending | 5666 Skipped
+- **The same lane,** or another of its jobs, reuses the cluster.
+- **A different lane** stops, since the cluster settings differ. Delete the cluster
+  with `kind delete cluster --name ovn` first.
+- **A setup that did not finish** also stops until the cluster is deleted.
+- **A cluster created some other way** is used with a warning, because its settings may
+  not match.
 
+The cluster uses the image `ovn-daemonset-fedora:pr`, or the Ubuntu one, if it is loaded,
+and one built from your source tree otherwise. A reused cluster keeps the image it was
+created with.
 
-Ginkgo ran 1 suite in 38.489055861s
-Test Suite Passed
-~~~
+Three kinds of lanes differ:
+
+- The **upgrade** and **dual-stack conversion** lanes need the steps of their CI job.
+  Follow those, and run the suites on the cluster of `KUBECONFIG` with
+  `make -C test test-lane LANE=<lane>`.
+- The **performance** lanes have no suites. `print-env` prints their cluster settings.
+- The **traffic flow** lane uses the workspace `/mnt/runner`, which has to be writable.
+  Before a repeat run, delete the cluster and
+  `/mnt/runner/kubernetes-traffic-flow-tests`.
+
+## Run specs on your own cluster
+
+For a cluster with other settings than a lane, export its variables, create it and run a
+suite. The [reference](testing-reference.md#cluster-settings) lists the variables. Keep
+them exported for the tests, which read them too:
+
+```shell
+export OVN_GATEWAY_MODE=shared
+export PLATFORM_IPV4_SUPPORT=true
+export PLATFORM_IPV6_SUPPORT=false
+export OVN_ENABLE_PERSISTENT_IPS=true
+make -C test install-kind
+make -C test control-plane WHAT="should be able to send multicast UDP traffic between nodes"
+```
+
+To start from the settings of a lane instead:
+
+```shell
+set -a; source <(make -s -C test print-env LANE=<lane>); set +a
+```
+
+- **`SUITE`** picks a suite from `test/suites.yaml`. Without it, `control-plane` runs all
+  the specs that are not opt-in. A spec of an opt-in suite, such as KubeVirt or External
+  Gateway, needs `SUITE`, also with `WHAT`.
+- **`TEST_TIMEOUT=<minutes>`** and **`GINKGO_PROCS=<n>`** override the timeout and the
+  number of Ginkgo workers of the suite.
+- **The `disruptive` suite** stops nodes, and can leave a node broken. Run it last, and
+  only on a cluster you can delete.
+
+The setup writes the kubeconfig to `~/ovn.conf`. The `test/e2e` specs use it unless
+`KUBECONFIG` is set, and the upstream specs always do. `contrib/kind-helm.sh` creates the cluster, and has more options.
+
+## Run upstream Kubernetes specs
+
+```shell
+make -C test shard-conformance
+make -C test shard-network
+make -C test shard-test WHAT="should enforce egress policy allowing traffic to a server in a different namespace"
+```
+
+The specs are in
+[kubernetes/test/e2e](https://github.com/kubernetes/kubernetes/tree/master/test/e2e).
+`test/scripts/e2e-kind.sh` has the list of those we skip. `make -C test conformance` runs
+the network policy API suite, with the timeout `CONFORMANCE_TEST_TIMEOUT=<minutes>`.
 
 ## CRD Integration Tests
 
@@ -281,65 +174,3 @@ automatically, and it registers the CRD schemes the suite exercises.
    `utilruntime.Must(egressipv1.AddToScheme(scheme))`.
 2. Add a `test/crd-integration/<feature>_test.go` with a top-level Ginkgo
    `Describe` for that CRD.
-
-### Running a control-plane test
-
-All local tests are defined as `control-plane` tests. To run a single `control-plane` test, target the `control-plane`
-action and append the `WHAT=<test name>` parameter, as follows:
-
-```
-$ cd $REPO
-$ pushd test
-$ make control-plane WHAT="should be able to send multicast UDP traffic between nodes"
-$ popd
-```
-
-`WHAT` is the `--focus` parameter of the `ginkgo` CLI, run as `go tool ginkgo` from the e2e module. It narrows a suite,
-the whole control-plane suite unless `SUITE` names another one from `test/suites.yaml`:
-
-```bash
-make -C test control-plane SUITE=network-segmentation WHAT="isolates overlapping CIDRs"
-```
-
-Some specs run only in their own suite, so a focus on their name selects nothing without `SUITE`. `opt-in` in
-`test/suites.yaml` lists them: `SUITE=kubevirt`, `external-gateway`, `node-ip-mac-migration`, `cluster-network-connect`,
-`network-segmentation` and `disruptive`. The `disruptive` suite stops nodes and can leave a node or its external
-connectivity broken, so run it last, and only on a disposable cluster.
-
-A suite also sets its number of Ginkgo worker processes and its timeout. `GINKGO_PROCS=<n>` and `TEST_TIMEOUT=<minutes>`
-override them. Individual tests can be retrieved from this
-repository under [test/e2e](https://github.com/ovn-kubernetes/ovn-kubernetes/tree/master/test/e2e). To see a list of individual
-tests, one could run:
-~~~
-grep -R ginkgo.It test/
-~~~
-
-For example:
-~~~
-# grep -R ginkgo.It . | head -1
-./e2e/multicast.go:	ginkgo.It("should be able to send multicast UDP traffic between nodes", func() {
-# make control-plane WHAT="should be able to send multicast UDP traffic between nodes"
-(...)
-+ go tool ginkgo run --procs=1 -v '--focus=should be able to send multicast UDP traffic between nodes' --fail-on-empty --timeout=180m --flake-attempts=2 '--skip=(...)' '--label-filter=(...)' --junit-report=/root/ovn-kubernetes/test/_artifacts/junit_control-plane_report.xml . -- -provider skeleton -kubeconfig /root/ovn.conf (...)
-I0817 15:26:21.762483 1197731 test_context.go:457] Tolerating taints "node-role.kubernetes.io/control-plane" when considering if nodes are ready
-=== RUN   TestE2e
-I0817 15:26:21.762635 1197731 e2e_suite_test.go:67] Saving reports to /root/ovn-kubernetes/test/_artifacts
-Running Suite: E2e Suite
-(...)
-• [SLOW TEST:12.332 seconds]
-Multicast
-/root/ovn-kubernetes/test/e2e/multicast.go:25
-  should be able to send multicast UDP traffic between nodes
-  /root/ovn-kubernetes/test/e2e/multicast.go:75
-------------------------------
-SSSSSSSSSSSS
-JUnit report was created: /root/ovn-kubernetes/test/_artifacts/junit_control-plane_01.xml
-
-Ran 1 of 60 Specs in 12.333 seconds
-SUCCESS! -- 1 Passed | 0 Failed | 0 Flaked | 0 Pending | 59 Skipped
---- PASS: TestE2e (12.34s)
-PASS
-ok  	github.com/ovn-kubernetes/ovn-kubernetes/test/e2e	12.371s
-+ popd
-~/ovn-kubernetes/test
-~~~
