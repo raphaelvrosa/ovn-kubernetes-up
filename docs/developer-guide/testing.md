@@ -232,7 +232,7 @@ kind delete cluster --name ovn
 
 ## CI Matrix
 
-The `e2e` job runs the 39 lanes defined by the profiles in `test/profiles`. A
+The `e2e` job runs 39 of the lanes defined by the profiles in `test/profiles`. A
 lane runs as one job named `e2e (<lane>)`, or, when its profile names a `split`,
 as several jobs named `e2e (<lane>/<job>)`: for example
 `e2e (bgp-local-dualstack-dns/networks)` and `e2e (bgp-local-dualstack-dns/rest)`.
@@ -249,8 +249,9 @@ The 39 lanes make 67 jobs. Lanes by what they cover:
 | BGP | 7 | `control-plane`, and `serial` and `disruptive` with managed routing |
 | EVPN / No uplink / Traffic / Tools / Serial | 5 | `evpn`, `upstream-network`, `traffic-flow`, `tools`, `serial` and `disruptive` |
 
-Outside the matrix, the workflow also runs the upgrade jobs and the dual-stack
-conversion job. `make -C test run-lane LANE=<lane>` runs a lane locally.
+The workflow also runs the upgrade lanes, two lanes as six jobs, and the
+dual-stack conversion lane. They have profiles too, with a `ci-job` other than
+`e2e`. `make -C test run-lane LANE=<lane>` runs a lane locally.
 
 ## Test Images
 

@@ -25,6 +25,7 @@ type runner struct {
 	lane  lane
 	job   job
 	focus string
+	stage string
 	out   io.Writer
 	// extraEnv is what ensureCluster adds to the lane's environment.
 	extraEnv map[string]string
@@ -93,7 +94,10 @@ func (r *runner) runSuite(ctx context.Context, ref string, s suite) error {
 	env["CONFORMANCE_TEST_TIMEOUT"] = strconv.Itoa(minutes)
 	// Each suite has its own directory, so that none overwrites another's
 	// reports.
-	env["E2E_REPORT_DIR"] = filepath.Join(r.root, "test", "_artifacts", "junit", name)
+	env["E2E_REPORT_DIR"] = filepath.Join(r.root, "test", "_artifacts", "junit", r.stage, name)
+	if r.stage != "" {
+		env["JOB_NAME"] += "-" + r.stage
+	}
 
 	commands := s.Commands
 	if len(commands) == 0 {
@@ -157,7 +161,7 @@ func run(ctx context.Context, cmd *exec.Cmd, command string) error {
 // the lane tool reads, and the variables through which an outer make would pass
 // its command line on to an inner one.
 func childEnv(env map[string]string) []string {
-	drop := []string{"SUITE", "WHAT", "LANE", "MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "MAKELEVEL"}
+	drop := []string{"SUITE", "WHAT", "LANE", "STAGE", "MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "MAKELEVEL"}
 	out := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
 		_, replaced := env[name]

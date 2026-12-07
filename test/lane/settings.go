@@ -22,6 +22,8 @@ type setting struct {
 	values   []string
 	required bool
 	number   bool
+	// on is for a boolean that is true unless the profile sets it.
+	on bool
 }
 
 // settings are all the cluster settings a profile can have. To add one, add a
@@ -42,6 +44,9 @@ var settings = []setting{
 	{name: "disable-snat-multiple-gws", env: "OVN_DISABLE_SNAT_MULTIPLE_GWS"},
 	{name: "disable-udn-arp-ndp-flood", env: "DISABLE_UDN_ARP_NDP_FLOOD"},
 	{name: "dns-name-resolver", env: "OVN_ENABLE_DNSNAMERESOLVER"},
+	// For test/scripts/e2e-kind.sh, which leaves out specs that fail after a
+	// conversion.
+	{name: "dualstack-conversion", env: "DUALSTACK_CONVERSION"},
 	{name: "dummy-gateway-bridge", env: "OVN_DUMMY_GATEWAY_BRIDGE"},
 	{name: "dynamic-udn-allocation", env: "DYNAMIC_UDN_ALLOCATION"},
 	{name: "empty-lb-events", env: "OVN_EMPTY_LB_EVENTS"},
@@ -51,6 +56,7 @@ var settings = []setting{
 	{name: "local-registry", env: "KIND_LOCAL_REGISTRY"},
 	{name: "metallb", env: "KIND_INSTALL_METALLB"},
 	{name: "multi-network", env: "ENABLE_MULTI_NET"},
+	{name: "multi-pod-subnet", env: "MULTI_POD_SUBNET", on: true},
 	{name: "multicast", env: "OVN_MULTICAST_ENABLE"},
 	{name: "network-connect", env: "ENABLE_NETWORK_CONNECT"},
 	{name: "network-qos", env: "OVN_NETWORK_QOS_ENABLE"},
@@ -71,7 +77,6 @@ var laneEnv = map[string]string{
 	"KIND_ALLOW_SYSTEM_WRITES":  "true",
 	"KIND_CLUSTER_NAME":         clusterName,
 	"KIND_INSTALL_INGRESS":      "true",
-	"MULTI_POD_SUBNET":          "true",
 	"OVN_ENABLE_PERSISTENT_IPS": "true",
 	// The upstream suites run on several Ginkgo workers.
 	"PARALLEL": "true",
@@ -91,7 +96,7 @@ func clusterSettings(given map[string]any) (map[string]string, error) {
 				errs = append(errs, fmt.Errorf("cluster needs %s, one of %s", s.name, strings.Join(s.values, ", ")))
 			}
 			if s.values == nil && !s.number {
-				out[s.name] = "false"
+				out[s.name] = strconv.FormatBool(s.on)
 			}
 			continue
 		}

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -23,6 +24,14 @@ const (
 	maxRunMinutes = 245
 )
 
+// e2eJob is the job of .github/workflows/test.yml that runs a lane as it is:
+// create the cluster, run the suites.
+const e2eJob = "e2e"
+
+// ciJobs are the CI jobs that run lanes. The others have steps of their own
+// between the cluster setup and the suites, so "lane run" cannot run their lanes.
+var ciJobs = []string{e2eJob, "upgrade", "dualstack-conversion"}
+
 // suitesFile is test/suites.yaml, which documents the fields.
 type suitesFile struct {
 	OptIn  []optIn          `json:"opt-in"`
@@ -37,6 +46,9 @@ type optIn struct {
 
 type suite struct {
 	selection
+	// Focus narrows the labels to specs with these names. Every entry has to
+	// match one on some lane, so that a renamed spec does not drop out.
+	Focus    []string             `json:"focus"`
 	Include  []string             `json:"include"`
 	Procs    int                  `json:"procs"`
 	Timeout  int                  `json:"timeout"`
@@ -63,6 +75,7 @@ type job struct {
 
 // profile is a file in test/profiles.
 type profile struct {
+	CIJob   string         `json:"ci-job"`
 	Cluster map[string]any `json:"cluster"`
 	Suites  []string       `json:"suites"`
 	Split   string         `json:"split"`
@@ -70,6 +83,7 @@ type profile struct {
 
 type lane struct {
 	name    string
+	ciJob   string
 	cluster map[string]string
 	jobs    []job
 }
@@ -126,9 +140,12 @@ func (c *config) loadLane(file string) (lane, error) {
 	if err := readYAML(file, &p); err != nil {
 		return lane{}, err
 	}
-	l := lane{name: strings.TrimSuffix(filepath.Base(file), ".yaml")}
+	l := lane{name: strings.TrimSuffix(filepath.Base(file), ".yaml"), ciJob: cmp.Or(p.CIJob, e2eJob)}
 
 	var errs []error
+	if !slices.Contains(ciJobs, l.ciJob) {
+		errs = append(errs, fmt.Errorf("unknown ci-job %q, want one of %s", l.ciJob, strings.Join(ciJobs, ", ")))
+	}
 	cluster, err := clusterSettings(p.Cluster)
 	if err != nil {
 		errs = append(errs, err)
@@ -164,11 +181,11 @@ func (c *config) validateSuites() []error {
 		if s.Timeout <= 0 {
 			fail("needs a timeout in minutes")
 		}
-		if len(s.Commands) > 0 && (s.selection != selection{} || len(s.Include) > 0 || s.Procs != 0 || len(s.Parts) > 0) {
+		if len(s.Commands) > 0 && (s.selection != selection{} || len(s.Focus) > 0 || len(s.Include) > 0 || s.Procs != 0 || len(s.Parts) > 0) {
 			fail("a suite with commands selects no specs, so it takes only timeout, tools and env")
 		}
 		if (s.selection != selection{Labels: s.Labels}) {
-			fail("selects specs by labels only; focus, skip and file filters are for parts")
+			fail("selects specs by labels and focus only; skip and file filters are for parts")
 		}
 		for _, label := range s.Include {
 			if !slices.ContainsFunc(c.OptIn, func(o optIn) bool { return o.Label == label }) {
@@ -178,6 +195,10 @@ func (c *config) validateSuites() []error {
 		for _, part := range sortedKeys(s.Parts) {
 			if (s.Parts[part] == selection{}) {
 				fail("part %s has no filter", part)
+			}
+			if len(s.Focus) > 0 && s.Parts[part].Focus != "" {
+				// Ginkgo runs the specs that match either of two focuses.
+				fail("part %s cannot have a focus, since the suite has one", part)
 			}
 		}
 	}

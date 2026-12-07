@@ -131,11 +131,12 @@ that keep a `ginkgo.Skip`.
 
 ## Step 4: move the other jobs to profiles
 
-- [ ] **Upgrade jobs:** define what they run once, as suites, instead of two name
-      lists written once per stage. A label would rename specs that OpenShift runs,
-      so select them some other way. Take the cluster settings from a profile, and
-      split the jobs: at 118 and 127 minutes, they decide how long a run takes.
-- [ ] **Dual-stack conversion:** use a profile for the cluster and the suites.
+- [x] **Upgrade jobs:** two profiles, and two suites that list their specs by name
+      once. `check-lanes` fails when a name matches nothing. Each gateway mode runs
+      as three jobs by suite, each with both stages: about 61 minutes instead of
+      121, by the times of three CI runs.
+- [x] **Dual-stack conversion:** a profile, and two suites.
+- [ ] Measure the upgrade jobs in CI.
 - [ ] **Performance and DPU:** use profiles for the cluster settings. Keep the
       setup and measurement steps in their workflows.
 

@@ -1,7 +1,7 @@
 # E2E lanes
 
 A lane is a kind cluster with certain settings and the test suites that run on
-it. Each file here is a profile, which defines one lane of the `e2e` job in
+it. Each file here is a profile, which defines one lane of
 `.github/workflows/test.yml`. The suites are defined in
 [`test/suites.yaml`](../suites.yaml).
 
@@ -37,11 +37,16 @@ suites: [serial, disruptive]
   split in `test/suites.yaml`, which runs the lane as several jobs named
   `e2e (<lane>/<job>)`, each on its own cluster.
 
+- **`ci-job`** names the CI job that runs the lane, `e2e` unless it is set. The jobs
+  `upgrade` and `dualstack-conversion` have steps of their own between the cluster
+  setup and the suites, so `run-lane` cannot run their lanes.
+
 Then run `make -C test check-lanes`. It needs no cluster, and CI runs it too. It
 fails when:
 
 - a profile or `test/suites.yaml` has an unknown key, setting, suite or split;
 - a suite selects no spec on a lane that runs it;
+- an entry in the `focus` of a suite matches no spec on any lane;
 - the jobs of a split miss a spec of the lane, or run one more than once.
 
 ## Add a suite or split a lane
@@ -49,7 +54,7 @@ fails when:
 Both are in `test/suites.yaml`, whose comments describe the fields.
 
 - **Add a suite** under `suites`. It selects specs by label. Add the suite to the
-  profiles that run it.
+  profiles that run it. Use `focus` only when a label is not possible.
 - **Keep specs out of the other suites** by adding their label under `opt-in`.
   Those specs then run only in suites that `include` the label.
 - **Split a suite** by giving it `parts`, and listing the parts as jobs under
@@ -104,7 +109,8 @@ The cluster uses the lane's image if it is already loaded, and one built from
 source otherwise. A reused cluster keeps the image it was created with.
 
 `make -C test test-lane LANE=<lane>` runs only the suites, on the cluster of
-`KUBECONFIG`. CI uses it after its own cluster setup.
+`KUBECONFIG`. CI uses it after its own cluster setup. With `STAGE=<name>`, the
+reports of several runs of a lane stay apart, as after each stage of an upgrade.
 
 The traffic flow lane runs `traffic-flow-tests.sh`, which uses CI's `/mnt/runner`
 workspace and sets up only once per cluster. Locally it needs that directory to

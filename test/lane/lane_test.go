@@ -32,6 +32,9 @@ suites:
     include: [Feature:NetworkSegmentation]
     procs: 3
     timeout: 50
+  named:
+    focus: [first, second]
+    timeout: 20
   upstream:
     commands: [make upstream]
     env: {UPSTREAM: "1-24"}
@@ -71,6 +74,7 @@ func mustLoad(t *testing.T) *config {
 	c, err := load(t, testSuites, map[string]string{
 		"split": testCluster + "split: halves\n",
 		"whole": testCluster + "suites: [netseg, upstream]\n",
+		"later": "ci-job: upgrade\n" + testCluster + "suites: [named]\n",
 	})
 	if err != nil {
 		t.Fatalf("loading a valid configuration: %v", err)
@@ -97,6 +101,8 @@ func TestInvalidConfig(t *testing.T) {
 		{"wrong value", testSuites, "cluster: {gateway-mode: lgw, ip-family: ipv4}\nsuites: [all]\n", "gateway-mode: want one of local, shared"},
 		{"string for a boolean", testSuites, "cluster: {gateway-mode: local, ip-family: ipv4, evpn: \"yes\"}\nsuites: [all]\n", "evpn: want true or false"},
 		{"zero workers", testSuites, "cluster: {gateway-mode: local, ip-family: ipv4, workers: 0}\nsuites: [all]\n", "workers: want a positive number"},
+		{"unknown CI job", testSuites, valid + "ci-job: nightly\n", `unknown ci-job "nightly"`},
+		{"two focuses", strings.Replace(testSuites, "focus: [first, second]", "focus: [first]\n    parts: {p: {focus: x}}", 1), valid, "part p cannot have a focus"},
 		{"unknown suite", testSuites, testCluster + "suites: [al]\n", `unknown suite "al"`},
 		{"unknown part", testSuites, testCluster + "suites: [all/c]\n", `no part "c"`},
 		{"unknown split", testSuites, testCluster + "split: thirds\n", `unknown split "thirds"`},
@@ -104,7 +110,7 @@ func TestInvalidConfig(t *testing.T) {
 		{"nothing to run", testSuites, testCluster, "either suites or a split"},
 		{"suite twice", testSuites, testCluster + "suites: [all, all]\n", "runs all twice"},
 		{"too long", testSuites + "# \n", testCluster + "suites: [all, all/a, netseg]\n", "more than the 245"},
-		{"no timeout", strings.Replace(testSuites, "timeout: 20", "", 1), valid, "upstream: needs a timeout"},
+		{"no timeout", strings.Replace(testSuites, "tools: [ginkgo, e2e.test]\n    timeout: 20", "", 1), valid, "upstream: needs a timeout"},
 		{"include that is not opt-in", strings.Replace(testSuites, "include: [Feature:NetworkSegmentation]", "include: [Slow]", 1), valid, "not an opt-in label"},
 		{"split job without a name", strings.Replace(testSuites, "- name: b", "- name: a", 1), valid, "every job needs its own name"},
 		{"commands that select specs", strings.Replace(testSuites, "commands: [make upstream]", "commands: [make upstream]\n    labels: Serial", 1), valid, "a suite with commands"},
@@ -124,8 +130,12 @@ func TestMatrix(t *testing.T) {
 		{Lane: "split", Job: "b", Ref: "split/b"},
 		{Lane: "whole", Ref: "whole"},
 	}
-	if got := mustLoad(t).matrix()["include"]; !reflect.DeepEqual(got, want) {
+	if got := mustLoad(t).matrix(e2eJob)["include"]; !reflect.DeepEqual(got, want) {
 		t.Errorf("got matrix %+v, want %+v", got, want)
+	}
+	want = []matrixEntry{{Lane: "later", Ref: "later"}}
+	if got := mustLoad(t).matrix("upgrade")["include"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("got upgrade matrix %+v, want %+v", got, want)
 	}
 }
 
@@ -147,7 +157,7 @@ func TestFindAndEnv(t *testing.T) {
 		"JOB_NAME": "split-b", "E2E_RUN_TIMEOUT_MINUTES": "140", "UPSTREAM": "1-24",
 		"OVN_GATEWAY_MODE": "local", "PLATFORM_IPV4_SUPPORT": "false", "PLATFORM_IPV6_SUPPORT": "true",
 		"KIND_NUM_WORKER": "3", "ENABLE_EVPN": "false", "ADVERTISED_UDN_ISOLATION_MODE": "",
-		"OVN_IMAGE": "ovn-daemonset-fedora:pr", "OVN_TEST_EX_GW_NETWORK": "xgw",
+		"MULTI_POD_SUBNET": "true", "OVN_IMAGE": "ovn-daemonset-fedora:pr", "OVN_TEST_EX_GW_NETWORK": "xgw",
 	} {
 		if env[name] != want {
 			t.Errorf("%s is %q, want %q", name, env[name], want)
@@ -176,6 +186,26 @@ func TestLabelFilter(t *testing.T) {
 	}
 	if err := c.printSuite("upstream", &bytes.Buffer{}); err == nil {
 		t.Error("a suite with commands printed a selection")
+	}
+}
+
+func TestFocus(t *testing.T) {
+	c := mustLoad(t)
+	var out bytes.Buffer
+	if err := c.printSuite("named", &out); err != nil || !strings.Contains(out.String(), "SUITE_FOCUS=first|second\n") {
+		t.Errorf("got error %v and output %q, want both names in the focus", err, out.String())
+	}
+	all := []*listing{
+		{ref: "named", specs: []string{"the first spec\tx.go:1", "another\tsecond.go:2"}},
+		{ref: "all", specs: []string{"the second spec\tx.go:3"}},
+	}
+	errs := c.unmatchedFocus(all)
+	if len(errs) != 1 || !strings.Contains(errs[0].Error(), `matches "second"`) {
+		t.Errorf("got errors %v, want one for the entry that matches only a file and another suite", errs)
+	}
+	all = append(all, &listing{ref: "named", specs: []string{"the second spec\tx.go:3"}})
+	if errs := c.unmatchedFocus(all); len(errs) != 0 {
+		t.Errorf("got errors %v for entries that match on different lanes", errs)
 	}
 }
 

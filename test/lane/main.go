@@ -24,7 +24,8 @@ import (
 const usage = `Usage: lane <command> [argument]
 
   lanes               list the lanes
-  matrix              print the CI job matrix as JSON
+  matrix <ci-job>     print the matrix of a CI job as JSON: e2e, upgrade or
+                      dualstack-conversion
   env <lane>[/<job>]  print the environment of a lane, as NAME=value lines
   specs <lane>[/<job>]
                       list the specs a lane selects, without a cluster: suite,
@@ -41,7 +42,8 @@ const usage = `Usage: lane <command> [argument]
                       print what a suite selects, for test/scripts/e2e-cp.sh
 
 run, test and specs take SUITE, one suite of the lane, and WHAT, a Ginkgo focus,
-from the environment. With ALL_PASSED=true, coverage fails when a report is missing.
+from the environment. test also takes STAGE, which keeps the reports of several
+runs of a lane apart. With ALL_PASSED=true, coverage fails when a report is missing.
 `
 
 func main() {
@@ -59,7 +61,7 @@ func execute(ctx context.Context, args []string, out io.Writer) error {
 	}
 	command, args := args[0], args[1:]
 	takesArg := map[string]bool{
-		"lanes": false, "matrix": false, "check": false,
+		"lanes": false, "check": false, "matrix": true,
 		"env": true, "specs": true, "run": true, "test": true, "suite": true, "coverage": true, "which": true,
 	}
 	needsArg, ok := takesArg[command]
@@ -85,7 +87,10 @@ func execute(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return nil
 	case "matrix":
-		return json.NewEncoder(out).Encode(c.matrix())
+		if !slices.Contains(ciJobs, args[0]) {
+			return fmt.Errorf("unknown CI job %q, want one of %s", args[0], strings.Join(ciJobs, ", "))
+		}
+		return json.NewEncoder(out).Encode(c.matrix(args[0]))
 	case "check":
 		return c.check(ctx, root, out)
 	case "suite":
@@ -104,7 +109,7 @@ func execute(ctx context.Context, args []string, out io.Writer) error {
 		printEnv(out, c.env(l, j))
 		return nil
 	}
-	r := runner{config: c, root: root, lane: l, job: j, focus: os.Getenv("WHAT"), out: out}
+	r := runner{config: c, root: root, lane: l, job: j, focus: os.Getenv("WHAT"), stage: os.Getenv("STAGE"), out: out}
 	if err := r.narrow(os.Getenv("SUITE")); err != nil {
 		return err
 	}
@@ -112,6 +117,9 @@ func execute(ctx context.Context, args []string, out io.Writer) error {
 	case "specs":
 		return r.printSpecs(ctx)
 	case "run":
+		if l.ciJob != e2eJob {
+			return fmt.Errorf("lane %s needs the steps of the CI job %s in .github/workflows/test.yml: follow them, and run the suites with test", l.name, l.ciJob)
+		}
 		if err := r.ensureCluster(ctx); err != nil {
 			return err
 		}
@@ -135,7 +143,12 @@ func findRoot() (string, error) {
 	}
 }
 
-// matrixEntry is one job of the e2e matrix in .github/workflows/test.yml.
+// lanesOf returns the lanes that a CI job runs.
+func (c *config) lanesOf(ciJob string) []lane {
+	return slices.DeleteFunc(slices.Clone(c.lanes), func(l lane) bool { return l.ciJob != ciJob })
+}
+
+// matrixEntry is one job of a matrix in .github/workflows/test.yml.
 type matrixEntry struct {
 	Lane string `json:"lane"`
 	Job  string `json:"job,omitempty"`
@@ -143,9 +156,9 @@ type matrixEntry struct {
 	Ref string `json:"ref"`
 }
 
-func (c *config) matrix() map[string][]matrixEntry {
+func (c *config) matrix(ciJob string) map[string][]matrixEntry {
 	var include []matrixEntry
-	for _, l := range c.lanes {
+	for _, l := range c.lanesOf(ciJob) {
 		for _, j := range l.jobs {
 			include = append(include, matrixEntry{Lane: l.name, Job: j.Name, Ref: l.ref(j)})
 		}

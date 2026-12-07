@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,7 +51,7 @@ func (c *config) printSuite(ref string, out io.Writer) error {
 	}
 	printEnv(out, map[string]string{
 		"SUITE_LABELS":     c.labelFilter(s, part),
-		"SUITE_FOCUS":      part.Focus,
+		"SUITE_FOCUS":      cmp.Or(part.Focus, strings.Join(s.Focus, "|")),
 		"SUITE_SKIP":       part.Skip,
 		"SUITE_FOCUS_FILE": part.FocusFile,
 		"SUITE_SKIP_FILE":  part.SkipFile,
@@ -275,7 +276,7 @@ func (c *config) check(ctx context.Context, root string, out io.Writer) error {
 		return err
 	}
 
-	var errs []error
+	errs := c.unmatchedFocus(all)
 	for _, lane := range c.lanes {
 		var whole, split []string
 		for _, li := range all {
@@ -306,6 +307,35 @@ func (c *config) check(ctx context.Context, root string, out io.Writer) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// unmatchedFocus finds the entries in the focus of a suite that select no spec on
+// any lane. One lane may not support the specs of an entry, so each entry has to
+// match on one of the lanes that run the suite.
+func (c *config) unmatchedFocus(all []*listing) []error {
+	var errs []error
+	for _, name := range sortedKeys(c.Suites) {
+		var specs []string
+		for _, li := range all {
+			if suiteName, _, _ := strings.Cut(li.ref, "/"); suiteName == name {
+				specs = append(specs, li.specs...)
+			}
+		}
+		for _, focus := range c.Suites[name].Focus {
+			re, err := regexp.Compile(focus)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("suite %s: %w", name, err))
+				continue
+			}
+			if !slices.ContainsFunc(specs, func(spec string) bool {
+				specName, _, _ := strings.Cut(spec, "\t")
+				return re.MatchString(specName)
+			}) {
+				errs = append(errs, fmt.Errorf("suite %s: no lane has a spec that matches %q in its focus", name, focus))
+			}
+		}
+	}
+	return errs
 }
 
 // difference returns what is only in a and only in b, counting repeated items.

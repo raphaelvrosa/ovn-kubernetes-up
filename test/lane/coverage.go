@@ -102,7 +102,7 @@ func (cov *coverage) add(jobName string, report []byte) error {
 // the test/e2e suites of a job has its own selection.
 func (c *config) missingReports(cov *coverage) []string {
 	var missing []string
-	for _, l := range c.lanes {
+	for _, l := range c.lanesOf(e2eJob) {
 		for _, j := range l.jobs {
 			want := 0
 			for _, ref := range j.Suites {
