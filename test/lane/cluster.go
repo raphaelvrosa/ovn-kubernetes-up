@@ -28,6 +28,9 @@ const provisioning = "provisioning:"
 // ensureCluster creates the kind cluster of a lane, or reuses one that was
 // created for the same lane. The jobs of a lane share its cluster settings.
 func (r *runner) ensureCluster(ctx context.Context) error {
+	if err := r.checkTools(); err != nil {
+		return err
+	}
 	artifacts := filepath.Join(r.root, "test", "_artifacts")
 	laneMarker := filepath.Join(artifacts, "kind-ovn-profile")
 	imageMarker := filepath.Join(artifacts, "kind-ovn-image")
@@ -35,7 +38,7 @@ func (r *runner) ensureCluster(ctx context.Context) error {
 		return err
 	}
 	clusters, err := exec.CommandContext(ctx, "kind", "get", "clusters").Output()
-	if err != nil && !errors.Is(err, exec.ErrNotFound) { // the kind setup installs kind
+	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			err = fmt.Errorf("%w\n%s", err, exit.Stderr)
@@ -95,6 +98,27 @@ func (r *runner) ensureCluster(ctx context.Context) error {
 		return fmt.Errorf("kind export kubeconfig: %w\n%s", err, out)
 	}
 	r.extraEnv = map[string]string{"KUBECONFIG": kubeconfig, "OVN_IMAGE": image}
+	return nil
+}
+
+// checkTools fails early when a tool is missing. The lane tool does not install
+// any, since that replaces files in /usr/local/bin.
+func (r *runner) checkTools() error {
+	tools := []string{"helm", "kind", "kubectl"}
+	for _, ref := range r.job.Suites {
+		s, _, _ := r.suite(ref)
+		tools = append(tools, s.Tools...)
+	}
+	slices.Sort(tools)
+	var missing []string
+	for _, tool := range slices.Compact(tools) {
+		if _, err := exec.LookPath(tool); err != nil {
+			missing = append(missing, tool)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing %s: install them with 'make -C test install-tools'", strings.Join(missing, ", "))
+	}
 	return nil
 }
 

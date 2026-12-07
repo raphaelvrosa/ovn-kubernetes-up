@@ -99,8 +99,11 @@ skipped.
 - Docker, or Podman with `skopeo`. With Podman, export
   `KIND_EXPERIMENTAL_PROVIDER=podman` before creating the cluster; see
   [Launching OVN-Kubernetes on KIND](../installation/launching-ovn-kubernetes-on-kind.md)
-- A Linux host (amd64 or arm64): the kind setup downloads Linux binaries and
-  installs them with `sudo`
+- A Linux host (amd64 or arm64)
+- `kind`, `kubectl` and `helm`, and for the upstream suites `e2e.test` and
+  `ginkgo`. `make -C test install-tools` installs the versions CI uses. It needs
+  `sudo` and replaces the ones in `/usr/local/bin`, so run it once, and again
+  when CI moves to other versions
 - Go (version matching `go-controller/go.mod`)
 - `jq`, which the kind setup checks for
 - `jinjanate`, from the `jinjanator` Python package (`pipx install "jinjanator[yaml]"`)

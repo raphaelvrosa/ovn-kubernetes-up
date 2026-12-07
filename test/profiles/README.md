@@ -71,6 +71,11 @@ make -C test print-env LANE=<lane>    # print its environment
 make -C test run-lane LANE=<lane>     # run it on a kind cluster
 ```
 
+`run-lane` needs `kind`, `kubectl` and `helm`, and the upstream suites also need
+`e2e.test` and `ginkgo`. It does not install them, and stops when one is missing.
+`make -C test install-tools` installs the versions CI uses in `/usr/local/bin`,
+with `sudo`.
+
 `LANE` can also be one job of a split lane, as in
 `LANE=network-segmentation-shared-ipv6/core`. Narrow a run or a listing with:
 

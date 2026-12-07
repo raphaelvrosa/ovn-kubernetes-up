@@ -35,6 +35,7 @@ suites:
   upstream:
     commands: [make upstream]
     env: {UPSTREAM: "1-24"}
+    tools: [ginkgo, e2e.test]
     timeout: 20
 splits:
   halves:
@@ -303,6 +304,32 @@ func TestSelectedSpecsAndDifference(t *testing.T) {
 	}
 	if want := []string{"y", "z"}; !reflect.DeepEqual(extra, want) {
 		t.Errorf("extra is %v, want %v", extra, want)
+	}
+}
+
+func TestCheckTools(t *testing.T) {
+	c := mustLoad(t)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	install := func(tools ...string) {
+		for _, tool := range tools {
+			if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\n"), 0o755); err != nil {
+				t.Fatalf("writing %s: %v", tool, err)
+			}
+		}
+	}
+	install("kubectl")
+	e2e := runner{config: c, job: job{Suites: []string{"all"}}}
+	if err := e2e.checkTools(); err == nil || !strings.Contains(err.Error(), "missing helm, kind: install them with 'make -C test install-tools'") {
+		t.Errorf("without helm and kind, got error %v", err)
+	}
+	install("helm", "kind")
+	if err := e2e.checkTools(); err != nil {
+		t.Errorf("with the tools of a test/e2e suite, got error %v", err)
+	}
+	upstream := runner{config: c, job: job{Suites: []string{"all", "upstream"}}}
+	if err := upstream.checkTools(); err == nil || !strings.Contains(err.Error(), "missing e2e.test, ginkgo") {
+		t.Errorf("without the tools of an upstream suite, got error %v", err)
 	}
 }
 

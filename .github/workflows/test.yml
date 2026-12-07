@@ -412,6 +412,11 @@ jobs:
     - name: kind setup
       run: |
         export OVN_IMAGE="ovn-daemonset-fedora:dev"
+        # This is the base branch. On one without install-tools, install-kind
+        # installs the tools itself.
+        if grep -q '^install-tools:' test/Makefile; then
+          make -C test install-tools
+        fi
         make -C test install-kind
 
     - name: Check out code into the Go module directory - from PR branch
@@ -738,6 +743,7 @@ jobs:
     - name: kind setup
       timeout-minutes: 30
       run: |
+        make -C test install-tools
         make -C test install-kind
 
     - name: Run Tests
@@ -857,6 +863,7 @@ jobs:
     - name: kind IPv4 setup
       run: |
         export OVN_IMAGE="ovn-daemonset-fedora:pr"
+        make -C test install-tools
         make -C test install-kind
 
     - name: Convert IPv4 cluster to Dual Stack

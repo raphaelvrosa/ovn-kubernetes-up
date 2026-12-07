@@ -41,6 +41,7 @@ type suite struct {
 	Procs    int                  `json:"procs"`
 	Timeout  int                  `json:"timeout"`
 	Commands []string             `json:"commands"`
+	Tools    []string             `json:"tools"`
 	Env      map[string]string    `json:"env"`
 	Parts    map[string]selection `json:"parts"`
 }
@@ -164,7 +165,7 @@ func (c *config) validateSuites() []error {
 			fail("needs a timeout in minutes")
 		}
 		if len(s.Commands) > 0 && (s.selection != selection{} || len(s.Include) > 0 || s.Procs != 0 || len(s.Parts) > 0) {
-			fail("a suite with commands selects no specs, so it takes only timeout and env")
+			fail("a suite with commands selects no specs, so it takes only timeout, tools and env")
 		}
 		if (s.selection != selection{Labels: s.Labels}) {
 			fail("selects specs by labels only; focus, skip and file filters are for parts")

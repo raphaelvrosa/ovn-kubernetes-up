@@ -58,6 +58,13 @@ define check-coredumps
 	fi
 endef
 
+# Install the tools the lanes use in /usr/local/bin, in the versions CI uses. It
+# replaces the ones already there, and needs sudo.
+.PHONY: install-tools
+install-tools:
+	./scripts/install-tools.sh
+
+# Create a kind cluster. Run install-tools once before.
 .PHONY: install-kind
 install-kind:
 	PLATFORM_IPV4_SUPPORT=$(PLATFORM_IPV4_SUPPORT) \

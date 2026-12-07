@@ -106,6 +106,12 @@ deployment. Therefore, KinD will need to be installed locally.
 Generic instructions for installing and running OVN-Kubernetes with KinD can be found at:
 [OVN-Kubernetes KinD Setup](../installation/launching-ovn-kubernetes-on-kind.md)
 
+Install the tools in the versions CI uses, once. This needs `sudo` and replaces `kind`, `kubectl`, `helm`, `ginkgo` and
+`e2e.test` in `/usr/local/bin`:
+```
+$ make -C test install-tools
+```
+
 Make sure to set the required environment variables first (see section above). Then, deploy KinD:
 ```
 $ make -C test install-kind

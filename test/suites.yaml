@@ -24,6 +24,7 @@ opt-in:
 #   procs:   Ginkgo worker processes, 1 by default
 #   timeout: minutes until the suite times out and reports
 #   env:     variables the suite needs
+#   tools:   commands it needs besides helm, kind and kubectl
 #   parts:   named pieces that a split can run in different jobs. The parts a
 #            split uses must together run each spec of the suite once.
 suites:
@@ -131,10 +132,12 @@ suites:
 
   upstream-conformance:
     commands: [make -C test shard-conformance]
+    tools: [e2e.test, ginkgo]
     timeout: 120
 
   upstream-network:
     commands: [make -C test shard-network]
+    tools: [e2e.test, ginkgo]
     timeout: 120
 
   network-policy-conformance:
